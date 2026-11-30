@@ -63,6 +63,11 @@ struct FDHANDLE64 {
  */
 int fd64_stat_checked(struct FDHANDLE64 *fh, const char *name,
 	struct FILE_INFO64 *info);
+/* Kernel-only OPEN flag, never on the SYS_FILE wire. Requires FILE_CREATE64;
+ * an existing name (directory or root included) is EEXIST. Lookup and create
+ * share one filesystem-mutex hold, so concurrent EXCL opens cannot both create.
+ */
+#define FD64_OPEN_EXCL 8U
 int fd64_open_checked(struct FDHANDLE64 *fh, const char *name, unsigned int flags);
 int64_t fd64_read_checked(struct FDHANDLE64 *fh, void *dst, size_t size);
 int fd64_init(void);

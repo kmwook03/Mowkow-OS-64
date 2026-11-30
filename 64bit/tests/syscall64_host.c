@@ -1384,7 +1384,8 @@ static int test_unix_open_write64(void)
 {
 	const uint64_t invalid[] = {
 		UNIX64_OPEN_WRONLY | UNIX64_OPEN_RDWR, UNIX64_OPEN_CREAT, UNIX64_OPEN_TRUNC,
-		UNIX64_OPEN_RDWR | 64, UNIX64_OPEN_WRONLY | (1ULL << 32),
+		UNIX64_OPEN_RDWR | 128, UNIX64_OPEN_WRONLY | (1ULL << 32),
+		UNIX64_OPEN_WRONLY | UNIX64_OPEN_EXCL,
 	};
 	uintptr_t path = (uintptr_t) user_buffer;
 	uintptr_t data = (uintptr_t) user_buffer + 16;
@@ -1413,6 +1414,13 @@ static int test_unix_open_write64(void)
 	CHECK64(call64(UNIX64_SYS_OPEN, path, UNIX64_OPEN_APPEND, 0, 0, 0) == 5);
 	CHECK64(opened_flags64 == 0 && call64(UNIX64_SYS_FCNTL, 5, UNIX64_F_GETFL, 0, 0, 0) ==
 		(UNIX64_FL_RDONLY | UNIX64_FL_APPEND));
+	/* EXCL reaches the backend, and its EEXIST publishes no descriptor. */
+	checked_error64 = -17;
+	CHECK64((int64_t) call64(UNIX64_SYS_OPEN, path, UNIX64_OPEN_WRONLY |
+		UNIX64_OPEN_CREAT | UNIX64_OPEN_EXCL, 0, 0, 0) == -17);
+	CHECK64(opened_flags64 == (FILE_WRITING64 | FILE_CREATE64 | FD64_OPEN_EXCL));
+	CHECK64(!process.files[6].used);
+	checked_error64 = 0;
 	/* Checked FAT errors reach UNIX callers unchanged. */
 	const int64_t errors[] = {-5, -27, -28, -30};
 

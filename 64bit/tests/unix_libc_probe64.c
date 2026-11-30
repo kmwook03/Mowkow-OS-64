@@ -280,7 +280,10 @@ int main(int argc, char **argv)
 	REQUIRE(fclose(stream) == 0);
 	/* Checked FAT writes: create/truncate, append across OFDs, then readback. */
 	REQUIRE(open("libc.out", O_RDONLY | O_CREAT) == -1 && errno == EINVAL);
-	REQUIRE(open("libc.out", O_WRONLY | O_CREAT | O_EXCL) == -1 && errno == ENOTSUP);
+	REQUIRE(open("libc.out", O_WRONLY | O_EXCL) == -1 && errno == EINVAL);
+	fd = open("libc.out", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	REQUIRE(fd >= 0 && close(fd) == 0);
+	REQUIRE(open("libc.out", O_WRONLY | O_CREAT | O_EXCL) == -1 && errno == EEXIST);
 	fd = open("libc.out", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	REQUIRE(fd >= 0 && fcntl(fd, F_GETFL) == O_WRONLY);
 	REQUIRE(write(fd, "abc", 3) == 3 && read(fd, buffer, 1) == -1 && errno == EBADF);

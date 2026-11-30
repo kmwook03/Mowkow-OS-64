@@ -78,19 +78,21 @@ static int64_t unix_open64(struct PROCESS64 *process, const char *path, uint64_t
 	int status;
 	int fd;
 	const uint64_t known = UNIX64_OPEN_CLOEXEC | UNIX64_OPEN_WRONLY | UNIX64_OPEN_RDWR |
-		UNIX64_OPEN_CREAT | UNIX64_OPEN_TRUNC | UNIX64_OPEN_APPEND;
+		UNIX64_OPEN_CREAT | UNIX64_OPEN_TRUNC | UNIX64_OPEN_APPEND | UNIX64_OPEN_EXCL;
 	const uint64_t writing = flags & (UNIX64_OPEN_WRONLY | UNIX64_OPEN_RDWR);
 	unsigned int backend = 0;
 	unsigned int mode;
 
 	if ((flags & ~known) || writing == (UNIX64_OPEN_WRONLY | UNIX64_OPEN_RDWR) ||
-		(!writing && (flags & (UNIX64_OPEN_CREAT | UNIX64_OPEN_TRUNC)))) { return -22; }
+		(!writing && (flags & (UNIX64_OPEN_CREAT | UNIX64_OPEN_TRUNC))) ||
+		((flags & UNIX64_OPEN_EXCL) && !(flags & UNIX64_OPEN_CREAT))) { return -22; }
 	mode = writing == UNIX64_OPEN_WRONLY ? PROCESS_FILE_WRITE64 :
 		(writing ? PROCESS_FILE_READ64 | PROCESS_FILE_WRITE64 : PROCESS_FILE_READ64);
 	if (flags & UNIX64_OPEN_APPEND) { mode |= PROCESS_FILE_APPEND64; }
 	if (writing) { backend |= FILE_WRITING64; }
 	if (flags & UNIX64_OPEN_CREAT) { backend |= FILE_CREATE64; }
 	if (flags & UNIX64_OPEN_TRUNC) { backend |= FILE_TRUNCATE64; }
+	if (flags & UNIX64_OPEN_EXCL) { backend |= FD64_OPEN_EXCL; }
 	length = copy_string_from_user64(name, sizeof(name), path);
 	if (length < 0) { return length; }
 	if (length == 0) { return -2; }

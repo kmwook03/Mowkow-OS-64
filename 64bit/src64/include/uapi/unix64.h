@@ -71,7 +71,8 @@
 #define UNIX64_FD_CLOEXEC 1
 /* OPEN flags: no access bit is read-only; WRONLY and RDWR are exclusive.
  * CREAT/TRUNC need write access and act on the bounded FAT root only;
- * CREAT never fails on an existing file (no EXCL). APPEND sets UNIX64_FL_APPEND.
+ * CREAT alone opens an existing file; CREAT|EXCL makes an existing name
+ * EEXIST, and EXCL without CREAT is EINVAL. APPEND sets UNIX64_FL_APPEND.
  * Other bits are EINVAL.
  */
 #define UNIX64_OPEN_CLOEXEC 1
@@ -80,6 +81,7 @@
 #define UNIX64_OPEN_CREAT 8
 #define UNIX64_OPEN_TRUNC 16
 #define UNIX64_OPEN_APPEND 32
+#define UNIX64_OPEN_EXCL 64
 #define UNIX64_WAIT_NOHANG 1
 
 #define UNIX64_ENOEXEC 8
