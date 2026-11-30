@@ -447,7 +447,8 @@ static int test_checked_io64(void)
 	CHECK64(fd64_open_checked(&fh, "NEW.TXT", 7) == -5);
 	CHECK64(sectors[fd64_data_lba][0] == 0 && flush_calls == 0);
 	fail_read_lba64 = UINT32_MAX;
-	CHECK64(fd64_open_checked(&fh, "NEW.TXT", 7) == 0);
+	CHECK64(fd64_open_checked(&fh, "NEW.TXT", 4 | FD64_OPEN_EXCL) == -22);
+	CHECK64(fd64_open_checked(&fh, "NEW.TXT", 5 | FD64_OPEN_EXCL) == 0);
 	memset(data, 'x', sizeof(data));
 	CHECK64(fd64_write(&fh, data, 1024) == 1024);
 	CHECK64(fd64_stat_checked(NULL, "NEW.TXT", &info) == 0 && info.size64 == 1024);
@@ -462,6 +463,7 @@ static int test_checked_io64(void)
 	CHECK64(fd64_stat_checked(NULL, "/", &info) == 0 && (info.flags64 & FILE_DIRECTORY64));
 	CHECK64(info.identity64 == 0);
 	CHECK64(fd64_open_checked(&saved, "/", 7) == -21);
+	CHECK64(fd64_open_checked(&saved, "/", 5 | FD64_OPEN_EXCL) == -17);
 	/* A long spelling must not match a truncated 8.3 candidate and truncate it. */
 	CHECK64(fd64_stat_checked(NULL, "NEW.TXT.EXTRA", &info) == -2);
 	CHECK64(fd64_open_checked(&saved, "NEW.TXT.EXTRA", 7) == 0);
@@ -469,6 +471,10 @@ static int test_checked_io64(void)
 	CHECK64(fd64_stat_checked(NULL, "NEW.TXT", &info) == 0 && info.size64 == 1024);
 	struct FDINFO64 *entry = fd64_dir_at(&fh.dir, CACHE64_WRITE_META);
 
+	/* EXCL reports an existing name before its directory/read-only state. */
+	saved = fh;
+	CHECK64(fd64_open_checked(&fh, "NEW.TXT", 5 | FD64_OPEN_EXCL) == -17);
+	CHECK64(memcmp(&fh, &saved, sizeof(fh)) == 0 && entry->size == 1024);
 	entry->type |= 1;
 	CHECK64(fd64_open_checked(&saved, "NEW.TXT", 7) == -13 && entry->size == 1024);
 	CHECK64(fd64_open_checked(&saved, "NEW.TXT", 0) == 0);

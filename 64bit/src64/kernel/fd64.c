@@ -846,12 +846,16 @@ int fd64_open_checked(struct FDHANDLE64 *fh, const char *name, unsigned int flag
 	struct FDHANDLE64 local;
 	int status;
 
-	if (fh == NULL || name == NULL || (flags & ~7U) ||
-		((flags & 3U) && !(flags & FILE_WRITING64))) { return -22; }
-	if (name[0] == '/' && name[1] == 0) { return -21; }
+	if (fh == NULL || name == NULL || (flags & ~15U) ||
+		((flags & 3U) && !(flags & FILE_WRITING64)) ||
+		((flags & FD64_OPEN_EXCL) && !(flags & FILE_CREATE64))) { return -22; }
+	if (name[0] == '/' && name[1] == 0) {
+		return flags & FD64_OPEN_EXCL ? -17 : -21;
+	}
 	if (mutex64_lock(&fd64_mutex) != 0) { return -5; }
 	status = fd64_lookup_checked(&local, name);
-	if (status == 0 && (local.info.type & 0x10)) { status = -21; }
+	if (status == 0 && (flags & FD64_OPEN_EXCL)) { status = -17; }
+	else if (status == 0 && (local.info.type & 0x10)) { status = -21; }
 	if ((status == 0 || status == -2) && (flags & FILE_WRITING64) &&
 		(fd64_read_only || (status == 0 && (local.info.type & 1)))) { status = -13; }
 	if (status == -2 && (flags & FILE_CREATE64)) {
