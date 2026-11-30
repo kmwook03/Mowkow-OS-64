@@ -296,19 +296,25 @@ int64_t fd64_write_checked(struct FDHANDLE64 *fh, const void *src, size_t size)
 	return io_result < 0 || (uint64_t) io_result < size ? io_result : (int64_t) size;
 }
 
-int fd64_seek(struct FDHANDLE64 *fh, int64_t offset, int whence)
+/* Mirrors the checked FAT contract: range errors before backend work, and a
+ * failed seek leaves the handle untouched.
+ */
+int64_t fd64_seek_checked(struct FDHANDLE64 *fh, int64_t offset, int whence)
 {
-	if (seek_mutate64) {
-		assert(held_mutex64 != NULL);
-		int64_t base = whence == 0 ? 0 : (whence == 1 ? fh->pos : fh->info.size);
+	int64_t base = whence == 0 ? 0 : (whence == 1 ? fh->pos : fh->info.size);
 
-		fh->pos = (uint32_t) (base + offset);
-		fh->cluster++;
-	}
+	assert(held_mutex64 != NULL);
+	if (offset < -base) { return -22; }
+	if (offset > (int64_t) fh->info.size - base) { return -95; }
 	seek_calls++;
 	last_offset = offset;
 	last_whence = whence;
-	return seek_result;
+	if (seek_result != 0) { return -5; }
+	if (seek_mutate64) {
+		fh->pos = (uint32_t) (base + offset);
+		fh->cluster++;
+	}
+	return fh->pos;
 }
 
 static int checked_error64, checked_calls64, sync_calls64;

@@ -292,6 +292,8 @@ int fd64_free_chain(uint32_t cluster)
 	if (fd64_chain_validate(cluster, 1) != 0) {
 		return -1;
 	}
+	/* Invalidate cached cursors before any link changes, even on failure. */
+	fd64_chain_epoch++;
 	remaining = fd64_max_cluster - 1;
 	while (fd64_cluster_valid(cluster) != 0 && remaining-- > 0) {
 		status = fd64_fat_next_checked(cluster, &next);

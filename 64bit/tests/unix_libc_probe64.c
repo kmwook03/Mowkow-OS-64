@@ -294,6 +294,17 @@ int main(int argc, char **argv)
 	REQUIRE(lseek(fd, 0, SEEK_CUR) == 5 && lseek(fd, 0, SEEK_SET) == 0);
 	REQUIRE(read(fd, buffer, sizeof(buffer)) == 5 && memcmp(buffer, "abcde", 5) == 0);
 	REQUIRE(close(fd) == 0);
+	/* Separate OFDs share the FAT entry: another OFD's O_TRUNC shrinks this
+	 * reader's view, and its cursor never follows the freed cluster.
+	 */
+	int reader = open("libc.out", O_RDONLY);
+
+	REQUIRE(reader >= 0 && read(reader, buffer, 2) == 2);
+	fd = open("libc.out", O_WRONLY | O_TRUNC);
+	REQUIRE(fd >= 0 && write(fd, "xyz", 3) == 3 && close(fd) == 0);
+	REQUIRE(lseek(reader, 0, SEEK_CUR) == 2);
+	REQUIRE(read(reader, buffer, sizeof(buffer)) == 1 && buffer[0] == 'z');
+	REQUIRE(close(reader) == 0);
 	if (round > 0) {
 		char next[8];
 		char *args[] = {"libcprobe", argv[1], next, NULL};

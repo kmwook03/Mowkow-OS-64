@@ -23,6 +23,7 @@ uint32_t fd64_max_cluster;
 uint32_t fd64_alloc_hint;
 int fd64_initialized;
 int fd64_read_only;
+uint32_t fd64_chain_epoch;
 
 void fd64_mark_read_only(void)
 {

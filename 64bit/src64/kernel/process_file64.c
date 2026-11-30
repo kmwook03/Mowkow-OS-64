@@ -304,17 +304,7 @@ static int64_t fat_write64(struct UNIX_FILE64 *file, const void *buffer, size_t 
 
 static int64_t fat_seek64(struct UNIX_FILE64 *file, int64_t offset, int whence)
 {
-	struct FDHANDLE64 *handle = &file->handle;
-	struct FDHANDLE64 temporary;
-	int64_t base = whence == 0 ? 0 : (whence == 1 ? handle->pos : handle->info.size);
-
-	if (offset < -base) { return -22; }
-	if (offset > (int64_t) handle->info.size - base) { return -95; }
-	/* FAT seek may mutate chain traversal state before reporting failure. */
-	temporary = *handle;
-	if (fd64_seek(&temporary, offset, whence) != 0) { return -5; }
-	*handle = temporary;
-	return handle->pos;
+	return fd64_seek_checked(&file->handle, offset, whence);
 }
 
 static int fat_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info)

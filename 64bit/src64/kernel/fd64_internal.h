@@ -34,6 +34,8 @@ extern uint32_t fd64_max_cluster;
 extern uint32_t fd64_alloc_hint;
 extern int fd64_initialized;
 extern int fd64_read_only;
+/* Advanced under the filesystem mutex whenever clusters are freed. */
+extern uint32_t fd64_chain_epoch;
 
 uint16_t fd64_read16(const uint8_t *p);
 uint32_t fd64_read32(const uint8_t *p);
