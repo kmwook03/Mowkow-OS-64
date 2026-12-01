@@ -7,11 +7,13 @@ static int64_t fat_read64(struct UNIX_FILE64 *file, void *buffer, size_t size);
 static int64_t fat_write64(struct UNIX_FILE64 *file, const void *buffer, size_t size);
 static int64_t fat_seek64(struct UNIX_FILE64 *file, int64_t offset, int whence);
 static int fat_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info);
+static int fat_truncate64(struct UNIX_FILE64 *file, int64_t size);
 static const struct PROCESS_FILE_OPS64 fat_ops64 = {
 	.read = fat_read64,
 	.write = fat_write64,
 	.seek = fat_seek64,
 	.stat = fat_stat64,
+	.truncate = fat_truncate64,
 };
 
 static int64_t console_read64(struct UNIX_FILE64 *file, void *buffer, size_t size);
@@ -312,6 +314,11 @@ static int fat_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info)
 	return fd64_stat_checked(&file->handle, NULL, info);
 }
 
+static int fat_truncate64(struct UNIX_FILE64 *file, int64_t size)
+{
+	return fd64_truncate_checked(&file->handle, size);
+}
+
 static int64_t console_read64(struct UNIX_FILE64 *file, void *buffer, size_t size)
 {
 	struct PROCESS64 *process = process64_current();
@@ -462,5 +469,18 @@ int process_file_stat64(struct PROCESS64_FILE *file, struct FILE_INFO64 *info)
 	status = shared->ops && shared->ops->stat ? shared->ops->stat(shared, &snapshot) : -95;
 	process_file_unlock64(file);
 	if (status == 0) { *info = snapshot; }
+	return status;
+}
+
+int process_file_truncate64(struct PROCESS64_FILE *file, int64_t size)
+{
+	int status = lock_file64(file);
+
+	if (status != 0) { return status; }
+	struct UNIX_FILE64 *shared = file->shared;
+
+	status = !(shared->flags & PROCESS_FILE_WRITE64) ? -9 :
+		shared->ops && shared->ops->truncate ? shared->ops->truncate(shared, size) : -22;
+	process_file_unlock64(file);
 	return status;
 }

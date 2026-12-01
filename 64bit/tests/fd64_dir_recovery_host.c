@@ -522,9 +522,65 @@ static int test_shared_entry_reload64(void)
 	return 0;
 }
 
+/* ftruncate keeps the cursor, zero-fills growth and rolls back failed growth. */
+static int test_truncate_checked64(void)
+{
+	struct FDHANDLE64 fh;
+	struct FDINFO64 *entry;
+	unsigned char data[1400];
+	uint32_t i;
+
+	reset_empty_root();
+	CHECK64(fd64_open_checked(&fh, "GROW.TXT", 5) == 0);
+	entry = fd64_dir_at(&fh.dir, CACHE64_WRITE_META);
+	memset(data, 'x', 700);
+	CHECK64(fd64_write_checked(&fh, data, 700) == 700);
+	CHECK64(fd64_info_cluster(entry) == 3 && fat_get(3) == 4);
+	CHECK64(fd64_seek_checked(&fh, 600, 0) == 600);
+	CHECK64(fd64_truncate_checked(&fh, -1) == -22);
+	CHECK64(fd64_truncate_checked(&fh, (int64_t) UINT32_MAX + 1) == -27);
+	CHECK64(fh.pos == 600 && entry->size == 700);
+	/* Shrink frees the tail and clamps a cursor beyond the new EOF. */
+	CHECK64(fd64_truncate_checked(&fh, 100) == 0);
+	CHECK64(entry->size == 100 && fh.pos == 100);
+	CHECK64(fat_get(3) == FD64_FAT_LAST && fat_get(4) == 0);
+	CHECK64(fd64_read_checked(&fh, data, 1) == 0);
+	/* Growth overwrites stale bytes past the old EOF and keeps the cursor. */
+	CHECK64(fd64_truncate_checked(&fh, 1300) == 0);
+	CHECK64(entry->size == 1300 && fh.pos == 100);
+	CHECK64(fd64_seek_checked(&fh, 0, 0) == 0);
+	CHECK64(fd64_read_checked(&fh, data, sizeof(data)) == 1300);
+	for (i = 0; i < 1300; i++) {
+		CHECK64(data[i] == (i < 100 ? 'x' : 0));
+	}
+	CHECK64(fd64_seek_checked(&fh, 50, 0) == 50);
+	CHECK64(fd64_truncate_checked(&fh, 1300) == 0 && fh.pos == 50);
+	/* A full FAT is ENOSPC without growth. */
+	for (i = 3; i <= TEST_MAX_CLUSTER; i++) {
+		if (fat_get(i) == 0) { fat_set(i, FD64_FAT_LAST); }
+	}
+	CHECK64(fd64_truncate_checked(&fh, 1300 + 512) == -28);
+	CHECK64(entry->size == 1300 && fh.pos == 50 && fd64_read_only == 0);
+	/* One free cluster for a two-cluster growth: the zeroed prefix is undone. */
+	fat_set(TEST_MAX_CLUSTER, 0);
+	CHECK64(fd64_truncate_checked(&fh, 1300 + 1024) == -28);
+	CHECK64(entry->size == 1300 && fh.pos == 50 && fd64_read_only == 0);
+	CHECK64(fat_get(TEST_MAX_CLUSTER) == 0);
+	CHECK64(fd64_read_checked(&fh, data, sizeof(data)) == 1250);
+	fd64_read_only = 1;
+	CHECK64(fd64_truncate_checked(&fh, 0) == -30 && entry->size == 1300);
+	fd64_read_only = 0;
+	fh.dir.cluster = 0;
+	CHECK64(fd64_truncate_checked(&fh, 0) == -22);
+	return 0;
+}
+
 int main(void)
 {
 	int status;
+
+	status = test_truncate_checked64();
+	if (status != 0) { return status; }
 
 	status = test_shared_entry_reload64();
 	if (status != 0) { return status; }

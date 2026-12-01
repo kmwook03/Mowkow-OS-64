@@ -44,6 +44,11 @@
  * the target.
  */
 #define UNIX64_SYS_DUP2 0x117
+/* fd, signed length -> 0. Needs write access (EBADF) and a FAT file (EINVAL);
+ * negative is EINVAL, beyond 4 GiB - 1 EFBIG. Growth reads back as zeros and
+ * a failed growth is rolled back. The shared offset never moves.
+ */
+#define UNIX64_SYS_FTRUNCATE 0x118
 /* Wire commands are independent of libc's F_* values. GETFD ignores argument;
  * SETFD accepts only FD_CLOEXEC bits. Unsupported commands return EINVAL.
  */

@@ -38,7 +38,7 @@ bare-metal GCC의 fast integer types와 libc 정의를 맞춘다. 버전·패치
 
 지원 범위는 단일 실행 흐름의 startup/exit, TLS/errno, allocation, console stdio,
 FAT root file 읽기·쓰기(O_CREAT·O_EXCL·O_TRUNC·O_APPEND), fork/exec/wait, 공유 OFD offset, stdio·FAT FD의
-fcntl(F_DUPFD·F_DUPFD_CLOEXEC·F_GETFD·F_SETFD·F_GETFL·F_SETFL)·dup·dup2, PID, private futex와
+fcntl(F_DUPFD·F_DUPFD_CLOEXEC·F_GETFD·F_SETFD·F_GETFL·F_SETFL)·dup·dup2, FAT 파일 ftruncate, PID, private futex와
 monotonic clock이다. syscall 실패는 positive errno와 성공 out parameter라는
 mlibc 계약으로 변환한다.
 `sigaction=ENOSYS`로 upstream의 cancellation opt-out을 선택한다. pthread,

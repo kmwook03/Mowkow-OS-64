@@ -305,6 +305,23 @@ int main(int argc, char **argv)
 	REQUIRE(lseek(reader, 0, SEEK_CUR) == 2);
 	REQUIRE(read(reader, buffer, sizeof(buffer)) == 1 && buffer[0] == 'z');
 	REQUIRE(close(reader) == 0);
+	/* ftruncate keeps the offset, zero-fills growth and needs write access. */
+	fd = open("libc.out", O_RDWR);
+	REQUIRE(fd >= 0 && lseek(fd, 2, SEEK_SET) == 2);
+	REQUIRE(ftruncate(fd, -1) == -1 && errno == EINVAL);
+	REQUIRE(ftruncate(fd, 600) == 0 && lseek(fd, 0, SEEK_CUR) == 2);
+	REQUIRE(lseek(fd, 0, SEEK_END) == 600 && lseek(fd, 590, SEEK_SET) == 590);
+	REQUIRE(read(fd, buffer, sizeof(buffer)) == 10);
+	REQUIRE(memcmp(buffer, "\0\0\0\0\0\0\0\0\0\0", 10) == 0);
+	REQUIRE(lseek(fd, 0, SEEK_SET) == 0 && read(fd, buffer, 4) == 4);
+	REQUIRE(memcmp(buffer, "xyz\0", 4) == 0);
+	REQUIRE(ftruncate(fd, 1) == 0 && lseek(fd, 0, SEEK_CUR) == 1);
+	REQUIRE(close(fd) == 0);
+	reader = open("libc.out", O_RDONLY);
+	REQUIRE(reader >= 0 && ftruncate(reader, 0) == -1 && errno == EBADF);
+	REQUIRE(read(reader, buffer, sizeof(buffer)) == 1 && buffer[0] == 'x');
+	REQUIRE(close(reader) == 0);
+	REQUIRE(ftruncate(1, 0) == -1 && errno == EINVAL);
 	if (round > 0) {
 		char next[8];
 		char *args[] = {"libcprobe", argv[1], next, NULL};

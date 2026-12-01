@@ -351,6 +351,16 @@ int64_t fd64_read_checked(struct FDHANDLE64 *fh, void *dst, size_t size)
 	checked_calls64++; return checked_error64 ? checked_error64 : 7;
 }
 int fd64_sync(void) { sync_calls64++; return checked_error64 ? -1 : 3; }
+static int truncate_checked_calls64;
+static int64_t truncate_size64;
+int fd64_truncate_checked(struct FDHANDLE64 *fh, int64_t size)
+{
+	(void) fh;
+	assert(held_mutex64 != NULL && !irq_off64);
+	truncate_checked_calls64++;
+	truncate_size64 = size;
+	return checked_error64;
+}
 
 void console64_write_con(struct CONSOLE64 *con, const char *src, uint64_t len)
 {
@@ -1439,6 +1449,42 @@ static int test_unix_open_write64(void)
 	return 0;
 }
 
+static int test_unix_ftruncate64(void)
+{
+	reset64();
+	truncate_checked_calls64 = 0;
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, 0, 0, 0, 0) == 3);
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, UNIX64_OPEN_WRONLY, 0, 0, 0) == 4);
+	/* Closed/out-of-range FDs, read-only OFDs and console streams fail early. */
+	CHECK64((int64_t) call64(UNIX64_SYS_FTRUNCATE, 5, 0, 0, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_FTRUNCATE, 1ULL << 32 | 4, 0, 0, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_FTRUNCATE, 3, 0, 0, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_FTRUNCATE, 0, 0, 0, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_FTRUNCATE, 1, 0, 0, 0, 0) == -22);
+	CHECK64(truncate_checked_calls64 == 0);
+	/* The full signed length reaches the backend under the OFD mutex. */
+	CHECK64(call64(UNIX64_SYS_FTRUNCATE, 4, 1ULL << 33, 0, 0, 0) == 0);
+	CHECK64(truncate_checked_calls64 == 1 && truncate_size64 == 1LL << 33);
+	checked_error64 = -22;
+	CHECK64((int64_t) call64(UNIX64_SYS_FTRUNCATE, 4, (uint64_t) -1, 0, 0, 0) == -22);
+	CHECK64(truncate_size64 == -1);
+	const int64_t errors[] = {-5, -27, -28, -30};
+
+	for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); i++) {
+		checked_error64 = (int) errors[i];
+		CHECK64((int64_t) call64(UNIX64_SYS_FTRUNCATE, 4, 7, 0, 0, 0) == errors[i]);
+	}
+	checked_error64 = 0;
+	mutex_error64 = -4;
+	CHECK64((int64_t) call64(UNIX64_SYS_FTRUNCATE, 4, 7, 0, 0, 0) == -4);
+	mutex_error64 = 0;
+	CHECK64(truncate_checked_calls64 == 6 && held_mutex64 == NULL);
+	CHECK64(!irq_off64 && abi_error == 0 && pins64 == 0);
+	return 0;
+}
+
 static int test_unix_reservation64(void)
 {
 	reset64();
@@ -1534,6 +1580,7 @@ int main(void)
 	CHECK64(test_unix_reservation64() == 0);
 	CHECK64(test_unix_bridge64() == 0);
 	CHECK64(test_unix_open_write64() == 0);
+	CHECK64(test_unix_ftruncate64() == 0);
 	CHECK64(test_unix_fcntl64() == 0);
 	CHECK64(test_unix_dupfd64() == 0);
 	CHECK64(test_unix_dup264() == 0);

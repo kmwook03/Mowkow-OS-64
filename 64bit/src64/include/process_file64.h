@@ -10,15 +10,18 @@ struct UNIX_FILE64;
  * but must not reacquire the OFD mutex or access user memory. Seekable OFDs
  * hold that mutex around every callback. Streams (no seek) have no shared
  * cursor and synchronize internally, so a blocked reader never stalls a writer.
- * Missing read/write is EBADF (wrong direction); missing seek is ESPIPE.
- * Read/write/seek return signed count/offset or errno; stat returns 0 or
- * errno. Failed seek must preserve backend state. Stat writes only its snapshot.
+ * Missing read/write is EBADF (wrong direction); missing seek is ESPIPE;
+ * missing truncate is EINVAL (not a regular file).
+ * Read/write/seek return signed count/offset or errno; stat/truncate return 0
+ * or errno. Failed seek must preserve backend state. Stat writes only its
+ * snapshot. Truncate keeps the cursor, clamped to a shrunken EOF.
  */
 struct PROCESS_FILE_OPS64 {
 	int64_t (*read)(struct UNIX_FILE64 *file, void *buffer, size_t size);
 	int64_t (*write)(struct UNIX_FILE64 *file, const void *buffer, size_t size);
 	int64_t (*seek)(struct UNIX_FILE64 *file, int64_t offset, int whence);
 	int (*stat)(struct UNIX_FILE64 *file, struct FILE_INFO64 *info);
+	int (*truncate)(struct UNIX_FILE64 *file, int64_t size);
 };
 
 #define PROCESS_FILE_READ64 1U
@@ -120,5 +123,9 @@ int64_t process_file_seek64(struct PROCESS64_FILE *file, int64_t offset, int whe
  * Kernel-owned output is published only on success; returns 0 or errno.
  */
 int process_file_stat64(struct PROCESS64_FILE *file, struct FILE_INFO64 *info);
+/* Resize under the same task/descriptor ownership as read. Requires write
+ * access (EBADF) and a truncate callback (EINVAL). Returns 0 or errno.
+ */
+int process_file_truncate64(struct PROCESS64_FILE *file, int64_t size);
 
 #endif

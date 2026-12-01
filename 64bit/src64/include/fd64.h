@@ -98,6 +98,12 @@ size_t fd64_write(struct FDHANDLE64 *fh, const void *src, size_t size);
  */
 int64_t fd64_write_checked(struct FDHANDLE64 *fh, const void *src, size_t size);
 int fd64_truncate(struct FDHANDLE64 *fh, uint32_t size);
+/* Task context. Reload, then resize to `size`, keeping the cursor (clamped to
+ * a shrunken EOF). Growth writes zeros; a failed growth shrinks back first.
+ * Returns 0, -EINVAL (negative size or closed handle), -EFBIG (beyond the
+ * 32-bit FAT size), -EROFS, -ENOSPC or -EIO.
+ */
+int fd64_truncate_checked(struct FDHANDLE64 *fh, int64_t size);
 /* dirty 섹터만 내보낸다. 내보낸 섹터 수를 돌려주고, 입출력 오류면 -1. */
 int fd64_sync(void);
 /* Task context: drain writers under the filesystem mutex, write back in
