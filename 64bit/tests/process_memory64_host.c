@@ -286,6 +286,13 @@ int64_t fd64_write_checked(struct FDHANDLE64 *file, const void *buffer, size_t s
 	return -95;
 }
 
+int fd64_fsync_checked(struct FDHANDLE64 *file)
+{
+	(void) file;
+	assert(!"process lifecycle fixture must not sync FAT files");
+	return -95;
+}
+
 int fd64_truncate_checked(struct FDHANDLE64 *file, int64_t size)
 {
 	(void) file; (void) size;

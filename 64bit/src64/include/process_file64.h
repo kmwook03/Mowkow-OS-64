@@ -11,9 +11,9 @@ struct UNIX_FILE64;
  * hold that mutex around every callback. Streams (no seek) have no shared
  * cursor and synchronize internally, so a blocked reader never stalls a writer.
  * Missing read/write is EBADF (wrong direction); missing seek is ESPIPE;
- * missing truncate is EINVAL (not a regular file).
- * Read/write/seek return signed count/offset or errno; stat/truncate return 0
- * or errno. Failed seek must preserve backend state. Stat writes only its
+ * missing truncate/sync is EINVAL (not a regular file).
+ * Read/write/seek return signed count/offset or errno; stat/truncate/sync
+ * return 0 or errno. Failed seek must preserve backend state. Stat writes only its
  * snapshot. Truncate keeps the cursor, clamped to a shrunken EOF.
  */
 struct PROCESS_FILE_OPS64 {
@@ -22,6 +22,7 @@ struct PROCESS_FILE_OPS64 {
 	int64_t (*seek)(struct UNIX_FILE64 *file, int64_t offset, int whence);
 	int (*stat)(struct UNIX_FILE64 *file, struct FILE_INFO64 *info);
 	int (*truncate)(struct UNIX_FILE64 *file, int64_t size);
+	int (*sync)(struct UNIX_FILE64 *file);
 };
 
 #define PROCESS_FILE_READ64 1U
@@ -127,5 +128,9 @@ int process_file_stat64(struct PROCESS64_FILE *file, struct FILE_INFO64 *info);
  * access (EBADF) and a truncate callback (EINVAL). Returns 0 or errno.
  */
 int process_file_truncate64(struct PROCESS64_FILE *file, int64_t size);
+/* Make the file's data and metadata durable on the device, under the same
+ * ownership as read. Any access mode; EINVAL without a sync callback.
+ */
+int process_file_sync64(struct PROCESS64_FILE *file);
 
 #endif

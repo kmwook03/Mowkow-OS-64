@@ -194,6 +194,10 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_FTRUNCATE:
 		if (!valid_fd64(process, a0)) { return -9; }
 		return process_file_truncate64(&process->files[a0], (int64_t) a1);
+	case UNIX64_SYS_FSYNC:
+		if (!valid_fd64(process, a0)) { return -9; }
+		return process_file_sync64(&process->files[a0]);
+	case UNIX64_SYS_SYNC: return fd64_fsync_checked(NULL);
 	default: return -38;
 	}
 }

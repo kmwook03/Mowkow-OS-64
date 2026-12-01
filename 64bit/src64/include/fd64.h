@@ -104,6 +104,13 @@ int fd64_truncate(struct FDHANDLE64 *fh, uint32_t size);
  * 32-bit FAT size), -EROFS, -ENOSPC or -EIO.
  */
 int fd64_truncate_checked(struct FDHANDLE64 *fh, int64_t size);
+/* Task context. Write back every dirty sector in data/FAT/directory order and
+ * flush the device. The volume shares one cache, so this covers every file.
+ * A non-NULL handle is reloaded first; a vanished entry is EIO. Returns 0,
+ * -EINVAL for a closed handle, -EIO, or the device flush errno. Failure keeps
+ * dirty data. Unlike fd64_shutdown() it never seals the volume.
+ */
+int fd64_fsync_checked(struct FDHANDLE64 *fh);
 /* dirty 섹터만 내보낸다. 내보낸 섹터 수를 돌려주고, 입출력 오류면 -1. */
 int fd64_sync(void);
 /* Task context: drain writers under the filesystem mutex, write back in

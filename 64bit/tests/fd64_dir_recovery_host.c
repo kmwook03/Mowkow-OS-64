@@ -25,6 +25,10 @@ static uint32_t fail_data_lba;
 static uint32_t flush_calls;
 static uint32_t fail_read_lba64 = UINT32_MAX;
 static int truncate_order_seen;
+static int fail_flush64;
+static int device_flush_status64;
+static uint32_t device_flush_calls64;
+static uint32_t flushes_at_device64;
 static uint32_t mutex_depth;
 
 int mutex64_lock(struct MUTEX64 *mutex)
@@ -86,6 +90,10 @@ int cache64_flush(uint32_t start, uint32_t end, int meta)
 	(void) end;
 	(void) meta;
 	flush_calls++;
+	if (fail_flush64 > 0) {
+		fail_flush64--;
+		return -1;
+	}
 	if (flush_calls == 1) {
 		entry = (const struct FDINFO64 *) sectors[fd64_data_lba];
 		if (entry->size == 0 && fd64_info_cluster(entry) == 0 &&
@@ -94,6 +102,14 @@ int cache64_flush(uint32_t start, uint32_t end, int meta)
 		}
 	}
 	return 0;
+}
+
+int block64_flush(void)
+{
+	if (mutex_depth != 1) { return -99; }
+	device_flush_calls64++;
+	flushes_at_device64 = flush_calls;
+	return device_flush_status64;
 }
 
 static void write32(uint8_t *p, uint32_t value)
@@ -144,6 +160,9 @@ static void reset_volume(void)
 	flush_calls = 0;
 	fail_read_lba64 = UINT32_MAX;
 	truncate_order_seen = 0;
+	fail_flush64 = 0;
+	device_flush_status64 = 0;
+	device_flush_calls64 = flushes_at_device64 = 0;
 	fat_set(2, FD64_FAT_LAST);
 	for (i = 0; i < FD64_SECTOR_SIZE / sizeof(struct FDINFO64); i++) {
 		entry = (struct FDINFO64 *) sectors[fd64_data_lba] + i;
@@ -575,9 +594,50 @@ static int test_truncate_checked64(void)
 	return 0;
 }
 
+/* fsync writes back the whole cache, then flushes the device; never seals. */
+static int test_fsync_checked64(void)
+{
+	struct FDHANDLE64 fh;
+	struct FDINFO64 *entry;
+	uint32_t flushes;
+
+	reset_empty_root();
+	CHECK64(fd64_open_checked(&fh, "SYNC.TXT", 5) == 0);
+	CHECK64(fd64_write_checked(&fh, "data", 4) == 4);
+	flushes = flush_calls;
+	CHECK64(fd64_fsync_checked(&fh) == 0 && device_flush_calls64 == 1);
+	/* All three ordered writeback ranges precede the device flush. */
+	CHECK64(flushes_at_device64 == flushes + 3 && flush_calls == flushes + 3);
+	CHECK64(fd64_fsync_checked(NULL) == 0 && device_flush_calls64 == 2);
+	device_flush_status64 = -5;
+	CHECK64(fd64_fsync_checked(&fh) == -5 && fd64_read_only == 0);
+	device_flush_status64 = 0;
+	/* One failed pass retries; a repeated failure skips the device flush. */
+	fail_flush64 = 1;
+	CHECK64(fd64_fsync_checked(&fh) == 0 && device_flush_calls64 == 4);
+	fail_flush64 = 2;
+	CHECK64(fd64_fsync_checked(NULL) == -5 && device_flush_calls64 == 4);
+	CHECK64(fd64_read_only == 1);
+	/* A sealed or read-only volume with nothing dirty still syncs. */
+	CHECK64(fd64_fsync_checked(&fh) == 0 && device_flush_calls64 == 5);
+	fd64_read_only = 0;
+	/* A vanished entry fails before any writeback. */
+	entry = fd64_dir_at(&fh.dir, CACHE64_WRITE_META);
+	entry->name[0] = 0xe5;
+	flushes = flush_calls;
+	CHECK64(fd64_fsync_checked(&fh) == -5);
+	CHECK64(flush_calls == flushes && device_flush_calls64 == 5);
+	fh.dir.cluster = 0;
+	CHECK64(fd64_fsync_checked(&fh) == -22);
+	return 0;
+}
+
 int main(void)
 {
 	int status;
+
+	status = test_fsync_checked64();
+	if (status != 0) { return status; }
 
 	status = test_truncate_checked64();
 	if (status != 0) { return status; }

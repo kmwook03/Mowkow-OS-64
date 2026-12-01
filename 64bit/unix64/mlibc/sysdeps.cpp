@@ -216,6 +216,12 @@ int sys_ftruncate(int fd, size_t size)
 	return unix64_result_errno(call(UNIX64_SYS_FTRUNCATE, fd, size));
 }
 
+int sys_fsync(int fd) { return unix64_result_errno(call(UNIX64_SYS_FSYNC, fd)); }
+/* FAT metadata is tiny; data-only sync would save nothing. */
+int sys_fdatasync(int fd) { return sys_fsync(fd); }
+/* POSIX sync() has no error channel; dirty data stays cached on failure. */
+void sys_sync() { (void) call(UNIX64_SYS_SYNC); }
+
 int sys_fork(pid_t *child)
 {
 	int64_t result = call(UNIX64_SYS_FORK);
