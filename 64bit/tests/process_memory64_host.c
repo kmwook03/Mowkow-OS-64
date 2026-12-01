@@ -286,6 +286,13 @@ int64_t fd64_write_checked(struct FDHANDLE64 *file, const void *buffer, size_t s
 	return -95;
 }
 
+int fd64_truncate_checked(struct FDHANDLE64 *file, int64_t size)
+{
+	(void) file; (void) size;
+	assert(!"process lifecycle fixture must not truncate FAT files");
+	return -95;
+}
+
 int fd64_stat_checked(struct FDHANDLE64 *file, const char *name, struct FILE_INFO64 *info)
 {
 	(void) file; (void) name; (void) info;

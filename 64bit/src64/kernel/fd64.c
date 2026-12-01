@@ -648,6 +648,32 @@ static int fd64_truncate_unlocked(struct FDHANDLE64 *fh, uint32_t size)
 	return fd64_sync_unlocked() < 0 ? -1 : 0;
 }
 
+/* Zero-fill from EOF to `size` through checked writes on a handle copy. A
+ * failure shrinks back to the old size, so the caller sees no partial growth;
+ * if that rollback fails too, the volume is read-only and the result is -EIO.
+ * ponytail: one synced sector write at a time, each walking the chain from
+ * its start; add a bulk zero-cluster path if large growth becomes common.
+ */
+static int fd64_extend_unlocked(struct FDHANDLE64 *fh, uint32_t size)
+{
+	static const uint8_t zeros[FD64_SECTOR_SIZE];
+	struct FDHANDLE64 grow = *fh;
+	uint32_t old_size = fh->info.size;
+	int64_t written = 0;
+
+	grow.pos = old_size;
+	while (grow.pos < size && written >= 0) {
+		written = fd64_write_unlocked(&grow, zeros,
+			size - grow.pos < sizeof(zeros) ? size - grow.pos : sizeof(zeros));
+	}
+	if (written < 0 && grow.info.size != old_size &&
+			fd64_truncate_unlocked(&grow, old_size) != 0) {
+		written = -5;
+	}
+	fh->info = grow.info;
+	return written < 0 ? (int) written : 0;
+}
+
 /* Public filesystem operations are task-context only. Lock order is
    fd64_mutex -> cache64 -> block64; lower layers never call back into fd64.
    Holding the mutex for the complete operation also bounds every cache64_get
@@ -835,6 +861,33 @@ int fd64_truncate(struct FDHANDLE64 *fh, uint32_t size)
 	}
 	status = fd64_refresh_unlocked(fh) == 0 ?
 		fd64_truncate_unlocked(fh, size) : -1;
+	mutex64_unlock(&fd64_mutex);
+	return status;
+}
+
+int fd64_truncate_checked(struct FDHANDLE64 *fh, int64_t size)
+{
+	uint32_t pos;
+	int status;
+
+	if (fh == NULL || fh->dir.cluster == 0 || size < 0) { return -22; }
+	if (size > UINT32_MAX) { return -27; }
+	if (mutex64_lock(&fd64_mutex) != 0) { return -5; }
+	if (fd64_refresh_unlocked(fh) != 0) {
+		status = -5;
+	} else if (fd64_read_only) {
+		status = -30;
+	} else {
+		pos = fh->pos;
+		if ((uint32_t) size > fh->info.size) {
+			status = fd64_extend_unlocked(fh, (uint32_t) size);
+		} else {
+			status = fd64_truncate_unlocked(fh, (uint32_t) size) == 0 ? 0 : -5;
+		}
+		/* Resizing never moves the cursor; a shrink clamps it to EOF. */
+		if (pos > fh->info.size) { pos = fh->info.size; }
+		if (fd64_seek_unlocked(fh, pos, 0) != 0 && status == 0) { status = -5; }
+	}
 	mutex64_unlock(&fd64_mutex);
 	return status;
 }

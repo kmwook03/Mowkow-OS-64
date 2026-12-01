@@ -191,6 +191,9 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 		if (!valid_fd64(process, a0)) { return -9; }
 		if (a2 > 2) { return -22; }
 		return process_file_seek64(&process->files[a0], (int64_t) a1, (int) a2);
+	case UNIX64_SYS_FTRUNCATE:
+		if (!valid_fd64(process, a0)) { return -9; }
+		return process_file_truncate64(&process->files[a0], (int64_t) a1);
 	default: return -38;
 	}
 }

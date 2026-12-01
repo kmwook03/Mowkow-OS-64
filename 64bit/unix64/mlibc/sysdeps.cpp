@@ -210,6 +210,12 @@ int sys_seek(int fd, off_t offset, int whence, off_t *position)
 	return error;
 }
 
+/* size_t carries off_t bits; the kernel rejects a negative length (EINVAL). */
+int sys_ftruncate(int fd, size_t size)
+{
+	return unix64_result_errno(call(UNIX64_SYS_FTRUNCATE, fd, size));
+}
+
 int sys_fork(pid_t *child)
 {
 	int64_t result = call(UNIX64_SYS_FORK);
