@@ -4,6 +4,7 @@
 #include <mowkow/syscall64.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/stat.h>
 
 namespace {
 int64_t call(uint64_t number, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0,
@@ -181,6 +182,44 @@ int sys_fcntl(int fd, int request, va_list args, int *result)
 	} else {
 		*result = (int) value;
 	}
+	return 0;
+}
+
+/* No dirfd until the VFS: fds, plain paths and AT_FDCWD only. No symlinks
+ * exist, so AT_SYMLINK_NOFOLLOW changes nothing. Translate field by field.
+ */
+int sys_stat(fsfd_target target, int fd, const char *path, int flags, struct stat *out)
+{
+	if (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) { return EINVAL; }
+	struct UNIX_STAT64 wire = {};
+	int64_t result;
+	if (target == fsfd_target::fd ||
+		(target == fsfd_target::fd_path && (flags & AT_EMPTY_PATH) && !*path)) {
+		result = call(UNIX64_SYS_FSTAT, fd, (uintptr_t) &wire);
+	} else if (target == fsfd_target::path ||
+		(target == fsfd_target::fd_path && fd == AT_FDCWD)) {
+		result = call(UNIX64_SYS_STAT, (uintptr_t) path, (uintptr_t) &wire);
+	} else {
+		return ENOTSUP;
+	}
+	int error = unix64_result_errno(result);
+	if (error) { return error; }
+	uint32_t type = wire.mode & UNIX64_S_IFMT;
+	*out = {};
+	out->st_dev = wire.device;
+	out->st_ino = wire.inode;
+	out->st_nlink = wire.links;
+	out->st_mode = (type == UNIX64_S_IFDIR ? S_IFDIR : type == UNIX64_S_IFCHR ? S_IFCHR :
+		type == UNIX64_S_IFREG ? S_IFREG : 0) | (wire.mode & 07777);
+	out->st_uid = wire.uid;
+	out->st_gid = wire.gid;
+	out->st_rdev = wire.special_device;
+	out->st_size = wire.size;
+	out->st_blksize = wire.block_size;
+	out->st_blocks = wire.blocks;
+	out->st_atim = {wire.access_time.seconds, wire.access_time.nanoseconds};
+	out->st_mtim = {wire.modify_time.seconds, wire.modify_time.nanoseconds};
+	out->st_ctim = {wire.change_time.seconds, wire.change_time.nanoseconds};
 	return 0;
 }
 

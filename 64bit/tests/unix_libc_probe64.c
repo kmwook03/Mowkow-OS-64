@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/auxv.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -333,6 +334,21 @@ int main(int argc, char **argv)
 	REQUIRE(fd >= 0 && pwrite(fd, "z", 1, 0) == -1 && errno == ENOTSUP);
 	REQUIRE(pread(fd, buffer, 1, 0) == -1 && errno == EBADF && close(fd) == 0);
 	REQUIRE(pread(0, buffer, 1, 0) == -1 && errno == ESPIPE);
+	/* stat/fstat translate FAT metadata; dirfds wait for the VFS. */
+	struct stat info, other;
+
+	fd = open("libc.out", O_RDONLY);
+	REQUIRE(fd >= 0 && fstat(fd, &info) == 0 && stat("libc.out", &other) == 0);
+	REQUIRE(S_ISREG(info.st_mode) && (info.st_mode & 0777) == 0644 && info.st_size == 3);
+	REQUIRE(info.st_ino == other.st_ino && info.st_dev == other.st_dev && info.st_nlink == 1);
+	REQUIRE(info.st_mtim.tv_sec == 1767225600 && info.st_blocks == 1);
+	REQUIRE(fstatat(AT_FDCWD, "libc.out", &other, 0) == 0 && other.st_ino == info.st_ino);
+	REQUIRE(fstatat(fd, "", &other, AT_EMPTY_PATH) == 0 && other.st_size == 3);
+	REQUIRE(fstatat(fd, "libc.out", &other, 0) == -1 && errno == ENOTSUP);
+	REQUIRE(stat("/", &other) == 0 && S_ISDIR(other.st_mode) && other.st_ino == 1);
+	REQUIRE(stat("absent", &other) == -1 && errno == ENOENT && close(fd) == 0);
+	REQUIRE(fstat(1, &info) == 0 && S_ISCHR(info.st_mode));
+	REQUIRE(fstat(99, &info) == -1 && errno == EBADF);
 	/* fsync/fdatasync flush the device for any access mode; streams cannot. */
 	reader = open("libc.out", O_RDONLY);
 	REQUIRE(reader >= 0 && fsync(reader) == 0 && fdatasync(reader) == 0);
