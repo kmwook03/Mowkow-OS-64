@@ -63,6 +63,18 @@
  */
 #define UNIX64_SYS_PREAD 0x11b
 #define UNIX64_SYS_PWRITE 0x11c
+/* fd or bounded FAT-root path, struct UNIX_STAT64 * -> 0. FAT has no owners
+ * or permission bits: uid/gid are 0 and mode is S_IFREG 0644 or S_IFDIR 0755,
+ * minus write bits for the read-only attribute. All three times are the FAT
+ * modification time read as UTC (0 if absent); links is 1 and blocks counts
+ * 512-byte units. The root directory is inode 1. Console FSTAT is S_IFCHR.
+ */
+#define UNIX64_SYS_FSTAT 0x11d
+#define UNIX64_SYS_STAT 0x11e
+#define UNIX64_S_IFMT 0170000
+#define UNIX64_S_IFCHR 0020000
+#define UNIX64_S_IFDIR 0040000
+#define UNIX64_S_IFREG 0100000
 /* Wire commands are independent of libc's F_* values. GETFD ignores argument;
  * SETFD accepts only FD_CLOEXEC bits. Unsupported commands return EINVAL.
  */

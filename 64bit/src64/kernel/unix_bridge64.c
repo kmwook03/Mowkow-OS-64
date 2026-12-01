@@ -51,6 +51,81 @@ static int64_t unix_io64(struct PROCESS64 *process, uint64_t fd,
 	return result;
 }
 
+/* FAT date/time carries no zone; read it as UTC. Absent or invalid fields
+ * yield 0; an impossible day such as Feb 31 normalizes into the next month.
+ */
+static int64_t unix_fat_time64(uint16_t date, uint16_t time)
+{
+	int64_t year = 1980 + (date >> 9), month = (date >> 5) & 15, day = date & 31;
+	int64_t hour = time >> 11, minute = (time >> 5) & 63, second = (time & 31) * 2;
+
+	if (month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) {
+		return 0;
+	}
+	/* Civil date to days since 1970-01-01, with March-based years. */
+	year -= month <= 2;
+	int64_t era = year / 400, of_era = year - era * 400;
+	int64_t of_year = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+	int64_t days = era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468;
+
+	return days * 86400 + hour * 3600 + minute * 60 + second;
+}
+
+static void unix_stat_fill64(struct UNIX_STAT64 *wire, const struct FILE_INFO64 *info)
+{
+	int64_t time = unix_fat_time64(info->date64, info->time64);
+
+	memset(wire, 0, sizeof(*wire));
+	wire->device = 1;
+	/* FAT identities are directory slot positions (cluster >= 2); root is 0. */
+	wire->inode = info->identity64 != 0 ? info->identity64 : 1;
+	wire->links = 1;
+	wire->size = info->size64;
+	wire->blocks = ((int64_t) info->size64 + 511) / 512;
+	wire->mode = info->flags64 & FILE_DIRECTORY64 ? UNIX64_S_IFDIR | 0755 :
+		UNIX64_S_IFREG | 0644;
+	if (info->flags64 & FILE_READONLY64) { wire->mode &= ~0222U; }
+	wire->block_size = 512;
+	wire->access_time.seconds = wire->modify_time.seconds =
+		wire->change_time.seconds = time;
+}
+
+/* by_path selects STAT; a NULL user path must not become FSTAT of fd 0.
+ * The output lease spans backend work and copyout.
+ */
+static int64_t unix_stat64(struct PROCESS64 *process, uint64_t fd,
+	const char *path, int by_path, void *buffer)
+{
+	struct USER_ACCESS64 access = {0};
+	struct FILE_INFO64 info;
+	struct UNIX_STAT64 wire;
+	char name[FD64_NAME_MAX];
+	int64_t status;
+
+	if (by_path) {
+		status = copy_string_from_user64(name, sizeof(name), path);
+		if (status < 0) { return status; }
+		if (status == 0) { return -2; }
+	} else if (!valid_fd64(process, fd)) {
+		return -9;
+	}
+	status = user_access_begin64(&access, buffer, sizeof(wire), USER_WRITE64);
+	if (status != 0) { return status; }
+	if (!by_path && process_file_tty64(&process->files[fd])) {
+		memset(&wire, 0, sizeof(wire));
+		wire.links = 1;
+		wire.mode = UNIX64_S_IFCHR | 0600;
+		wire.block_size = 512;
+	} else {
+		status = by_path ? fd64_stat_checked(NULL, name, &info) :
+			process_file_stat64(&process->files[fd], &info);
+		if (status == 0) { unix_stat_fill64(&wire, &info); }
+	}
+	if (status == 0) { status = copy_to_user_access64(&access, &wire, sizeof(wire)); }
+	user_access_end64(&access);
+	return status;
+}
+
 /* Translate internal PROCESS_FILE_* bits to the wire status word. */
 static int64_t unix_getfl64(struct PROCESS64 *process, int fd)
 {
@@ -162,6 +237,8 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_PREAD: return unix_io64(process, a0, (void *) a1, a2, 0, &offset);
 	case UNIX64_SYS_PWRITE: return unix_io64(process, a0, (void *) a1, a2, 1, &offset);
 	case UNIX64_SYS_OPEN: return unix_open64(process, (const char *) a0, a1);
+	case UNIX64_SYS_FSTAT: return unix_stat64(process, a0, NULL, 0, (void *) a1);
+	case UNIX64_SYS_STAT: return unix_stat64(process, 0, (const char *) a0, 1, (void *) a1);
 	case UNIX64_SYS_DUP2:
 		if (!valid_fd64(process, a0) || a1 >= PROCESS64_MAX_FILES) { return -9; }
 		status = process_file_dup264(process, (int) a0, (int) a1);

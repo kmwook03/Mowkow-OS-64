@@ -319,6 +319,9 @@ int64_t fd64_seek_checked(struct FDHANDLE64 *fh, int64_t offset, int whence)
 }
 
 static int checked_error64, checked_calls64, sync_calls64;
+static uint64_t stat_identity64;
+static uint32_t stat_flags64;
+static uint16_t stat_date64, stat_time64;
 int fd64_stat_checked(struct FDHANDLE64 *fh, const char *name, struct FILE_INFO64 *info)
 {
 	assert(pins64 > 0);
@@ -326,7 +329,8 @@ int fd64_stat_checked(struct FDHANDLE64 *fh, const char *name, struct FILE_INFO6
 	if (name != NULL) { capture_name64(opened_name, name); }
 	checked_calls64++;
 	if (checked_error64) { return checked_error64; }
-	memset(info, 0, sizeof(*info)); info->size64 = 123; info->identity64 = 0x200000040UL;
+	memset(info, 0, sizeof(*info)); info->size64 = 123; info->identity64 = stat_identity64;
+	info->flags64 = stat_flags64; info->date64 = stat_date64; info->time64 = stat_time64;
 	return 0;
 }
 static unsigned int opened_flags64;
@@ -495,6 +499,9 @@ static void reset64(void)
 	user_limit = sizeof user_buffer;
 	readonly64 = io_failure64 = 0;
 	checked_error64 = checked_calls64 = sync_calls64 = 0;
+	stat_identity64 = 0x200000040UL;
+	stat_flags64 = 0;
+	stat_date64 = stat_time64 = 0;
 	abi_error = 0;
 	mutate_user_name = 0;
 	name_error = 0;
@@ -1577,6 +1584,83 @@ static int test_unix_pio64(void)
 	return 0;
 }
 
+static int stat_call64(uint64_t number, uint64_t target, struct UNIX_STAT64 *wire)
+{
+	uintptr_t output = (uintptr_t) user_buffer + 256;
+	int64_t result;
+
+	memset(user_buffer + 256, 0xa5, sizeof(*wire));
+	result = (int64_t) call64(number, target, output, 0, 0, 0);
+	memcpy(wire, user_buffer + 256, sizeof(*wire));
+	return (int) result;
+}
+
+static int test_unix_stat64(void)
+{
+	static const struct {
+		uint16_t date, time;
+		int64_t seconds;
+	} times[] = {
+		{0x5c21, 0, 1767225600}, {0x285d, 0x6dbd, 951831958},
+		{0x0021, 0, 315532800}, {0xff9f, 0xbf7d, 4354819198LL},
+		{0, 0, 0}, {0x0001, 0, 0}, {0x01a1, 0, 0}, {0x0021, 24U << 11, 0},
+	};
+	struct UNIX_STAT64 wire;
+
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, 0, 0, 0, 0) == 3);
+	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 3, &wire) == 0);
+	CHECK64(wire.device == 1 && wire.inode == 0x200000040UL && wire.links == 1);
+	CHECK64(wire.size == 123 && wire.blocks == 1 && wire.block_size == 512);
+	CHECK64(wire.mode == (UNIX64_S_IFREG | 0644) && wire.uid == 0 && wire.gid == 0);
+	CHECK64(wire.special_device == 0 && wire.reserved[0] == 0 && wire.reserved[1] == 0);
+	CHECK64(wire.modify_time.nanoseconds == 0 && wire.access_time.seconds == 0);
+	/* FAT date/time is read as UTC; absent or invalid fields are 0. */
+	for (size_t i = 0; i < sizeof(times) / sizeof(times[0]); i++) {
+		stat_date64 = times[i].date;
+		stat_time64 = times[i].time;
+		CHECK64(stat_call64(UNIX64_SYS_FSTAT, 3, &wire) == 0);
+		CHECK64(wire.modify_time.seconds == times[i].seconds);
+		CHECK64(wire.access_time.seconds == times[i].seconds);
+		CHECK64(wire.change_time.seconds == times[i].seconds);
+	}
+	stat_flags64 = FILE_READONLY64;
+	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 3, &wire) == 0 && wire.mode == (UNIX64_S_IFREG | 0444));
+	stat_flags64 = FILE_DIRECTORY64 | FILE_VOLUME_READONLY64;
+	stat_identity64 = 0;
+	CHECK64(stat_call64(UNIX64_SYS_STAT, (uintptr_t) user_buffer, &wire) == 0);
+	CHECK64(wire.mode == (UNIX64_S_IFDIR | 0755) && wire.inode == 1);
+	CHECK64(strcmp(opened_name, "app.txt") == 0);
+	stat_flags64 = FILE_DIRECTORY64 | FILE_READONLY64;
+	CHECK64(stat_call64(UNIX64_SYS_STAT, (uintptr_t) user_buffer, &wire) == 0);
+	CHECK64(wire.mode == (UNIX64_S_IFDIR | 0555));
+	/* Consoles report a character device without a backend call. */
+	int calls = checked_calls64;
+
+	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 1, &wire) == 0);
+	CHECK64(wire.mode == (UNIX64_S_IFCHR | 0600) && wire.links == 1 && wire.size == 0);
+	CHECK64(wire.inode == 0 && wire.reserved[0] == 0 && checked_calls64 == calls);
+	/* Failures leave the output untouched and precede backend work. */
+	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 9, &wire) == -9);
+	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 1ULL << 32 | 3, &wire) == -9);
+	CHECK64(wire.size == (int64_t) 0xa5a5a5a5a5a5a5a5ULL);
+	CHECK64((int64_t) call64(UNIX64_SYS_FSTAT, 3, 0, 0, 0, 0) == -14);
+	/* A NULL path is EFAULT, never an FSTAT of fd 0. */
+	CHECK64((int64_t) call64(UNIX64_SYS_STAT, 0, (uintptr_t) user_buffer + 256,
+		0, 0, 0) == -14);
+	user_buffer[0] = 0;
+	CHECK64(stat_call64(UNIX64_SYS_STAT, (uintptr_t) user_buffer, &wire) == -2);
+	CHECK64(checked_calls64 == calls);
+	checked_error64 = -5;
+	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 3, &wire) == -5);
+	CHECK64(wire.size == (int64_t) 0xa5a5a5a5a5a5a5a5ULL);
+	checked_error64 = 0;
+	CHECK64(held_mutex64 == NULL && !irq_off64 && abi_error == 0 && pins64 == 0);
+	return 0;
+}
+
 static int test_unix_reservation64(void)
 {
 	reset64();
@@ -1675,6 +1759,7 @@ int main(void)
 	CHECK64(test_unix_ftruncate64() == 0);
 	CHECK64(test_unix_fsync64() == 0);
 	CHECK64(test_unix_pio64() == 0);
+	CHECK64(test_unix_stat64() == 0);
 	CHECK64(test_unix_fcntl64() == 0);
 	CHECK64(test_unix_dupfd64() == 0);
 	CHECK64(test_unix_dup264() == 0);
