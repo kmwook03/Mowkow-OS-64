@@ -287,10 +287,11 @@ int fd64_truncate(struct FDHANDLE64 *fh, uint32_t size)
 	return truncate_result;
 }
 
+static const struct FDHANDLE64 *io_handle64;
 int64_t fd64_write_checked(struct FDHANDLE64 *fh, const void *src, size_t size)
 {
 	assert(held_mutex64 != NULL);
-	(void) fh;
+	io_handle64 = fh;
 	if ((const void *) src != snapshot64) { abi_error = 1; }
 	write_calls++;
 	return io_result < 0 || (uint64_t) io_result < size ? io_result : (int64_t) size;
@@ -345,7 +346,7 @@ int64_t fd64_read_checked(struct FDHANDLE64 *fh, void *dst, size_t size)
 {
 	assert(pins64 > 0);
 	assert(held_mutex64 != NULL);
-	(void) fh;
+	io_handle64 = fh;
 	if ((void *) dst != snapshot64) { abi_error = 1; }
 	memset(dst, 0x7c, size);
 	checked_calls64++; return checked_error64 ? checked_error64 : 7;
@@ -1520,6 +1521,62 @@ static int test_unix_fsync64(void)
 	return 0;
 }
 
+static int test_unix_pio64(void)
+{
+	uintptr_t data = (uintptr_t) user_buffer + 16;
+
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, UNIX64_OPEN_RDWR, 0, 0, 0) == 3);
+	struct FDHANDLE64 *handle = &process.files[3].shared->handle;
+
+	handle->info.size = 100;
+	handle->pos = 10;
+	seek_mutate64 = 1;
+	/* A handle copy seeks and transfers; the shared cursor stays at 10. */
+	CHECK64(call64(UNIX64_SYS_PREAD, 3, data, 8, 20, 0) == 7);
+	CHECK64(seek_calls == 1 && last_offset == 20 && last_whence == 0);
+	CHECK64(io_handle64 != handle && handle->pos == 10);
+	CHECK64(user_buffer[16] == 0x7c && user_buffer[22] == 0x7c);
+	CHECK64(call64(UNIX64_SYS_PWRITE, 3, data, 8, 30, 0) == 3);
+	CHECK64(write_calls == 1 && last_offset == 30 && io_handle64 != handle);
+	CHECK64(handle->pos == 10 && handle->cluster == 0);
+	/* Beyond EOF: reads see EOF, writes cannot create holes. */
+	int reads = checked_calls64;
+
+	CHECK64(call64(UNIX64_SYS_PREAD, 3, data, 8, 101, 0) == 0);
+	CHECK64((int64_t) call64(UNIX64_SYS_PWRITE, 3, data, 8, 101, 0) == -95);
+	CHECK64(checked_calls64 == reads && write_calls == 1);
+	CHECK64((int64_t) call64(UNIX64_SYS_PREAD, 3, data, 8, (uint64_t) -1, 0) == -22);
+	CHECK64((int64_t) call64(UNIX64_SYS_PWRITE, 3, data, 0, (uint64_t) -1, 0) == -22);
+	CHECK64(call64(UNIX64_SYS_PREAD, 3, data, 0, 5, 0) == 0);
+	CHECK64(seek_calls == 2);
+	/* Descriptor and direction checks precede ESPIPE on console streams. */
+	CHECK64((int64_t) call64(UNIX64_SYS_PREAD, 9, data, 8, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_PREAD, 1, data, 8, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_PREAD, 0, data, 8, 0, 0) == -29);
+	CHECK64((int64_t) call64(UNIX64_SYS_PWRITE, 1, data, 8, 0, 0) == -29);
+	CHECK64(console_reads == 0 && console_writes == 0);
+	/* APPEND OFDs read positionally but reject pwrite before backend I/O. */
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, UNIX64_OPEN_RDWR |
+		UNIX64_OPEN_APPEND, 0, 0, 0) == 4);
+	process.files[4].shared->handle.info.size = 100;
+	CHECK64((int64_t) call64(UNIX64_SYS_PWRITE, 4, data, 8, 0, 0) == -95);
+	CHECK64(call64(UNIX64_SYS_PREAD, 4, data, 8, 0, 0) == 7);
+	CHECK64(write_calls == 1 && seek_calls == 3);
+	/* Seek/read failures propagate and still leave the cursor alone. */
+	seek_result = -1;
+	CHECK64((int64_t) call64(UNIX64_SYS_PREAD, 3, data, 8, 5, 0) == -5);
+	seek_result = 0;
+	checked_error64 = -5;
+	CHECK64((int64_t) call64(UNIX64_SYS_PREAD, 3, data, 8, 5, 0) == -5);
+	checked_error64 = 0;
+	CHECK64(handle->pos == 10 && held_mutex64 == NULL);
+	CHECK64(!irq_off64 && abi_error == 0 && pins64 == 0);
+	return 0;
+}
+
 static int test_unix_reservation64(void)
 {
 	reset64();
@@ -1617,6 +1674,7 @@ int main(void)
 	CHECK64(test_unix_open_write64() == 0);
 	CHECK64(test_unix_ftruncate64() == 0);
 	CHECK64(test_unix_fsync64() == 0);
+	CHECK64(test_unix_pio64() == 0);
 	CHECK64(test_unix_fcntl64() == 0);
 	CHECK64(test_unix_dupfd64() == 0);
 	CHECK64(test_unix_dup264() == 0);

@@ -362,7 +362,7 @@ uint64_t syscall_handler64(struct INTERRUPT_FRAME64 *frame)
 			}
 			if (process->memory->abi == UNIX64_ABI_VERSION) {
 				frame->rax = (uint64_t) unix_bridge_call64(process, frame->rax,
-					frame->rdi, frame->rsi, frame->rdx);
+					frame->rdi, frame->rsi, frame->rdx, frame->r10);
 				return 0;
 			}
 		}

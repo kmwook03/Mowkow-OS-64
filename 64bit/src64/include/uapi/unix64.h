@@ -57,6 +57,12 @@
  * writeback keeps dirty data for a later retry.
  */
 #define UNIX64_SYS_SYNC 0x11a
+/* fd, buffer, count, signed offset -> signed count; the shared offset never
+ * moves. Seekable FAT files only (console ESPIPE); negative offset EINVAL.
+ * PREAD beyond EOF returns 0; PWRITE beyond EOF or on an APPEND OFD is ENOTSUP.
+ */
+#define UNIX64_SYS_PREAD 0x11b
+#define UNIX64_SYS_PWRITE 0x11c
 /* Wire commands are independent of libc's F_* values. GETFD ignores argument;
  * SETFD accepts only FD_CLOEXEC bits. Unsupported commands return EINVAL.
  */

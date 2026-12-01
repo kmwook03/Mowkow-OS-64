@@ -9,6 +9,10 @@ static int64_t fat_seek64(struct UNIX_FILE64 *file, int64_t offset, int whence);
 static int fat_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info);
 static int fat_truncate64(struct UNIX_FILE64 *file, int64_t size);
 static int fat_sync64(struct UNIX_FILE64 *file);
+static int64_t fat_read_at64(struct UNIX_FILE64 *file, void *buffer, size_t size,
+	int64_t offset);
+static int64_t fat_write_at64(struct UNIX_FILE64 *file, const void *buffer,
+	size_t size, int64_t offset);
 static const struct PROCESS_FILE_OPS64 fat_ops64 = {
 	.read = fat_read64,
 	.write = fat_write64,
@@ -16,6 +20,8 @@ static const struct PROCESS_FILE_OPS64 fat_ops64 = {
 	.stat = fat_stat64,
 	.truncate = fat_truncate64,
 	.sync = fat_sync64,
+	.read_at = fat_read_at64,
+	.write_at = fat_write_at64,
 };
 
 static int64_t console_read64(struct UNIX_FILE64 *file, void *buffer, size_t size);
@@ -326,6 +332,28 @@ static int fat_sync64(struct UNIX_FILE64 *file)
 	return fd64_fsync_checked(&file->handle);
 }
 
+/* A handle copy carries the I/O, so the shared cursor never moves. Seeking
+ * beyond EOF is ENOTSUP (no holes): a read there is EOF, a write fails.
+ */
+static int64_t fat_read_at64(struct UNIX_FILE64 *file, void *buffer, size_t size,
+	int64_t offset)
+{
+	struct FDHANDLE64 local = file->handle;
+	int64_t result = fd64_seek_checked(&local, offset, 0);
+
+	if (result == -95) { return 0; }
+	return result < 0 ? result : fd64_read_checked(&local, buffer, size);
+}
+
+static int64_t fat_write_at64(struct UNIX_FILE64 *file, const void *buffer,
+	size_t size, int64_t offset)
+{
+	struct FDHANDLE64 local = file->handle;
+	int64_t result = fd64_seek_checked(&local, offset, 0);
+
+	return result < 0 ? result : fd64_write_checked(&local, buffer, size);
+}
+
 static int64_t console_read64(struct UNIX_FILE64 *file, void *buffer, size_t size)
 {
 	struct PROCESS64 *process = process64_current();
@@ -502,4 +530,45 @@ int process_file_sync64(struct PROCESS64_FILE *file)
 	status = shared->ops && shared->ops->sync ? shared->ops->sync(shared) : -22;
 	process_file_unlock64(file);
 	return status;
+}
+
+static int64_t positional64(struct PROCESS64_FILE *file, void *read_buffer,
+	const void *write_buffer, size_t size, int64_t offset)
+{
+	int writing = write_buffer != NULL;
+
+	if (file == NULL) { return -9; }
+	if ((!writing && read_buffer == NULL) || size > INT64_MAX || offset < 0) {
+		return -22;
+	}
+	int64_t result = lock_file64(file);
+
+	if (result != 0) { return result; }
+	struct UNIX_FILE64 *shared = file->shared;
+
+	if (!can_access64(shared, writing)) {
+		result = -9;
+	} else if (writing && (shared->flags & PROCESS_FILE_APPEND64)) {
+		result = -95;
+	} else if (writing ? shared->ops->write_at == NULL : shared->ops->read_at == NULL) {
+		result = -29;
+	} else {
+		result = writing ? shared->ops->write_at(shared, write_buffer, size, offset) :
+			shared->ops->read_at(shared, read_buffer, size, offset);
+	}
+	process_file_unlock64(file);
+	return result;
+}
+
+int64_t process_file_pread64(struct PROCESS64_FILE *file, void *buffer, size_t size,
+	int64_t offset)
+{
+	return positional64(file, buffer, NULL, size, offset);
+}
+
+int64_t process_file_pwrite64(struct PROCESS64_FILE *file, const void *buffer,
+	size_t size, int64_t offset)
+{
+	if (buffer == NULL) { return file == NULL ? -9 : -22; }
+	return positional64(file, NULL, buffer, size, offset);
 }

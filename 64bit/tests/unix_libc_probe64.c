@@ -322,6 +322,17 @@ int main(int argc, char **argv)
 	REQUIRE(read(reader, buffer, sizeof(buffer)) == 1 && buffer[0] == 'x');
 	REQUIRE(close(reader) == 0);
 	REQUIRE(ftruncate(1, 0) == -1 && errno == EINVAL);
+	/* pread/pwrite leave the shared offset alone; APPEND rejects pwrite. */
+	fd = open("libc.out", O_RDWR);
+	REQUIRE(fd >= 0 && pwrite(fd, "pq", 2, 1) == 2 && lseek(fd, 0, SEEK_CUR) == 0);
+	REQUIRE(pread(fd, buffer, sizeof(buffer), 1) == 2 && memcmp(buffer, "pq", 2) == 0);
+	REQUIRE(pread(fd, buffer, 1, 9) == 0 && pread(fd, buffer, 1, -1) == -1 && errno == EINVAL);
+	REQUIRE(pwrite(fd, "z", 1, 9) == -1 && errno == ENOTSUP);
+	REQUIRE(read(fd, buffer, 1) == 1 && buffer[0] == 'x' && close(fd) == 0);
+	fd = open("libc.out", O_WRONLY | O_APPEND);
+	REQUIRE(fd >= 0 && pwrite(fd, "z", 1, 0) == -1 && errno == ENOTSUP);
+	REQUIRE(pread(fd, buffer, 1, 0) == -1 && errno == EBADF && close(fd) == 0);
+	REQUIRE(pread(0, buffer, 1, 0) == -1 && errno == ESPIPE);
 	/* fsync/fdatasync flush the device for any access mode; streams cannot. */
 	reader = open("libc.out", O_RDONLY);
 	REQUIRE(reader >= 0 && fsync(reader) == 0 && fdatasync(reader) == 0);
