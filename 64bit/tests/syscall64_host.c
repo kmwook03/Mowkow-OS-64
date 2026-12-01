@@ -351,6 +351,14 @@ int64_t fd64_read_checked(struct FDHANDLE64 *fh, void *dst, size_t size)
 	checked_calls64++; return checked_error64 ? checked_error64 : 7;
 }
 int fd64_sync(void) { sync_calls64++; return checked_error64 ? -1 : 3; }
+static int fsync_calls64, sync_volume_calls64;
+int fd64_fsync_checked(struct FDHANDLE64 *fh)
+{
+	assert(!irq_off64);
+	if (fh == NULL) { sync_volume_calls64++; }
+	else { assert(held_mutex64 != NULL); fsync_calls64++; }
+	return checked_error64;
+}
 static int truncate_checked_calls64;
 static int64_t truncate_size64;
 int fd64_truncate_checked(struct FDHANDLE64 *fh, int64_t size)
@@ -1485,6 +1493,33 @@ static int test_unix_ftruncate64(void)
 	return 0;
 }
 
+static int test_unix_fsync64(void)
+{
+	reset64();
+	fsync_calls64 = sync_volume_calls64 = 0;
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, 0, 0, 0, 0) == 3);
+	CHECK64((int64_t) call64(UNIX64_SYS_FSYNC, 4, 0, 0, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_FSYNC, 1ULL << 32 | 3, 0, 0, 0, 0) == -9);
+	/* Console streams cannot synchronize; read-only FAT OFDs can. */
+	CHECK64((int64_t) call64(UNIX64_SYS_FSYNC, 0, 0, 0, 0, 0) == -22);
+	CHECK64((int64_t) call64(UNIX64_SYS_FSYNC, 2, 0, 0, 0, 0) == -22);
+	CHECK64(fsync_calls64 == 0);
+	CHECK64(call64(UNIX64_SYS_FSYNC, 3, 0, 0, 0, 0) == 0 && fsync_calls64 == 1);
+	checked_error64 = -5;
+	CHECK64((int64_t) call64(UNIX64_SYS_FSYNC, 3, 0, 0, 0, 0) == -5);
+	CHECK64((int64_t) call64(UNIX64_SYS_SYNC, 0, 0, 0, 0, 0) == -5);
+	checked_error64 = 0;
+	CHECK64(call64(UNIX64_SYS_SYNC, 0, 0, 0, 0, 0) == 0 && sync_volume_calls64 == 2);
+	mutex_error64 = -4;
+	CHECK64((int64_t) call64(UNIX64_SYS_FSYNC, 3, 0, 0, 0, 0) == -4);
+	mutex_error64 = 0;
+	CHECK64(fsync_calls64 == 2 && held_mutex64 == NULL);
+	CHECK64(!irq_off64 && abi_error == 0 && pins64 == 0);
+	return 0;
+}
+
 static int test_unix_reservation64(void)
 {
 	reset64();
@@ -1581,6 +1616,7 @@ int main(void)
 	CHECK64(test_unix_bridge64() == 0);
 	CHECK64(test_unix_open_write64() == 0);
 	CHECK64(test_unix_ftruncate64() == 0);
+	CHECK64(test_unix_fsync64() == 0);
 	CHECK64(test_unix_fcntl64() == 0);
 	CHECK64(test_unix_dupfd64() == 0);
 	CHECK64(test_unix_dup264() == 0);

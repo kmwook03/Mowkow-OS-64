@@ -49,6 +49,14 @@
  * a failed growth is rolled back. The shared offset never moves.
  */
 #define UNIX64_SYS_FTRUNCATE 0x118
+/* fd -> 0 once all dirty FAT data/metadata and the device cache are flushed.
+ * Any access mode; console streams are EINVAL. fdatasync uses the same call.
+ */
+#define UNIX64_SYS_FSYNC 0x119
+/* -> 0 or the writeback/device errno; libc sync() discards it. Failed
+ * writeback keeps dirty data for a later retry.
+ */
+#define UNIX64_SYS_SYNC 0x11a
 /* Wire commands are independent of libc's F_* values. GETFD ignores argument;
  * SETFD accepts only FD_CLOEXEC bits. Unsupported commands return EINVAL.
  */

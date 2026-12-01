@@ -707,6 +707,21 @@ int fd64_shutdown(void)
 	return status;
 }
 
+int fd64_fsync_checked(struct FDHANDLE64 *fh)
+{
+	int status;
+
+	if (fh != NULL && fh->dir.cluster == 0) { return -22; }
+	if (mutex64_lock(&fd64_mutex) != 0) { return -5; }
+	if (fh != NULL && fd64_refresh_unlocked(fh) != 0) {
+		status = -5;
+	} else {
+		status = fd64_sync_unlocked() < 0 ? -5 : block64_flush();
+	}
+	mutex64_unlock(&fd64_mutex);
+	return status;
+}
+
 int fd64_sync(void)
 {
 	int status;

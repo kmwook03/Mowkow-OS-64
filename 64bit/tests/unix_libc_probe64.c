@@ -322,6 +322,13 @@ int main(int argc, char **argv)
 	REQUIRE(read(reader, buffer, sizeof(buffer)) == 1 && buffer[0] == 'x');
 	REQUIRE(close(reader) == 0);
 	REQUIRE(ftruncate(1, 0) == -1 && errno == EINVAL);
+	/* fsync/fdatasync flush the device for any access mode; streams cannot. */
+	reader = open("libc.out", O_RDONLY);
+	REQUIRE(reader >= 0 && fsync(reader) == 0 && fdatasync(reader) == 0);
+	REQUIRE(close(reader) == 0);
+	REQUIRE(fsync(1) == -1 && errno == EINVAL);
+	REQUIRE(fsync(99) == -1 && errno == EBADF);
+	sync();
 	if (round > 0) {
 		char next[8];
 		char *args[] = {"libcprobe", argv[1], next, NULL};
