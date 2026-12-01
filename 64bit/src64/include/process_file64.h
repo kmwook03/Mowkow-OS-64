@@ -11,7 +11,8 @@ struct UNIX_FILE64;
  * hold that mutex around every callback. Streams (no seek) have no shared
  * cursor and synchronize internally, so a blocked reader never stalls a writer.
  * Missing read/write is EBADF (wrong direction); missing seek is ESPIPE;
- * missing truncate/sync is EINVAL (not a regular file).
+ * missing truncate/sync is EINVAL (not a regular file); missing
+ * read_at/write_at is ESPIPE. Positional callbacks never move the cursor.
  * Read/write/seek return signed count/offset or errno; stat/truncate/sync
  * return 0 or errno. Failed seek must preserve backend state. Stat writes only its
  * snapshot. Truncate keeps the cursor, clamped to a shrunken EOF.
@@ -23,6 +24,10 @@ struct PROCESS_FILE_OPS64 {
 	int (*stat)(struct UNIX_FILE64 *file, struct FILE_INFO64 *info);
 	int (*truncate)(struct UNIX_FILE64 *file, int64_t size);
 	int (*sync)(struct UNIX_FILE64 *file);
+	int64_t (*read_at)(struct UNIX_FILE64 *file, void *buffer, size_t size,
+		int64_t offset);
+	int64_t (*write_at)(struct UNIX_FILE64 *file, const void *buffer, size_t size,
+		int64_t offset);
 };
 
 #define PROCESS_FILE_READ64 1U
@@ -132,5 +137,13 @@ int process_file_truncate64(struct PROCESS64_FILE *file, int64_t size);
  * ownership as read. Any access mode; EINVAL without a sync callback.
  */
 int process_file_sync64(struct PROCESS64_FILE *file);
+/* Positional I/O with read/write's ownership and buffer rules; the shared
+ * offset never moves. Wrong direction is EBADF, a negative offset EINVAL, an
+ * OFD without positional callbacks ESPIPE, pwrite on an APPEND OFD ENOTSUP.
+ */
+int64_t process_file_pread64(struct PROCESS64_FILE *file, void *buffer, size_t size,
+	int64_t offset);
+int64_t process_file_pwrite64(struct PROCESS64_FILE *file, const void *buffer,
+	size_t size, int64_t offset);
 
 #endif

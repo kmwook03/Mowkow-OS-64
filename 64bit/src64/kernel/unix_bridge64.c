@@ -15,8 +15,9 @@ static int valid_fd64(const struct PROCESS64 *process, uint64_t fd)
 	return fd < PROCESS64_MAX_FILES && process->files[fd].used;
 }
 
+/* offset is NULL for cursor I/O, else the positional PREAD/PWRITE offset. */
 static int64_t unix_io64(struct PROCESS64 *process, uint64_t fd,
-	void *buffer, uint64_t size, int writing)
+	void *buffer, uint64_t size, int writing, const int64_t *offset)
 {
 	struct USER_ACCESS64 access = {0};
 	struct PROCESS64_FILE *file;
@@ -27,7 +28,7 @@ static int64_t unix_io64(struct PROCESS64 *process, uint64_t fd,
 	file = &process->files[fd];
 	result = process_file_check64(file, writing);
 	if (result != 0) { return result; }
-	if (size > INT64_MAX) { return -22; }
+	if (size > INT64_MAX || (offset != NULL && *offset < 0)) { return -22; }
 	if (size == 0) { return 0; }
 	if (writing ? !process64_user_range_valid(buffer, size) :
 		!process64_user_write_valid(buffer, size)) { return -14; }
@@ -35,11 +36,13 @@ static int64_t unix_io64(struct PROCESS64 *process, uint64_t fd,
 	if (snapshot == NULL) { return -12; }
 	if (writing) {
 		if (copy_from_user64(snapshot, buffer, size) != 0) { return -14; }
-		return process_file_write64(file, snapshot, size);
+		return offset != NULL ? process_file_pwrite64(file, snapshot, size, *offset) :
+			process_file_write64(file, snapshot, size);
 	}
 	result = user_access_begin64(&access, buffer, size, USER_WRITE64);
 	if (result != 0) { return result; }
-	result = process_file_read64(file, snapshot, size);
+	result = offset != NULL ? process_file_pread64(file, snapshot, size, *offset) :
+		process_file_read64(file, snapshot, size);
 	if (result >= 0) {
 		if ((uint64_t) result > size) { result = -5; }
 		else if (copy_to_user_access64(&access, snapshot, result) != 0) { result = -14; }
@@ -138,8 +141,9 @@ static int64_t unix_anon64(struct PROCESS_IMAGE64 *memory,
 }
 
 int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
-	uint64_t a0, uint64_t a1, uint64_t a2)
+	uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3)
 {
+	int64_t offset = (int64_t) a3;
 	int status;
 	int cloexec;
 	int newfd;
@@ -153,8 +157,10 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_GETPID: return process->pid;
 	case UNIX64_SYS_GETPPID: return process->parent_pid;
 	case UNIX64_SYS_WAITPID: return process64_wait_user64((int64_t) a0, (void *) a1, a2);
-	case UNIX64_SYS_READ: return unix_io64(process, a0, (void *) a1, a2, 0);
-	case UNIX64_SYS_WRITE: return unix_io64(process, a0, (void *) a1, a2, 1);
+	case UNIX64_SYS_READ: return unix_io64(process, a0, (void *) a1, a2, 0, NULL);
+	case UNIX64_SYS_WRITE: return unix_io64(process, a0, (void *) a1, a2, 1, NULL);
+	case UNIX64_SYS_PREAD: return unix_io64(process, a0, (void *) a1, a2, 0, &offset);
+	case UNIX64_SYS_PWRITE: return unix_io64(process, a0, (void *) a1, a2, 1, &offset);
 	case UNIX64_SYS_OPEN: return unix_open64(process, (const char *) a0, a1);
 	case UNIX64_SYS_DUP2:
 		if (!valid_fd64(process, a0) || a1 >= PROCESS64_MAX_FILES) { return -9; }

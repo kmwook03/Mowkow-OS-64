@@ -6,9 +6,10 @@
 #include <string.h>
 
 namespace {
-int64_t call(uint64_t number, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0)
+int64_t call(uint64_t number, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0,
+	uint64_t d = 0)
 {
-	return unix64_syscall6(number, a, b, c, 0, 0, 0);
+	return unix64_syscall6(number, a, b, c, d, 0, 0);
 }
 
 int rounded_size(size_t size, size_t *rounded)
@@ -197,6 +198,22 @@ int sys_read(int fd, void *buffer, size_t size, ssize_t *count)
 int sys_write(int fd, const void *buffer, size_t size, ssize_t *count)
 {
 	int64_t result = call(UNIX64_SYS_WRITE, fd, (uintptr_t) buffer, size);
+	int error = unix64_result_errno(result);
+	if (!error) { *count = result; }
+	return error;
+}
+
+int sys_pread(int fd, void *buffer, size_t size, off_t offset, ssize_t *count)
+{
+	int64_t result = call(UNIX64_SYS_PREAD, fd, (uintptr_t) buffer, size, offset);
+	int error = unix64_result_errno(result);
+	if (!error) { *count = result; }
+	return error;
+}
+
+int sys_pwrite(int fd, const void *buffer, size_t size, off_t offset, ssize_t *count)
+{
+	int64_t result = call(UNIX64_SYS_PWRITE, fd, (uintptr_t) buffer, size, offset);
 	int error = unix64_result_errno(result);
 	if (!error) { *count = result; }
 	return error;
