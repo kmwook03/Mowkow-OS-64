@@ -272,6 +272,13 @@ int fd64_open_checked(struct FDHANDLE64 *file, const char *name, unsigned int fl
 	return 0;
 }
 
+int vfs_fat_open_path64(struct FDHANDLE64 *file, const char *path, unsigned int flags)
+{
+	(void) file; (void) path; (void) flags;
+	assert(!"process lifecycle fixture must not open UNIX paths");
+	return -95;
+}
+
 int64_t fd64_seek_checked(struct FDHANDLE64 *file, int64_t offset, int whence)
 {
 	(void) file; (void) offset; (void) whence;

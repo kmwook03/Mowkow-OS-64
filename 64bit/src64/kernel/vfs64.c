@@ -109,8 +109,9 @@ static int parent64(struct VFS_NODE64 *root, struct VFS_NODE64 *node,
 	}
 }
 
-int vfs_walk64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text,
-	struct VFS_NODE64 **out)
+/* `last` selects vfs_walk_parent64(): stop before the final plain name. */
+static int walk64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text,
+	struct VFS_NODE64 **out, char *last)
 {
 	struct VFS_PATH64 path;
 	struct VFS_NODE64 *node;
@@ -126,10 +127,23 @@ int vfs_walk64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text
 	if (status != 0) { return status; }
 	node = path.absolute ? root : cwd;
 	vfs_node_get64(node);
+	/* A path with no components ("/") has no last name. */
+	status = last != NULL ? -21 : 0;
 	while (vfs_path_next64(&path, &part, &length, &final) == 1) {
+		int dot = length == 1 && part[0] == '.';
+		int dotdot = length == 2 && part[0] == '.' && part[1] == '.';
+
 		if (node->type != VFS_NODE_DIR64) { status = -20; break; }
-		if (length == 1 && part[0] == '.') { continue; }
-		if (length == 2 && part[0] == '.' && part[1] == '.') {
+		if (last != NULL && final) {
+			status = dot || dotdot || path.directory ? -21 : 0;
+			if (status == 0) {
+				memcpy(last, part, length);
+				last[length] = '\0';
+			}
+			break;
+		}
+		if (dot) { continue; }
+		if (dotdot) {
 			status = parent64(root, node, &next);
 		} else {
 			memcpy(name, part, length);
@@ -148,4 +162,32 @@ int vfs_walk64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text
 	}
 	*out = node;
 	return 0;
+}
+
+int vfs_walk64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text,
+	struct VFS_NODE64 **out)
+{
+	return walk64(root, cwd, text, out, NULL);
+}
+
+int vfs_walk_parent64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text,
+	struct VFS_NODE64 **parent, char *name)
+{
+	if (name == NULL) { return -22; }
+	return walk64(root, cwd, text, parent, name);
+}
+
+int vfs_stat_path64(const char *text, struct FILE_INFO64 *info)
+{
+	struct VFS_NODE64 *root = vfs_root64();
+	struct VFS_NODE64 *node;
+	int status;
+
+	if (root == NULL) { return -5; }
+	status = vfs_walk64(root, root, text, &node);
+	vfs_node_put64(root);
+	if (status != 0) { return status; }
+	status = node->ops->stat(node, info);
+	vfs_node_put64(node);
+	return status;
 }

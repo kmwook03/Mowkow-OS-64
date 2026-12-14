@@ -346,6 +346,20 @@ int fd64_open_checked(struct FDHANDLE64 *fh, const char *name, unsigned int flag
 	capture_name64(opened_name, name); checked_calls64++;
 	return checked_error64;
 }
+/* UNIX paths reach FAT through the VFS; the bridge contract is unchanged,
+ * so these forward to the FAT stubs and count which layer was used.
+ */
+static int vfs_opens64, vfs_stats64;
+int vfs_fat_open_path64(struct FDHANDLE64 *fh, const char *path, unsigned int flags)
+{
+	vfs_opens64++;
+	return fd64_open_checked(fh, path, flags);
+}
+int vfs_stat_path64(const char *path, struct FILE_INFO64 *info)
+{
+	vfs_stats64++;
+	return fd64_stat_checked(NULL, path, info);
+}
 int64_t fd64_read_checked(struct FDHANDLE64 *fh, void *dst, size_t size)
 {
 	assert(pins64 > 0);
@@ -826,8 +840,12 @@ static int test_checked_files64(void)
 	checked_error64 = 0;
 	CHECK64((int64_t) call64(SYS_FILE, FILE_OPEN64, (uintptr_t) user_buffer, 1UL << 32, 0, 0) == -22);
 	CHECK64((int64_t) call64(SYS_FILE, FILE_STAT64, (uintptr_t) user_buffer, 1, 0, 0) == -14);
+	/* Legacy SYS_FILE names stay FAT-root names; only UNIX paths use the VFS. */
+	int vfs_calls = vfs_opens64 + vfs_stats64;
+
 	CHECK64(call64(SYS_FILE, FILE_OPEN64, (uintptr_t) user_buffer, 0, 0, 0) == 3);
 	CHECK64(process.files[3].shared && process.files[3].shared->references == 1);
+	CHECK64(vfs_opens64 + vfs_stats64 == vfs_calls);
 	int before = checked_calls64;
 
 	CHECK64(process_file_read64(NULL, snapshot64, 8) == -9);
@@ -1700,6 +1718,39 @@ static int test_unix_stat64(void)
 	return 0;
 }
 
+/* UNIX OPEN, STAT and TRUNCATE resolve paths through the VFS; FSTAT doesn't. */
+static int test_unix_paths_use_vfs64(void)
+{
+	struct UNIX_STAT64 wire;
+	int opens, stats;
+
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	opens = vfs_opens64;
+	stats = vfs_stats64;
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, 0, 0, 0, 0) == 3);
+	CHECK64(vfs_opens64 == opens + 1 && strcmp(opened_name, "app.txt") == 0);
+	truncate_by_path64 = 1;
+	CHECK64(call64(UNIX64_SYS_TRUNCATE, (uintptr_t) user_buffer, 0, 0, 0, 0) == 0);
+	truncate_by_path64 = 0;
+	CHECK64(vfs_opens64 == opens + 2);
+	CHECK64(stat_call64(UNIX64_SYS_STAT, (uintptr_t) user_buffer, &wire) == 0);
+	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 3, &wire) == 0);
+	CHECK64(vfs_stats64 == stats + 1 && vfs_opens64 == opens + 2);
+	/* A path longer than the FAT name buffer (once -ENAMETOOLONG) reaches
+	 * the VFS whole.
+	 */
+	memset(user_buffer, 'a', 300);
+	user_buffer[0] = '/';
+	user_buffer[150] = '/';
+	user_buffer[300] = 0;
+	CHECK64(stat_call64(UNIX64_SYS_STAT, (uintptr_t) user_buffer, &wire) == 0);
+	CHECK64(vfs_stats64 == stats + 2);
+	CHECK64(held_mutex64 == NULL && !irq_off64 && abi_error == 0 && pins64 == 0);
+	return 0;
+}
+
 static int test_unix_reservation64(void)
 {
 	reset64();
@@ -1797,6 +1848,7 @@ int main(void)
 	CHECK64(test_unix_open_write64() == 0);
 	CHECK64(test_unix_ftruncate64() == 0);
 	CHECK64(test_unix_truncate64() == 0);
+	CHECK64(test_unix_paths_use_vfs64() == 0);
 	CHECK64(test_unix_fsync64() == 0);
 	CHECK64(test_unix_pio64() == 0);
 	CHECK64(test_unix_stat64() == 0);

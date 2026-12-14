@@ -6,6 +6,7 @@
 #include <uapi/unix64.h>
 #include <unix_wait64.h>
 #include <user_access64.h>
+#include <vfs64.h>
 
 _Static_assert(UNIX_HEAP_SIZE64 / USER_PAGE_SIZE64 < UINT16_MAX,
 	"arena allocation lengths must not alias tail markers");
@@ -99,7 +100,7 @@ static int64_t unix_stat64(struct PROCESS64 *process, uint64_t fd,
 	struct USER_ACCESS64 access = {0};
 	struct FILE_INFO64 info;
 	struct UNIX_STAT64 wire;
-	char name[FD64_NAME_MAX];
+	char name[VFS_PATH_MAX64];
 	int64_t status;
 
 	if (by_path) {
@@ -117,7 +118,7 @@ static int64_t unix_stat64(struct PROCESS64 *process, uint64_t fd,
 		wire.mode = UNIX64_S_IFCHR | 0600;
 		wire.block_size = 512;
 	} else {
-		status = by_path ? fd64_stat_checked(NULL, name, &info) :
+		status = by_path ? vfs_stat_path64(name, &info) :
 			process_file_stat64(&process->files[fd], &info);
 		if (status == 0) { unix_stat_fill64(&wire, &info); }
 	}
@@ -133,13 +134,13 @@ static int64_t unix_stat64(struct PROCESS64 *process, uint64_t fd,
 static int64_t unix_truncate64(const char *path, int64_t size)
 {
 	struct FDHANDLE64 handle;
-	char name[FD64_NAME_MAX];
+	char name[VFS_PATH_MAX64];
 	int64_t status = copy_string_from_user64(name, sizeof(name), path);
 
 	if (status < 0) { return status; }
 	if (status == 0) { return -2; }
 	if (size < 0) { return -22; }
-	status = fd64_open_checked(&handle, name, FILE_WRITING64);
+	status = vfs_fat_open_path64(&handle, name, FILE_WRITING64);
 	return status != 0 ? status : fd64_truncate_checked(&handle, size);
 }
 
@@ -168,7 +169,7 @@ static int64_t unix_setfl64(struct PROCESS64 *process, int fd, uint64_t wire)
 
 static int64_t unix_open64(struct PROCESS64 *process, const char *path, uint64_t flags)
 {
-	char name[FD64_NAME_MAX];
+	char name[VFS_PATH_MAX64];
 	int64_t length;
 	int status;
 	int fd;
@@ -191,8 +192,8 @@ static int64_t unix_open64(struct PROCESS64 *process, const char *path, uint64_t
 	length = copy_string_from_user64(name, sizeof(name), path);
 	if (length < 0) { return length; }
 	if (length == 0) { return -2; }
-	/* fd64_open_checked validates UTF-8 and the bounded FAT root name. */
-	status = process_file_open64(process, name, backend, mode,
+	/* The VFS validates the path; FAT then bounds the final name. */
+	status = process_file_open_path64(process, name, backend, mode,
 		!!(flags & UNIX64_OPEN_CLOEXEC), &fd);
 	return status != 0 ? status : fd;
 }

@@ -178,6 +178,19 @@ void exec_probe_entry64(uintptr_t argument, char **legacy_argv)
 		(void) call64(UNIX64_SYS_EXECVE, (uintptr_t) "uxprobe", (uintptr_t) next, (uintptr_t) env);
 		REQUIRE64(0);
 	}
+	/* Read-only v1 VFS path smoke before WAIT: spellings of one FAT entry,
+	 * "/" and ENOTDIR. Pre-exec legacy images get ENOSYS for these calls.
+	 */
+	static struct UNIX_STAT64 first, second;
+
+	REQUIRE64(call64(UNIX64_SYS_STAT, (uintptr_t) "/..", (uintptr_t) &first, 0) == 0);
+	REQUIRE64((first.mode & UNIX64_S_IFMT) == UNIX64_S_IFDIR && first.inode == 1);
+	REQUIRE64(call64(UNIX64_SYS_STAT, (uintptr_t) "./uxprobe", (uintptr_t) &first, 0) == 0);
+	REQUIRE64(call64(UNIX64_SYS_STAT, (uintptr_t) "//UXPROBE", (uintptr_t) &second, 0) == 0);
+	REQUIRE64(first.inode == second.inode && first.inode != 1 && first.size > 0);
+	REQUIRE64(call64(UNIX64_SYS_STAT, (uintptr_t) "uxprobe/", (uintptr_t) &second, 0) == -20);
+	REQUIRE64(call64(UNIX64_SYS_OPEN, (uintptr_t) "uxprobe/..", 0, 0) == -20);
+	REQUIRE64(call64(UNIX64_SYS_OPEN, (uintptr_t) "/.", 0, 0) == -21);
 	message64(id == 1 ? "exec 1: WAIT\n" : "exec 2: WAIT\n");
 	char input[8];
 

@@ -53,7 +53,7 @@ static struct VFS_NODE64 *root_a64, *root_b64;
 static int fake_lookup64(struct VFS_NODE64 *dir, const char *name,
 	struct VFS_NODE64 **out);
 static void fake_release64(struct VFS_NODE64 *node);
-static const struct VFS_NODE_OPS64 fake_ops64 = {fake_lookup64, fake_release64};
+static const struct VFS_NODE_OPS64 fake_ops64 = {fake_lookup64, NULL, fake_release64};
 
 static struct VFS_NODE64 *make64(struct VFS_MOUNT64 *mount, const struct FAKE_ENTRY64 *entry)
 {
@@ -223,6 +223,68 @@ static int test_walks64(void)
 	return clean64(3);
 }
 
+static int parent_is64(struct VFS_NODE64 *cwd, const char *path, struct VFS_MOUNT64 *mount,
+	uint64_t id, const char *expected)
+{
+	struct VFS_NODE64 *parent = NULL;
+	char name[VFS_NAME_MAX64 + 1];
+	int before = live64;
+
+	memset(name, 'x', sizeof(name));
+	CHECK64(vfs_walk_parent64(root_a64, cwd, path, &parent, name) == 0);
+	CHECK64(parent->mount == mount && parent->identity == id);
+	CHECK64(parent->type == VFS_NODE_DIR64 && strcmp(name, expected) == 0);
+	vfs_node_put64(parent);
+	return clean64(before);
+}
+
+static int parent_fails64(const char *path, int error)
+{
+	struct VFS_NODE64 *parent = (struct VFS_NODE64 *) 0x1;
+	char name[VFS_NAME_MAX64 + 1] = "untouched";
+	int before = live64;
+
+	CHECK64(vfs_walk_parent64(root_a64, root_a64, path, &parent, name) == error);
+	CHECK64(parent == (struct VFS_NODE64 *) 0x1 && strcmp(name, "untouched") == 0);
+	return clean64(before);
+}
+
+/* The last plain name is returned unlooked-up; its parent is resolved. */
+static int test_walk_parent64(void)
+{
+	struct VFS_NODE64 *etc = at64("/etc");
+	char longest[VFS_NAME_MAX64 + 2] = "/";
+
+	CHECK64(parent_is64(root_a64, "/new", &mount_a64, 1, "new") == 0);
+	CHECK64(parent_is64(root_a64, "new", &mount_a64, 1, "new") == 0);
+	CHECK64(parent_is64(root_a64, "//etc//passwd", &mount_a64, 2, "passwd") == 0);
+	CHECK64(parent_is64(etc, "../etc/./x", &mount_a64, 2, "x") == 0);
+	CHECK64(parent_is64(etc, "deep/eio", &mount_a64, 6, "eio") == 0);
+	CHECK64(parent_is64(root_a64, "/mnt/data", &mount_b64, 1, "data") == 0);
+	CHECK64(parent_is64(root_a64, "/mnt/sub/..//f", &mount_b64, 1, "f") == 0);
+	/* "/mnt" names the covered directory in A; the open, not the walk,
+	 * decides whether a mount hides it.
+	 */
+	CHECK64(parent_is64(root_a64, "/mnt", &mount_a64, 1, "mnt") == 0);
+	memset(longest + 1, 'l', VFS_NAME_MAX64);
+	longest[VFS_NAME_MAX64 + 1] = '\0';
+	CHECK64(parent_is64(root_a64, longest, &mount_a64, 1, longest + 1) == 0);
+	/* No plain last name, or a broken prefix. */
+	CHECK64(parent_fails64("/", -21) == 0);
+	CHECK64(parent_fails64(".", -21) == 0);
+	CHECK64(parent_fails64("/etc/..", -21) == 0);
+	CHECK64(parent_fails64("/etc/", -21) == 0);
+	CHECK64(parent_fails64("/missing/..", -2) == 0);
+	CHECK64(parent_fails64("/file/new", -20) == 0);
+	CHECK64(parent_fails64("/file/", -21) == 0);
+	CHECK64(parent_fails64("/missing/new", -2) == 0);
+	CHECK64(parent_fails64("/eio/new", -5) == 0);
+	CHECK64(parent_fails64("", -2) == 0);
+	CHECK64(vfs_walk_parent64(root_a64, root_a64, "/x", &etc, NULL) == -22);
+	vfs_node_put64(etc);
+	return clean64(3);
+}
+
 /* Last, because a full table changes nothing else here. */
 static int test_mount_table_full64(void)
 {
@@ -254,6 +316,7 @@ int main(void)
 {
 	CHECK64(test_mount_rules64() == 0);
 	CHECK64(test_walks64() == 0);
+	CHECK64(test_walk_parent64() == 0);
 	CHECK64(test_mount_table_full64() == 0);
 	puts("VFS: mount rules, walk, dot-dot, mount crossing, roots and references: PASS");
 	return 0;
