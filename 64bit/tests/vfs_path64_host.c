@@ -140,11 +140,48 @@ static int test_limits64(void)
 	return 0;
 }
 
+static int join_is64(const char *base, const char *text, const char *expected)
+{
+	static char out[VFS_PATH_MAX64];
+
+	CHECK64(vfs_path_join64(out, base, text) == 0 && strcmp(out, expected) == 0);
+	return 0;
+}
+
+/* Canonical text: "" is "/", no ".", "..", empty or trailing components. */
+static int test_join64(void)
+{
+	static char base[VFS_PATH_MAX64], out[VFS_PATH_MAX64];
+
+	CHECK64(join_is64("", "/", "") == 0);
+	CHECK64(join_is64("", ".", "") == 0);
+	CHECK64(join_is64("", "a/b", "/a/b") == 0);
+	CHECK64(join_is64("/a/b", "..", "/a") == 0);
+	CHECK64(join_is64("/a", "../..", "") == 0);
+	CHECK64(join_is64("/a", "./b//c/", "/a/b/c") == 0);
+	CHECK64(join_is64("/a/b", "/x/../y", "/y") == 0);
+	CHECK64(join_is64("/a", "b/../../../c", "/c") == 0);
+	CHECK64(join_is64("/한글", "../파일/", "/파일") == 0);
+	CHECK64(join_is64("/a", "...", "/a/...") == 0);
+	CHECK64(vfs_path_join64(out, "/a", "") == -2);
+	CHECK64(vfs_path_join64(out, "/a", "\xff") == -84);
+	/* The result, with its NUL, must fit VFS_PATH_MAX64. */
+	base[0] = '/';
+	memset(base + 1, 'b', VFS_PATH_MAX64 - 7);
+	base[VFS_PATH_MAX64 - 6] = '\0';
+	CHECK64(vfs_path_join64(out, base, "abcd") == 0 && strlen(out) == VFS_PATH_MAX64 - 1);
+	CHECK64(vfs_path_join64(out, base, "abcde") == -36);
+	CHECK64(vfs_path_join64(out, base, "abcde/..") == -36);
+	CHECK64(vfs_path_join64(out, base, "../abcde") == 0 && strcmp(out, "/abcde") == 0);
+	return 0;
+}
+
 int main(void)
 {
 	CHECK64(test_components64() == 0);
 	CHECK64(test_errors64() == 0);
 	CHECK64(test_limits64() == 0);
-	puts("VFS path: components, UTF-8, NAME_MAX, PATH_MAX and guard page: PASS");
+	CHECK64(test_join64() == 0);
+	puts("VFS path: components, UTF-8, NAME_MAX, PATH_MAX, guard page and join: PASS");
 	return 0;
 }

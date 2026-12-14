@@ -1,4 +1,5 @@
 /* Lexical path validation and component iteration; no filesystem access. */
+#include <kstring64.h>
 #include <stdint.h>
 #include <utf864.h>
 #include <vfs64.h>
@@ -48,4 +49,33 @@ int vfs_path_next64(struct VFS_PATH64 *path, const char **name, size_t *length,
 	while (*end == '/') { end++; }
 	*final = *end == '\0';
 	return 1;
+}
+
+int vfs_path_join64(char *out, const char *base, const char *text)
+{
+	struct VFS_PATH64 path;
+	const char *name;
+	size_t length;
+	size_t used;
+	int final;
+	int status = vfs_path_begin64(&path, text);
+
+	if (status != 0) { return status; }
+	used = path.absolute || base[0] == '\0' ? 0 : strlen(base);
+	if (used >= VFS_PATH_MAX64) { return -36; }
+	memcpy(out, base, used);
+	while (vfs_path_next64(&path, &name, &length, &final) == 1) {
+		if (length == 1 && name[0] == '.') { continue; }
+		if (length == 2 && name[0] == '.' && name[1] == '.') {
+			while (used > 0 && out[--used] != '/') { }
+			continue;
+		}
+		/* '/' + name + NUL must fit. */
+		if (length + 2 > VFS_PATH_MAX64 - used) { return -36; }
+		out[used++] = '/';
+		memcpy(out + used, name, length);
+		used += length;
+	}
+	out[used] = '\0';
+	return 0;
 }

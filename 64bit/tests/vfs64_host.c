@@ -285,6 +285,50 @@ static int test_walk_parent64(void)
 	return clean64(3);
 }
 
+static int cwd_is64(struct VFS_NODE64 *cwd, const char *path, struct VFS_MOUNT64 *mount,
+	uint64_t id, const char *text)
+{
+	CHECK64(cwd != NULL && cwd->mount == mount && cwd->identity == id);
+	CHECK64(strcmp(path, text) == 0);
+	return 0;
+}
+
+/* chdir keeps a node and its canonical text in step; failure changes neither. */
+static int test_chdir64(void)
+{
+	static char path[VFS_PATH_MAX64];
+	struct VFS_NODE64 *cwd = NULL;
+	int before = live64;
+
+	path[0] = '\0';
+	CHECK64(vfs_chdir64(&cwd, path, "etc") == 0);
+	CHECK64(cwd_is64(cwd, path, &mount_a64, 2, "/etc") == 0 && live64 == before + 1);
+	CHECK64(vfs_chdir64(&cwd, path, "deep/.") == 0);
+	CHECK64(cwd_is64(cwd, path, &mount_a64, 6, "/etc/deep") == 0 && live64 == before + 1);
+	CHECK64(vfs_chdir64(&cwd, path, "../../mnt/sub/") == 0);
+	CHECK64(cwd_is64(cwd, path, &mount_b64, 3, "/mnt/sub") == 0);
+	CHECK64(vfs_chdir64(&cwd, path, "..") == 0);
+	CHECK64(cwd_is64(cwd, path, &mount_b64, 1, "/mnt") == 0);
+	/* Relative stat and open helpers start at this node. */
+	CHECK64(walk_is64(root_a64, cwd, "data", &mount_b64, 2) == 0);
+	CHECK64(vfs_chdir64(&cwd, path, "/etc/passwd") == -20);
+	CHECK64(vfs_chdir64(&cwd, path, "missing") == -2);
+	CHECK64(vfs_chdir64(&cwd, path, "sub/eio") == -5);
+	CHECK64(vfs_chdir64(&cwd, path, "") == -2);
+	CHECK64(cwd_is64(cwd, path, &mount_b64, 1, "/mnt") == 0 && live64 == before + 1);
+	/* Text that would overflow PATH_MAX is refused without a leak. */
+	CHECK64(vfs_chdir64(&cwd, path, "/") == 0);
+	CHECK64(cwd_is64(cwd, path, &mount_a64, 1, "") == 0);
+	path[0] = '/';
+	memset(path + 1, 'p', VFS_PATH_MAX64 - 8);
+	path[VFS_PATH_MAX64 - 7] = '\0';
+	CHECK64(vfs_chdir64(&cwd, path, "etc/deep") == -36);
+	CHECK64(cwd->identity == 1 && strlen(path) == VFS_PATH_MAX64 - 7 && live64 == before);
+	CHECK64(vfs_chdir64(&cwd, path, "etc") == 0 && strlen(path) == VFS_PATH_MAX64 - 3);
+	vfs_node_put64(cwd);
+	return clean64(before);
+}
+
 /* Last, because a full table changes nothing else here. */
 static int test_mount_table_full64(void)
 {
@@ -317,6 +361,7 @@ int main(void)
 	CHECK64(test_mount_rules64() == 0);
 	CHECK64(test_walks64() == 0);
 	CHECK64(test_walk_parent64() == 0);
+	CHECK64(test_chdir64() == 0);
 	CHECK64(test_mount_table_full64() == 0);
 	puts("VFS: mount rules, walk, dot-dot, mount crossing, roots and references: PASS");
 	return 0;

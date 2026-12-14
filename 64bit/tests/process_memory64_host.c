@@ -272,9 +272,23 @@ int fd64_open_checked(struct FDHANDLE64 *file, const char *name, unsigned int fl
 	return 0;
 }
 
-int vfs_fat_open_path64(struct FDHANDLE64 *file, const char *path, unsigned int flags)
+/* Working-directory references are counted on a fixture node. */
+static struct VFS_NODE64 cwd_node64;
+void vfs_node_get64(struct VFS_NODE64 *node)
 {
-	(void) file; (void) path; (void) flags;
+	assert(node == &cwd_node64);
+	node->references++;
+}
+void vfs_node_put64(struct VFS_NODE64 *node)
+{
+	assert(node == &cwd_node64 && node->references > 0);
+	node->references--;
+}
+
+int vfs_fat_open_path64(struct VFS_NODE64 *cwd, struct FDHANDLE64 *file, const char *path,
+	unsigned int flags)
+{
+	(void) cwd; (void) file; (void) path; (void) flags;
 	assert(!"process lifecycle fixture must not open UNIX paths");
 	return -95;
 }

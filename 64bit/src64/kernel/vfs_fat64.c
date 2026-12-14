@@ -82,7 +82,8 @@ int vfs_fat_mount_root64(void)
 	return vfs_mount64(&fat_mount64, &fat_root64.node, NULL);
 }
 
-int vfs_fat_open_path64(struct FDHANDLE64 *fh, const char *text, unsigned int flags)
+int vfs_fat_open_path64(struct VFS_NODE64 *cwd, struct FDHANDLE64 *fh, const char *text,
+	unsigned int flags)
 {
 	struct VFS_NODE64 *root = vfs_root64();
 	struct VFS_NODE64 *node;
@@ -90,14 +91,15 @@ int vfs_fat_open_path64(struct FDHANDLE64 *fh, const char *text, unsigned int fl
 	int status;
 
 	if (root == NULL) { return -5; }
-	status = vfs_walk_parent64(root, root, text, &node, name);
+	if (cwd == NULL) { cwd = root; }
+	status = vfs_walk_parent64(root, cwd, text, &node, name);
 	if (status == 0) {
 		status = node->ops == &fat_ops64 && node->identity == FAT_ROOT_IDENTITY64 ?
 			(strlen(name) < FD64_NAME_MAX ? fd64_open_checked(fh, name, flags) : -36) : -95;
 		vfs_node_put64(node);
 	} else if (status == -21) {
 		/* No plain last name: whatever exists there is a directory. */
-		status = vfs_walk64(root, root, text, &node);
+		status = vfs_walk64(root, cwd, text, &node);
 		if (status == 0) {
 			vfs_node_put64(node);
 			status = flags & FD64_OPEN_EXCL ? -17 : -21;
