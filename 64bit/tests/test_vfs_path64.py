@@ -1,0 +1,33 @@
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE = ROOT / "64bit" / "src64"
+
+
+class VfsPath64Test(unittest.TestCase):
+    def test_components_and_limits(self) -> None:
+        compiler = os.environ.get("HOST_CC", "cc")
+        with tempfile.TemporaryDirectory(prefix="vfs-path64-") as temporary:
+            executable = Path(temporary) / "vfs_path64_host"
+            subprocess.run(
+                [compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                 "-fsanitize=undefined", "-fno-sanitize-recover=all",
+                 "-idirafter", str(SOURCE / "include"),
+                 str(ROOT / "64bit" / "tests" / "vfs_path64_host.c"),
+                 str(SOURCE / "kernel" / "vfs_path64.c"),
+                 str(SOURCE / "lib" / "utf864.c"),
+                 "-o", str(executable)],
+                check=True, cwd=ROOT,
+            )
+            subprocess.run([str(executable)], check=True, cwd=ROOT)
+
+
+if __name__ == "__main__":
+    unittest.main()
