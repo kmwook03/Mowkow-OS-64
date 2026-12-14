@@ -202,15 +202,21 @@ class Fat32LayoutTest(unittest.TestCase):
                           specs)
             image = output.read_bytes()
 
-        # LBA 0: MBR code, one active 0x0C LBA partition at 2048, signature.
-        self.assertEqual(len(image), 65 * 1024 * 1024)
+        # LBA 0: MBR code, an active 0x0C partition at 2048, then ext2 (0x83).
+        self.assertEqual(len(image), 97 * 1024 * 1024)
         self.assertEqual(image[:446], MBR64[:446])
         self.assertEqual(struct.unpack_from("<B3sB3sII", image, 446),
                          (0x80, b"\xfe\xff\xff", 0x0C, b"\xfe\xff\xff", 2048, 131072))
-        self.assertEqual(image[462:512], bytes(48) + b"\x55\xaa")
+        self.assertEqual(struct.unpack_from("<B3sB3sII", image, 462),
+                         (0, b"\xfe\xff\xff", 0x83, b"\xfe\xff\xff", 133120, 65536))
+        self.assertEqual(image[478:512], bytes(32) + b"\x55\xaa")
         self.assertEqual(image[512:2048 * 512], bytes(2047 * 512))
-        # The rest is partition-relative.
-        image = image[2048 * 512:]
+        # The ext2 superblock (magic 0xEF53, 8192 4 KiB blocks) sits at byte 1024.
+        ext2 = image[133120 * 512:]
+        self.assertEqual(struct.unpack_from("<I", ext2, 1024 + 4)[0], 8192)
+        self.assertEqual(struct.unpack_from("<H", ext2, 1024 + 56)[0], 0xEF53)
+        # The FAT side is partition-relative.
+        image = image[2048 * 512:133120 * 512]
         self.assertEqual(image[:512], b"V" * 510 + b"\x55\xaa")
         self.assertEqual(image[32 * 512:32 * 512 + 6], b"kernel")
         fat = image[1024 * 512:2025 * 512]
@@ -228,11 +234,14 @@ class Fat32LayoutTest(unittest.TestCase):
             self.assertEqual(entry[:11], name)
             self.assertEqual(struct.unpack_from("<H", entry, 26)[0], cluster)
             self.assertEqual(struct.unpack_from("<I", entry, 28)[0], size)
-        # tmp follows the files: lowercase 8.3 directory in cluster 34.
+        # tmp and mnt follow the files: lowercase 8.3 directories, clusters 34/35.
         tmp = root[17 * 32:18 * 32]
         self.assertEqual((tmp[:11], tmp[11], tmp[12]), (b"TMP        ", 0x10, 0x18))
         self.assertEqual(struct.unpack_from("<HI", tmp, 26), (34, 0))
-        self.assertEqual(root[18 * 32:], bytes(1024 - 18 * 32))
+        mnt = root[18 * 32:19 * 32]
+        self.assertEqual((mnt[:11], mnt[11], mnt[12]), (b"MNT        ", 0x10, 0x18))
+        self.assertEqual(struct.unpack_from("<HI", mnt, 26), (35, 0))
+        self.assertEqual(root[19 * 32:], bytes(1024 - 19 * 32))
         self.assertEqual(struct.unpack_from("<I", fat, 34 * 4)[0], 0x0FFFFFFF)
         directory = image[(3026 + 32) * 512:(3026 + 33) * 512]
         self.assertEqual((directory[:11], directory[11], directory[26]), (b".          ", 0x10, 34))
@@ -248,6 +257,24 @@ class Fat32LayoutTest(unittest.TestCase):
             with self.subTest(code=code[:90]), self.assertRaises(SystemExit):
                 BUILDER.mbr_sector(code)
         self.assertEqual(BUILDER.mtools_image("disk.img"), "disk.img@@1048576")
+
+    def test_ext2_partition_copies_a_tree_in_the_supported_format(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "root"
+            (source / "dir").mkdir(parents=True)
+            (source / "dir" / "note.txt").write_bytes(b"ext2\n")
+            image = Path(directory) / "ext2.img"
+            image.write_bytes(BUILDER.ext2_partition(source))
+            self.assertEqual(image.stat().st_size, 65536 * 512)
+            features = subprocess.run(["dumpe2fs", "-h", str(image)], capture_output=True,
+                                      text=True, check=True).stdout
+            self.assertIn("Filesystem features:      filetype sparse_super", features)
+            self.assertIn("Block size:               4096", features)
+            self.assertEqual(BUILDER.ext2_partition(source), image.read_bytes())
+            listing = subprocess.run(["debugfs", "-R", "cat /dir/note.txt", str(image)],
+                                     capture_output=True, check=True).stdout
+            self.assertEqual(listing, b"ext2\n")
+            subprocess.run(["e2fsck", "-fn", str(image)], capture_output=True, check=True)
 
     def test_reserves_tmp_directory_name(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

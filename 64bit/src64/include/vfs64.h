@@ -168,5 +168,11 @@ int vfs_fat_mount_root64(void);
  * vfs_mount64() errors; the system runs without /tmp on failure.
  */
 int vfs_tmpfs_mount64(void);
+/* Boot, after vfs_tmpfs_mount64(): mount the first MBR slice of type 0x83
+ * read-only as ext2 on the "/mnt" directory. ENODEV without such a slice,
+ * EINVAL/ENOTSUP/EIO for a superblock outside the supported format, else
+ * walk or vfs_mount64() errors. Opens for writing or creation are EROFS.
+ */
+int vfs_ext2_mount64(void);
 
 #endif
