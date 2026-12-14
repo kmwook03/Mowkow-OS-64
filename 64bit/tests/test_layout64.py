@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILDER_PATH = ROOT / "64bit" / "tools" / "mkfat32_64.py"
+MBR64 = b"M" * 446 + bytes(64) + b"\x55\xaa"
 SPEC = importlib.util.spec_from_file_location("mkfat32_64", BUILDER_PATH)
 assert SPEC is not None and SPEC.loader is not None
 BUILDER = importlib.util.module_from_spec(SPEC)
@@ -157,7 +158,7 @@ class Fat32LayoutTest(unittest.TestCase):
                         with patch.object(BUILDER, "CLUSTER_COUNT", clusters), \
                                 patch.object(BUILDER, "Volume") as volume, \
                                 self.assertRaisesRegex(SystemExit, message):
-                            BUILDER.build(output, bytes(512), b"", b"", b"", specs)
+                            BUILDER.build(output, MBR64, bytes(512), b"", b"", b"", specs)
                         volume.assert_not_called()
                         if exists:
                             self.assertEqual(output.read_bytes(), b"original image")
@@ -170,14 +171,16 @@ class Fat32LayoutTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             boot = base / "boot"
+            mbr = base / "mbr"
             payload = base / "payload"
             output = base / "image"
             boot.write_bytes(bytes(512))
+            mbr.write_bytes(MBR64)
             payload.write_bytes(b"")
             output.write_bytes(b"original image")
             result = subprocess.run(
                 [os.fsencode(sys.executable), os.fsencode(BUILDER_PATH),
-                 os.fsencode(output), os.fsencode(boot),
+                 os.fsencode(output), os.fsencode(mbr), os.fsencode(boot),
                  *[os.fsencode(payload)] * 3, b"bad\xff=" + os.fsencode(payload)],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
                 timeout=10, env={**os.environ, "PYTHONUTF8": "1"},
@@ -195,10 +198,21 @@ class Fat32LayoutTest(unittest.TestCase):
             payload.write_bytes(b"x" * 513)
             # 16 short entries, the label and tmp occupy two root clusters.
             specs = [f"F{i:02}.TXT={payload}" for i in range(14)]
-            BUILDER.build(output, bytes(512), b"loader", b"kernel", b"", specs)
+            BUILDER.build(output, MBR64, b"V" * 510 + b"\x55\xaa", b"loader", b"kernel", b"",
+                          specs)
             image = output.read_bytes()
 
-        self.assertEqual(len(image), 64 * 1024 * 1024)
+        # LBA 0: MBR code, one active 0x0C LBA partition at 2048, signature.
+        self.assertEqual(len(image), 65 * 1024 * 1024)
+        self.assertEqual(image[:446], MBR64[:446])
+        self.assertEqual(struct.unpack_from("<B3sB3sII", image, 446),
+                         (0x80, b"\xfe\xff\xff", 0x0C, b"\xfe\xff\xff", 2048, 131072))
+        self.assertEqual(image[462:512], bytes(48) + b"\x55\xaa")
+        self.assertEqual(image[512:2048 * 512], bytes(2047 * 512))
+        # The rest is partition-relative.
+        image = image[2048 * 512:]
+        self.assertEqual(image[:512], b"V" * 510 + b"\x55\xaa")
+        self.assertEqual(image[32 * 512:32 * 512 + 6], b"kernel")
         fat = image[1024 * 512:2025 * 512]
         self.assertEqual(fat, image[2025 * 512:3026 * 512])
         # Root = 2->3, empty H04.FNT = 4, README.TXT = 5, F00.TXT = 6->7.
@@ -227,13 +241,21 @@ class Fat32LayoutTest(unittest.TestCase):
         self.assertEqual(directory[64:], bytes(512 - 64))
         self.assertEqual(image[3030 * 512:3030 * 512 + 513], b"x" * 513)
 
+    def test_mbr_code_must_leave_table_empty_and_not_look_like_fat(self) -> None:
+        bad = [bytes(512), MBR64[:446] + b"\x80" + MBR64[447:],
+               MBR64[:82] + b"FAT" + MBR64[85:], MBR64[:54] + b"FAT" + MBR64[57:]]
+        for code in bad:
+            with self.subTest(code=code[:90]), self.assertRaises(SystemExit):
+                BUILDER.mbr_sector(code)
+        self.assertEqual(BUILDER.mtools_image("disk.img"), "disk.img@@1048576")
+
     def test_reserves_tmp_directory_name(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             payload = Path(directory) / "payload"
             payload.write_bytes(b"")
             with patch.object(BUILDER, "Volume") as volume, \
                     self.assertRaisesRegex(SystemExit, "대소문자"):
-                BUILDER.build(Path(directory) / "image", bytes(512), b"", b"", b"",
+                BUILDER.build(Path(directory) / "image", MBR64, bytes(512), b"", b"", b"",
                               [f"TMP={payload}"])
             volume.assert_not_called()
 
@@ -263,7 +285,7 @@ class Fat32LayoutTest(unittest.TestCase):
                         self.assertFalse(output.exists())
                     replace(source, target)
 
-                with patch.object(BUILDER, "TOTAL_SECTORS", 1), \
+                with patch.object(BUILDER, "DISK_SECTORS", 1), \
                         patch.object(BUILDER.os, "replace", side_effect=commit) as publish:
                     BUILDER.publish_image(output, image)
                 publish.assert_called_once()
@@ -328,7 +350,7 @@ class Fat32LayoutTest(unittest.TestCase):
                             return original_open(path, mode, *args, **kwargs)
 
                         with contextlib.ExitStack() as stack:
-                            stack.enter_context(patch.object(BUILDER, "TOTAL_SECTORS", 1))
+                            stack.enter_context(patch.object(BUILDER, "DISK_SECTORS", 1))
                             stack.enter_context(patch.object(Path, "open", open_stream))
                             targets = {
                                 "create": (BUILDER.tempfile, "mkdtemp"),
@@ -364,7 +386,7 @@ class Fat32LayoutTest(unittest.TestCase):
                     validate(path, expected)
 
                 with self.subTest(size=len(damaged)), \
-                        patch.object(BUILDER, "TOTAL_SECTORS", 1), \
+                        patch.object(BUILDER, "DISK_SECTORS", 1), \
                         patch.object(BUILDER, "validate_image", side_effect=corrupt), \
                         self.assertRaisesRegex(ValueError, "image .* mismatch"):
                     BUILDER.publish_image(output, bytearray(b"x" * 512))
@@ -379,7 +401,7 @@ class Fat32LayoutTest(unittest.TestCase):
                 output.write_bytes(b"old image")
                 errors = io.StringIO()
                 with contextlib.ExitStack() as stack:
-                    stack.enter_context(patch.object(BUILDER, "TOTAL_SECTORS", 1))
+                    stack.enter_context(patch.object(BUILDER, "DISK_SECTORS", 1))
                     stack.enter_context(contextlib.redirect_stderr(errors))
                     stack.enter_context(patch.object(
                         BUILDER.shutil, "rmtree", side_effect=OSError(errno.EACCES, "cleanup")
