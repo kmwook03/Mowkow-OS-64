@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import mkfat32_64
 from app_regression64 import check_app
 from mowkow_parity import Console, DEFAULT_IMAGE, PROMPT
 
@@ -45,11 +46,14 @@ def run(image: Path, ahci: bool, log: Path) -> None:
             raise AssertionError("shutdown commands missing from help")
         check_app(console.run("wtest HUGE"), "wtest")
         console.shutdown("shutdown")
+    # The boot mounted ext2 read-write; shutdown must leave it clean.
+    mkfat32_64.verify_ext2(image, "clean")
     print("English command: ordered save and guest poweroff PASS", flush=True)
     # A fresh VM discards every kernel cache. wtest checks exact data, size and EOF.
     with ShutdownConsole(str(image), ahci, str(log) + "-reboot.log") as console:
         check_app(console.run("wtest --verify-huge"), "wtest")
         console.shutdown("시스템종료")
+    mkfat32_64.verify_ext2(image, "clean")
     print("Reboot persistence and Korean command guest poweroff PASS", flush=True)
 
 
@@ -65,6 +69,11 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="shutdown-regression64-") as temporary:
         image = Path(temporary) / "disk.img"
         shutil.copyfile(args.image, image)
+        # Start from a cleanly unmounted ext2: a killed `make run64` leaves the
+        # source image's volume dirty, which mounts read-only.
+        with image.open("r+b") as stream:
+            stream.seek(mkfat32_64.EXT2_PARTITION_LBA * mkfat32_64.SECTOR_SIZE)
+            stream.write(mkfat32_64.ext2_partition(None))
         run(image, args.ahci, log)
 
 

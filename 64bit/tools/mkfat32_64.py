@@ -511,6 +511,30 @@ def ext2_partition(root: Path | None) -> bytes:
         return image.read_bytes()
 
 
+def verify_ext2(image: Path, state: str, paths: tuple[str, ...] = ()) -> dict[str, bytes]:
+    """Check a built image's ext2 partition after a guest run.
+
+    e2fsck -fn must find nothing to fix, dumpe2fs must report `state` ("clean"
+    after a guest shutdown, "not clean" while mounted read-write), and each
+    of `paths` is read with debugfs.
+    """
+    data = Path(image).read_bytes()[EXT2_PARTITION_LBA * SECTOR_SIZE:][:EXT2_SECTORS * SECTOR_SIZE]
+    with tempfile.TemporaryDirectory(prefix="mowkow-ext2-") as temporary:
+        partition = Path(temporary) / "ext2.img"
+        partition.write_bytes(data)
+        check = subprocess.run(["e2fsck", "-fn", str(partition)], capture_output=True,
+                               text=True, timeout=60)
+        if check.returncode != 0:
+            raise AssertionError("e2fsck: " + check.stdout + check.stderr)
+        header = subprocess.run(["dumpe2fs", "-h", str(partition)], capture_output=True,
+                                text=True, check=True, timeout=60).stdout
+        if f"Filesystem state:         {state}\n" not in header:
+            raise AssertionError(f"ext2 state is not {state!r}:\n{header}")
+        return {path: subprocess.run(["debugfs", "-R", "cat " + path, str(partition)],
+                                     capture_output=True, check=True, timeout=60).stdout
+                for path in paths}
+
+
 def build(image_path: str | Path, mbr: bytes, boot: bytes, loader: bytes, kernel: bytes,
           h04: bytes, app_specs: list[str], ext2_root: Path | None = None) -> None:
     mbr = mbr_sector(mbr)

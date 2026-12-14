@@ -57,7 +57,8 @@ class Ext2Test(unittest.TestCase):
     def tearDownClass(cls) -> None:
         shutil.rmtree(cls.folder)
 
-    def run_case(self, case: str, patches: list[tuple[int, bytes]] = ()) -> None:
+    def run_case(self, case: str, patches: list[tuple[int, bytes]] = ()) -> Path:
+        """Run CASE on a patched copy; return the image the fixture wrote back."""
         image = self.folder / "case.img"
         data = bytearray(self.image.read_bytes())
         for offset, value in patches:
@@ -67,12 +68,61 @@ class Ext2Test(unittest.TestCase):
         result = subprocess.run([str(self.executable), str(image), case],
                                 capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, case + "\n" + result.stderr)
+        self.unreached = result.stdout == "unreached\n"
+        return image
 
     def block_of(self, request: str, pattern: str) -> int:
         return int(re.search(pattern, debugfs(self.image, request)).group(1))
 
     def test_valid_tree(self) -> None:
         self.run_case("valid")
+
+    def test_unclean_volume_mounts_read_only_and_untouched(self) -> None:
+        patch = [(SUPER + 58, struct.pack("<H", 0))]
+        image = self.run_case("readonly", patch)
+        expected = bytearray(self.image.read_bytes())
+        expected[SUPER + 58:SUPER + 60] = b"\0\0"
+        self.assertEqual(image.read_bytes(), bytes(expected))
+
+    def test_writes_leave_a_clean_consistent_volume(self) -> None:
+        image = self.run_case("write")
+        check = subprocess.run(["e2fsck", "-fn", str(image)], capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        cat = lambda path: subprocess.run(["debugfs", "-R", "cat " + path, str(image)],
+                                          capture_output=True, check=True).stdout
+        hello = cat("/hello.txt")
+        self.assertEqual((len(hello), hello[:6], hello[4090:]),
+                         (4100, b"HELLO\n", b"0123456789"))
+        self.assertEqual(cat("/dir/new.txt"),
+                         bytes((i * 13 + 1) & 255 for i in range(65536)) +
+                         bytes((i * 13 + 1) & 255 for i in range(70000 - 65536)))
+        self.assertEqual(cat("/deep.bin"), b"\x11" * 4097 + bytes(10000 - 4097))
+        self.assertEqual(cat("/big.bin"), bytes((i * 7) & 255 for i in range(50000)))
+        self.assertEqual(cat("/sparse.bin"), bytes((9 << 19) - 2) + b"keep" +
+                         bytes((7 << 20) - (9 << 19) - 2))
+        self.assertEqual((cat("/dir/note.txt"), cat("/fill.bin"), cat("/dir/x")),
+                         (b"", b"", b""))
+        self.assertEqual(cat("/" + "^" + "n" * 199), b"^")
+        self.assertIn("Filesystem state:         clean",
+                      subprocess.run(["dumpe2fs", "-h", str(image)], capture_output=True,
+                                     text=True, check=True).stdout)
+
+    def test_each_failed_write_turns_the_volume_read_only(self) -> None:
+        self.run_case("fail=0")
+        number = 0
+        while True:
+            number += 1
+            with self.subTest(write=number):
+                image = self.run_case("fail=%d" % number)
+                if self.unreached:
+                    break
+                # Leaks are fsck's to reclaim; ownership must never be shared.
+                check = subprocess.run(["e2fsck", "-fn", str(image)], capture_output=True,
+                                       text=True)
+                self.assertNotIn("ultiply-claimed", check.stdout)
+                self.assertEqual(image.read_bytes()[SUPER + 58], 2)
+        # Inode, entry, then data, indirect and count updates were all hit.
+        self.assertGreater(number, 60)
 
     def test_superblock_outside_the_format_refuses_the_mount(self) -> None:
         cases = [
@@ -91,6 +141,21 @@ class Ext2Test(unittest.TestCase):
         for case, offset, value in cases:
             with self.subTest(offset=offset):
                 self.run_case(case, [(offset, value)])
+
+    def test_bitmaps_that_contradict_ownership_fail_the_volume(self) -> None:
+        header = subprocess.run(["dumpe2fs", str(self.image)], capture_output=True,
+                                text=True, check=True).stdout
+        blocks = int(re.search(r"Block bitmap at (\d+)", header).group(1)) * 4096
+        inodes = int(re.search(r"Inode bitmap at (\d+)", header).group(1)) * 4096
+        # Block 0 (the superblock) or inode 1 offered as free.
+        self.run_case("alloc=-5", [(blocks, b"\xfe")])
+        self.run_case("create=-5", [(inodes, b"\xfe")])
+        # A block of big.bin already free: freeing it again is corruption.
+        first = self.block_of("bmap /big.bin 0", r"(\d+)")
+        data = bytearray(self.image.read_bytes()[blocks + first // 8:blocks + first // 8 + 1])
+        data[0] &= ~(1 << (first % 8)) & 255
+        image = self.run_case("truncate=-5", [(blocks + first // 8, bytes(data))])
+        self.assertEqual(image.read_bytes()[SUPER + 58], 2)
 
     def test_corrupt_records_and_pointers_fail_bounded(self) -> None:
         root = self.block_of("bmap <2> 0", r"(\d+)") * 4096

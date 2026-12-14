@@ -391,13 +391,21 @@ int main(int argc, char **argv)
 	REQUIRE(other.st_ino == info.st_ino && stat("../libc.out", &other) == 0);
 	REQUIRE(open("absent", O_RDONLY) == -1 && errno == ENOENT && close(fd) == 0);
 	REQUIRE(chdir("..") == 0 && getcwd(cwd, sizeof(cwd)) == cwd && strcmp(cwd, "/") == 0);
-	/* ext2 on /mnt is read-only: files read, writes and creation are EROFS. */
-	fd = open("/mnt/hello.txt", O_RDONLY);
+	/* ext2 on /mnt is read-write: overwrite, create with a hole, fsync. The
+	 * runner checks the files with e2fsck and debugfs after QEMU exits.
+	 */
+	fd = open("/mnt/hello.txt", O_RDWR);
 	REQUIRE(fd >= 0 && read(fd, buffer, sizeof(buffer)) == 6);
-	REQUIRE(memcmp(buffer, "hello\n", 6) == 0 && fstat(fd, &info) == 0);
-	REQUIRE(S_ISREG(info.st_mode) && (info.st_mode & 0777) == 0444 && close(fd) == 0);
-	REQUIRE(open("/mnt/hello.txt", O_RDWR) == -1 && errno == EROFS);
-	REQUIRE(open("/mnt/new", O_WRONLY | O_CREAT, 0644) == -1 && errno == EROFS);
+	REQUIRE(memcmp(buffer + 2, "llo\n", 4) == 0 && fstat(fd, &info) == 0);
+	REQUIRE(S_ISREG(info.st_mode) && (info.st_mode & 0777) == 0644);
+	REQUIRE(pwrite(fd, "HE", 2, 0) == 2 && fsync(fd) == 0 && close(fd) == 0);
+	REQUIRE(snprintf(temporary, sizeof(temporary), "/mnt/dir/o%d-%d", identifier, round) > 0);
+	fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL, 0644);
+	REQUIRE(fd >= 0 && write(fd, "ext2-out\n", 9) == 9 && ftruncate(fd, 5000) == 0);
+	REQUIRE(lseek(fd, 0, SEEK_END) == 5000 && write(fd, "!", 1) == 1);
+	REQUIRE(fsync(fd) == 0 && close(fd) == 0);
+	REQUIRE(open(temporary, O_WRONLY | O_CREAT | O_EXCL, 0644) == -1 && errno == EEXIST);
+	REQUIRE(stat(temporary, &other) == 0 && other.st_size == 5001);
 	REQUIRE(chdir("/mnt/dir") == 0 && stat("note.txt", &other) == 0 && other.st_size == 5);
 	REQUIRE(stat("../..", &other) == 0 && other.st_ino == 1 && chdir("/") == 0);
 	/* fsync/fdatasync flush the device for any access mode; streams cannot. */

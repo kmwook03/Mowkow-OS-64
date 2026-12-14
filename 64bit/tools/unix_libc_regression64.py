@@ -106,9 +106,17 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str) -> None:
             if (output.count("종료 코드: 37") != 2 or "FAIL" in output or
                     output.count("USER EXCEPTION") != 2):
                 raise AssertionError(output)
+        # QEMU is gone without a shutdown: still mounted read-write, yet every
+        # write is already on disk.
+        names = tuple(f"/dir/o{identifier}-{round}" for identifier in (1, 2)
+                      for round in (0, 1, 2))
+        files = mkfat32_64.verify_ext2(image, "not clean", ("/hello.txt",) + names)
+        expected = b"ext2-out\n" + bytes(5000 - 9) + b"!"
+        if files["/hello.txt"] != b"HEllo\n" or any(files[name] != expected for name in names):
+            raise AssertionError(f"ext2 contents after the probe: {files!r}")
         print("mlibc startup, constructors, auxv, alloc, stdio, files, futex timeout, "
               "TLS/errno isolation, fork/exec/wait/OFD, child fault, internal signal/FP return, "
-              "atexit: PASS")
+              "atexit, ext2 writes: PASS")
 
 
 def main() -> None:
