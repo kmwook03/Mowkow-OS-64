@@ -75,6 +75,11 @@
 #define UNIX64_S_IFCHR 0020000
 #define UNIX64_S_IFDIR 0040000
 #define UNIX64_S_IFREG 0100000
+/* bounded FAT-root path, signed length -> 0. FTRUNCATE semantics without an
+ * fd: a directory is EISDIR, a read-only file or volume EACCES, as for a
+ * writable OPEN. Every open handle to the file sees the new size.
+ */
+#define UNIX64_SYS_TRUNCATE 0x11f
 /* Wire commands are independent of libc's F_* values. GETFD ignores argument;
  * SETFD accepts only FD_CLOEXEC bits. Unsupported commands return EINVAL.
  */

@@ -63,8 +63,9 @@ def build(archives: Path, work: Path, architecture: str, jobs: int, sdk: Path) -
         run([tool, "--version"], work, env)
     run(["patch", "--batch", "--fuzz=0", "-p1", "-d", str(source), "-i",
          str(INPUTS / "0001-puts-newline-result.patch")], work, env)
-    run(["patch", "--batch", "--fuzz=0", "-p1", "-d", str(source), "-i",
-         str(PORT / "0001-bare-metal-fast-types.patch")], work, env)
+    for patch in ("0001-bare-metal-fast-types.patch", "0002-path-truncate.patch"):
+        run(["patch", "--batch", "--fuzz=0", "-p1", "-d", str(source), "-i",
+             str(PORT / patch)], work, env)
     output = work / "build"
     run(["meson", "setup", str(output), str(source), "--cross-file", str(cross),
          "--prefix=/usr", "--libdir=lib", "--wrap-mode=nodownload",

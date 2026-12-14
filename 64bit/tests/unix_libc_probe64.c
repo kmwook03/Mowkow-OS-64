@@ -349,6 +349,17 @@ int main(int argc, char **argv)
 	REQUIRE(stat("absent", &other) == -1 && errno == ENOENT && close(fd) == 0);
 	REQUIRE(fstat(1, &info) == 0 && S_ISCHR(info.st_mode));
 	REQUIRE(fstat(99, &info) == -1 && errno == EBADF);
+	/* truncate resizes by path; open OFDs see the new size, offsets stay. */
+	reader = open("libc.out", O_RDONLY);
+	REQUIRE(reader >= 0 && lseek(reader, 2, SEEK_SET) == 2);
+	REQUIRE(truncate("libc.out", 5) == 0 && lseek(reader, 0, SEEK_CUR) == 2);
+	REQUIRE(read(reader, buffer, sizeof(buffer)) == 3 && memcmp(buffer, "q\0\0", 3) == 0);
+	REQUIRE(truncate("libc.out", 3) == 0 && stat("libc.out", &info) == 0);
+	REQUIRE(info.st_size == 3 && close(reader) == 0);
+	REQUIRE(truncate("libc.out", -1) == -1 && errno == EINVAL);
+	REQUIRE(truncate("absent", 0) == -1 && errno == ENOENT);
+	REQUIRE(truncate("", 0) == -1 && errno == ENOENT);
+	REQUIRE(truncate("/", 0) == -1 && errno == EISDIR);
 	/* fsync/fdatasync flush the device for any access mode; streams cannot. */
 	reader = open("libc.out", O_RDONLY);
 	REQUIRE(reader >= 0 && fsync(reader) == 0 && fdatasync(reader) == 0);
