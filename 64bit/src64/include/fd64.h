@@ -77,6 +77,11 @@ int fd64_stat_checked(struct FDHANDLE64 *fh, const char *name,
  */
 #define FD64_OPEN_EXCL 8U
 int fd64_open_checked(struct FDHANDLE64 *fh, const char *name, unsigned int flags);
+/* Task context. Find a root entry, file or directory, without opening or
+ * mutating it. Returns 0, -EINVAL (NULL or invalid FAT name), -ENOENT or -EIO;
+ * *fh is written only on success.
+ */
+int fd64_lookup_entry_checked(struct FDHANDLE64 *fh, const char *name);
 int64_t fd64_read_checked(struct FDHANDLE64 *fh, void *dst, size_t size);
 /* Reload, then seek a copy and commit it only on success. Returns the offset,
  * -EINVAL for a negative position or bad whence, -ENOTSUP beyond EOF, or -EIO.

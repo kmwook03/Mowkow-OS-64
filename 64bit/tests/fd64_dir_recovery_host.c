@@ -6,6 +6,9 @@
 #include "../src64/kernel/fd64.c"
 #include "../src64/kernel/fd64_fat.c"
 #include "../src64/kernel/fd64_dir.c"
+#include "../src64/kernel/vfs64.c"
+#include "../src64/kernel/vfs_fat64.c"
+#include "../src64/kernel/vfs_path64.c"
 
 #define CHECK64(condition) do { \
 	if (!(condition)) { \
@@ -50,6 +53,13 @@ int mutex64_unlock(struct MUTEX64 *mutex)
 }
 
 static uint32_t fat_get(uint32_t cluster);
+
+static int irq_depth64;
+uint64_t platform_irq_save64(void) { return (uint64_t) irq_depth64++; }
+void platform_irq_restore64(uint64_t state)
+{
+	if ((uint64_t) --irq_depth64 != state) { irq_depth64 = -1000; }
+}
 
 int cache64_init(void)
 {
@@ -632,9 +642,65 @@ static int test_fsync_checked64(void)
 	return 0;
 }
 
+/* The FAT root as "/": real lookups, ENOTDIR, ENOTSUP below a FAT
+ * subdirectory, name limits and node-pool exhaustion with full release.
+ */
+static int test_vfs_fat_root64(void)
+{
+	struct FDHANDLE64 file, sub;
+	struct VFS_NODE64 *root, *node, *held[FAT_NODES64];
+	char name[FD64_NAME_MAX + 2];
+	uint32_t i;
+
+	reset_empty_root();
+	CHECK64(fd64_open_checked(&file, "Data.txt", 5) == 0);
+	CHECK64(fd64_open_checked(&sub, "SUB", 5) == 0);
+	fd64_dir_at(&sub.dir, CACHE64_WRITE_META)->type = 0x10;
+	CHECK64(vfs_root64() == NULL);
+	CHECK64(vfs_fat_mount_root64() == 0);
+	CHECK64(vfs_fat_mount_root64() == -16);
+	root = vfs_root64();
+	CHECK64(root != NULL && root->identity == 1 && root->type == VFS_NODE_DIR64);
+	/* FAT names match case-insensitively; identity is the entry slot. */
+	CHECK64(vfs_walk64(root, root, "/DATA.TXT", &node) == 0);
+	CHECK64(node->type == VFS_NODE_FILE64 && node->identity ==
+		(((uint64_t) file.dir.cluster << 32) | file.dir.offset));
+	CHECK64(node->identity != 1 && node->references == 1);
+	vfs_node_put64(node);
+	CHECK64(vfs_walk64(root, root, "./sub/", &node) == 0 && node->type == VFS_NODE_DIR64);
+	CHECK64(node->identity == (((uint64_t) sub.dir.cluster << 32) | sub.dir.offset));
+	vfs_node_put64(node);
+	CHECK64(vfs_walk64(root, root, "/..", &node) == 0 && node == root);
+	vfs_node_put64(node);
+	CHECK64(vfs_walk64(root, root, "data.txt/", &node) == -20);
+	CHECK64(vfs_walk64(root, root, "/sub/x", &node) == -95);
+	CHECK64(vfs_walk64(root, root, "/sub/..", &node) == -95);
+	CHECK64(vfs_walk64(root, root, "/missing", &node) == -2);
+	CHECK64(vfs_walk64(root, root, "/bad:name", &node) == -22);
+	memset(name, 'n', sizeof(name));
+	name[FD64_NAME_MAX - 1] = '\0';
+	CHECK64(vfs_walk64(root, root, name, &node) == -22);
+	name[FD64_NAME_MAX - 1] = 'n';
+	name[FD64_NAME_MAX] = '\0';
+	CHECK64(vfs_walk64(root, root, name, &node) == -36);
+	/* Exhaust the node pool, then prove every slot came back. */
+	for (i = 0; i < FAT_NODES64; i++) {
+		CHECK64(vfs_walk64(root, root, "data.txt", &held[i]) == 0);
+	}
+	CHECK64(vfs_walk64(root, root, "data.txt", &node) == -23);
+	for (i = 0; i < FAT_NODES64; i++) { vfs_node_put64(held[i]); }
+	for (i = 0; i < FAT_NODES64; i++) { CHECK64(fat_nodes64[i].node.references == 0); }
+	CHECK64(root->references == 3 && irq_depth64 == 0 && mutex_depth == 0);
+	vfs_node_put64(root);
+	return 0;
+}
+
 int main(void)
 {
 	int status;
+
+	status = test_vfs_fat_root64();
+	if (status != 0) { return status; }
 
 	status = test_fsync_checked64();
 	if (status != 0) { return status; }
