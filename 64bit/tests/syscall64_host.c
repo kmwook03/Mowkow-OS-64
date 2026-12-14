@@ -367,13 +367,21 @@ int vfs_chdir64(struct VFS_NODE64 **cwd, char *cwd_path, const char *text)
 /* UNIX paths reach FAT through the VFS; the bridge contract is unchanged,
  * so these forward to the FAT stubs and count which layer was used.
  */
-static int vfs_opens64, vfs_stats64;
-int vfs_fat_open_path64(struct VFS_NODE64 *cwd, struct FDHANDLE64 *fh, const char *path,
+static int vfs_opens64, vfs_stats64, node_open64;
+/* node_open64 makes the next opens node-backed, as tmpfs does. */
+static struct VFS_NODE64 file_node64;
+int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char *path,
 	unsigned int flags)
 {
-	assert(cwd == process.cwd);
+	assert(cwd == process.cwd && file->references == 1 && file->node == NULL);
 	vfs_opens64++;
-	return fd64_open_checked(fh, path, flags);
+	int status = fd64_open_checked(&file->handle, path, flags);
+
+	if (status == 0 && node_open64) {
+		vfs_node_get64(&file_node64);
+		file->node = &file_node64;
+	}
+	return status;
 }
 int vfs_stat_path64(struct VFS_NODE64 *cwd, const char *path, struct FILE_INFO64 *info)
 {
@@ -1768,6 +1776,19 @@ static int test_unix_paths_use_vfs64(void)
 	user_buffer[300] = 0;
 	CHECK64(stat_call64(UNIX64_SYS_STAT, (uintptr_t) user_buffer, &wire) == 0);
 	CHECK64(vfs_stats64 == stats + 2);
+	/* A node-backed OFD keeps its node until the last alias closes; path
+	 * TRUNCATE drops its private reference; legacy FAT calls refuse it.
+	 */
+	memcpy(user_buffer, "app.txt", 8);
+	node_open64 = 1;
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, 0, 0, 0, 0) == 4);
+	CHECK64(call64(UNIX64_SYS_DUP2, 4, 5, 0, 0, 0) == 5 && file_node64.references == 1);
+	truncate_by_path64 = 1;
+	CHECK64(call64(UNIX64_SYS_TRUNCATE, (uintptr_t) user_buffer, 0, 0, 0, 0) == 0);
+	truncate_by_path64 = node_open64 = 0;
+	CHECK64(file_node64.references == 1 && call64(SYS_SEEK, 4, 0, 0, 0, 0) == ERROR64);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 4, 0, 0, 0, 0) == 0 && file_node64.references == 1);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 5, 0, 0, 0, 0) == 0 && file_node64.references == 0);
 	CHECK64(held_mutex64 == NULL && !irq_off64 && abi_error == 0 && pins64 == 0);
 	return 0;
 }

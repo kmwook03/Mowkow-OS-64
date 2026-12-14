@@ -74,6 +74,12 @@ void kernel64_main(const struct BOOTINFO64 *boot_info)
 	if (status != 0) {
 		x86_boot_panic64("vfs-root", status);
 	}
+	status = vfs_tmpfs_mount64();
+	if (status != 0) {
+		x86_boot_log64("DEGRADED: tmpfs not mounted on /tmp, errno=");
+		x86_boot_log_uint64((uint64_t) -status);
+		x86_boot_log64("\r\n");
+	}
 	x86_boot_smoke_storage64();
 	x86_boot_smoke_gui_input64();
 	x86_boot_load_font64();

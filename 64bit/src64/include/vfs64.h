@@ -50,21 +50,30 @@ int vfs_path_join64(char *out, const char *base, const char *text);
 
 struct VFS_NODE64;
 struct VFS_MOUNT64;
-struct FDHANDLE64;
+struct UNIX_FILE64;
 
 /* Task context; callbacks may sleep and take the backend's mutex.
  * lookup gets one NUL-terminated component of at most VFS_NAME_MAX64 bytes,
  * never "." (the walker handles it) and ".." only for a directory that is not
  * its mount's root. It returns a new reference or negative errno other than
  * EISDIR; a name the backend cannot represent is EINVAL or ENAMETOOLONG.
- * stat writes a fresh metadata snapshot only on success (identity 0 for a
- * mount root). Optional release frees a node whose last reference was
- * dropped; it must not sleep or fail.
+ * stat writes a fresh metadata snapshot only on success (FAT's root reports
+ * identity 0; other identities are unique across mounts). Optional release
+ * frees a node whose last reference was dropped; it must not sleep or fail,
+ * since an OFD may drop it under irq-save.
+ * open, on a directory, opens or creates `name` (same rules as lookup) into a
+ * reserved OFD whose access bits are set, with fd64_open_checked()'s flags
+ * and errors in one backend transaction, so EXCL creation cannot race; an
+ * existing directory is EISDIR (EEXIST with EXCL). On success it may replace
+ * file->ops and store a node reference in file->node that the OFD releases;
+ * failure leaves the OFD unchanged. Missing open is ENOTSUP.
  */
 struct VFS_NODE_OPS64 {
 	int (*lookup)(struct VFS_NODE64 *dir, const char *name, struct VFS_NODE64 **out);
 	int (*stat)(struct VFS_NODE64 *node, struct FILE_INFO64 *info);
 	void (*release)(struct VFS_NODE64 *node);
+	int (*open)(struct VFS_NODE64 *dir, const char *name, unsigned int flags,
+		struct UNIX_FILE64 *file);
 };
 
 /* A referenced handle to one backend object. `identity` is unique and stable
@@ -137,24 +146,27 @@ int vfs_stat_path64(struct VFS_NODE64 *cwd, const char *text, struct FILE_INFO64
  * fit, else walk errors. Failure changes neither.
  */
 int vfs_chdir64(struct VFS_NODE64 **cwd, char *cwd_path, const char *text);
+/* UNIX OPEN: resolve `text` like the process-path helpers and let the parent
+ * directory's open callback fill the reserved OFD. A name that does not end
+ * in a plain component opens a directory: EISDIR (EEXIST with EXCL), and a
+ * missing one with CREATE is EISDIR.
+ * NOTE: the last name goes to the parent's open, not through lookup, so a
+ * mount covering it is not entered; mounts cover only directories, which
+ * every open refuses the same way.
+ */
+int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char *text,
+	unsigned int flags);
 /* Boot, after fd64_init(): mount the FAT32 root directory as "/". Entries are
- * reachable only in that root; lookups inside a FAT subdirectory are ENOTSUP.
- * Names longer than FD64_NAME_MAX - 1 bytes are ENAMETOOLONG, other names FAT
- * cannot store EINVAL. Node exhaustion is ENFILE.
+ * reachable only in that root; lookups inside a FAT subdirectory are ENOTSUP
+ * (".." of a root entry is the root). Names longer than FD64_NAME_MAX - 1
+ * bytes are ENAMETOOLONG, other names FAT cannot store EINVAL. Node
+ * exhaustion is ENFILE. FAT OFDs keep the default ops and no node.
  */
 int vfs_fat_mount_root64(void);
-/* UNIX OPEN backend: resolve `text` like the process-path helpers and open
- * its FAT file with
- * fd64_open_checked()'s flags and errors, which run in one filesystem
- * transaction. A name that does not end in a plain component opens a
- * directory: EISDIR (EEXIST with EXCL), and a missing one with CREATE is
- * EISDIR. Names in a non-FAT-root directory are ENOTSUP. *fh is written
- * only on success. Not mounted yet is EIO.
- * NOTE: the last name is opened by FAT, not through lookup, so a mount
- * covering it is not seen; route opens through nodes once a second mount
- * exists.
+/* Boot, after "/" is mounted: mount the in-memory tmpfs on the "/tmp"
+ * directory. Returns 0, walk errors (ENOENT without the directory) or
+ * vfs_mount64() errors; the system runs without /tmp on failure.
  */
-int vfs_fat_open_path64(struct VFS_NODE64 *cwd, struct FDHANDLE64 *fh, const char *text,
-	unsigned int flags);
+int vfs_tmpfs_mount64(void);
 
 #endif

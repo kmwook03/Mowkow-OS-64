@@ -1,5 +1,6 @@
 /* VFS nodes, mount table and component-by-component path walk. */
 #include <arch/platform64.h>
+#include <fd64.h>
 #include <kstring64.h>
 #include <vfs64.h>
 
@@ -212,4 +213,32 @@ int vfs_chdir64(struct VFS_NODE64 **cwd, char *cwd_path, const char *text)
 	*cwd = node;
 	memcpy(cwd_path, canonical, strlen(canonical) + 1);
 	return 0;
+}
+
+int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char *text,
+	unsigned int flags)
+{
+	struct VFS_NODE64 *root = vfs_root64();
+	struct VFS_NODE64 *node;
+	char name[VFS_NAME_MAX64 + 1];
+	int status;
+
+	if (root == NULL) { return -5; }
+	if (cwd == NULL) { cwd = root; }
+	status = vfs_walk_parent64(root, cwd, text, &node, name);
+	if (status == 0) {
+		status = node->ops->open != NULL ? node->ops->open(node, name, flags, file) : -95;
+		vfs_node_put64(node);
+	} else if (status == -21) {
+		/* No plain last name: whatever exists there is a directory. */
+		status = vfs_walk64(root, cwd, text, &node);
+		if (status == 0) {
+			vfs_node_put64(node);
+			status = flags & FD64_OPEN_EXCL ? -17 : -21;
+		} else if (status == -2 && (flags & FILE_CREATE64)) {
+			status = -21;
+		}
+	}
+	vfs_node_put64(root);
+	return status;
 }

@@ -285,7 +285,7 @@ void vfs_node_put64(struct VFS_NODE64 *node)
 	node->references--;
 }
 
-int vfs_fat_open_path64(struct VFS_NODE64 *cwd, struct FDHANDLE64 *file, const char *path,
+int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char *path,
 	unsigned int flags)
 {
 	(void) cwd; (void) file; (void) path; (void) flags;

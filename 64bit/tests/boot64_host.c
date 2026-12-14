@@ -49,7 +49,7 @@ enum BOOT_CASE64 {
 	TASK_FAIL64, EVENT_FIFO_FAIL64, CONSOLE_FAIL64, KEYBOARD_FAIL64, MOUSE_FAIL64,
 	GUI_FAIL64, FONT_MISSING64, FONT_SHORT64, BLOCK_MIN64,
 	BAD_FB_VRAM64, BAD_FB_WIDTH64, BAD_FB_HEIGHT64, BAD_FB_PITCH64,
-	BAD_FB_TYPE64, BAD_FB_NULL64, VFS_FAIL64
+	BAD_FB_TYPE64, BAD_FB_NULL64, VFS_FAIL64, TMPFS_FAIL64
 };
 
 /* Inject a failure only in the main event FIFO; other FIFO code is real. */
@@ -131,6 +131,13 @@ int vfs_fat_mount_root64(void)
 	assert(phase64 == 5 && reads64 == 0 && creates64 == 0);
 	vfs_mounts64++;
 	return mode64 == VFS_FAIL64 ? -16 : 0;
+}
+/* /tmp follows "/" at once; a FAT without "tmp" only degrades the boot. */
+int vfs_tmpfs_mount64(void)
+{
+	assert(phase64 == 5 && vfs_mounts64 == 1);
+	vfs_mounts64++;
+	return mode64 == TMPFS_FAIL64 ? -2 : 0;
 }
 uint32_t fd64_file_count(void) { assert(phase64 >= 5); return file_count64; }
 int fd64_open(struct FDHANDLE64 *file, const char *name)
@@ -327,7 +334,7 @@ static void run_case64(int mode)
 	case KEYBOARD_FAIL64: panic = "ps2-keyboard status=-110"; assert(phase64 == 12); break;
 	default:
 		assert(result == 1 && reaps64 == 5 && routed64 == 1 && system64 == 2);
-		assert(cursor_updates64 == 1 && vfs_mounts64 == 1);
+		assert(cursor_updates64 == 1 && vfs_mounts64 == 2);
 		assert(strstr(serial64, "part-base=18446744073709551615\r\n") != NULL);
 		assert(font_installs64 == (mode != FONT_MISSING64 && mode != FONT_SHORT64));
 		if (mode == AHCI64) { assert(strstr(serial64, "DEGRADED: AHCI") == NULL); }
@@ -335,6 +342,8 @@ static void run_case64(int mode)
 		if (mode == MOUSE_FAIL64) { assert(strstr(serial64, "DEGRADED: PS/2 mouse") != NULL); }
 		if (mode == FONT_MISSING64) { assert(strstr(serial64, "font=open-failed") != NULL); }
 		if (mode == FONT_SHORT64) { assert(strstr(serial64, "font=short-read") != NULL); }
+		assert((strstr(serial64, "DEGRADED: tmpfs not mounted on /tmp, errno=2\r\n") != NULL) ==
+			(mode == TMPFS_FAIL64));
 		break;
 	}
 	if (panic != NULL) { assert(result == 2 && strstr(serial64, panic) != NULL); }
@@ -350,7 +359,7 @@ int main(int argc, char **argv)
 {
 	(void) argv;
 	trace64 = argc > 1;
-	for (int mode = NORMAL64; mode <= VFS_FAIL64; mode++) { run_case64(mode); }
+	for (int mode = NORMAL64; mode <= TMPFS_FAIL64; mode++) { run_case64(mode); }
 	puts("Boot order, fatal/degraded diagnostics, font ownership, IRQ routing and test gate: PASS");
 	return 0;
 }

@@ -78,7 +78,9 @@ static void unix_stat_fill64(struct UNIX_STAT64 *wire, const struct FILE_INFO64 
 
 	memset(wire, 0, sizeof(*wire));
 	wire->device = 1;
-	/* FAT identities are directory slot positions (cluster >= 2); root is 0. */
+	/* FAT identities are directory slot positions (cluster >= 2) and its root
+	 * is 0; tmpfs identities set bit 63, so one device number suffices.
+	 */
 	wire->inode = info->identity64 != 0 ? info->identity64 : 1;
 	wire->links = 1;
 	wire->size = info->size64;
@@ -133,15 +135,13 @@ static int64_t unix_stat64(struct PROCESS64 *process, uint64_t fd,
  */
 static int64_t unix_truncate64(struct PROCESS64 *process, const char *path, int64_t size)
 {
-	struct FDHANDLE64 handle;
 	char name[VFS_PATH_MAX64];
 	int64_t status = copy_string_from_user64(name, sizeof(name), path);
 
 	if (status < 0) { return status; }
 	if (status == 0) { return -2; }
 	if (size < 0) { return -22; }
-	status = vfs_fat_open_path64(process->cwd, &handle, name, FILE_WRITING64);
-	return status != 0 ? status : fd64_truncate_checked(&handle, size);
+	return process_file_truncate_path64(process, name, size);
 }
 
 static int64_t unix_chdir64(struct PROCESS64 *process, const char *path)
