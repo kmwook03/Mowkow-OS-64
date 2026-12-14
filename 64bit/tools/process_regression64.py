@@ -14,6 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import mkfat32_64
 from mowkow_parity import Console, DEFAULT_IMAGE, PROMPT
 from nano_storage_regression64 import verify
 
@@ -340,11 +341,11 @@ class ProcessConsole(Console):
 
 def verify_closing_files(image: Path, folder: Path) -> None:
     destination = folder / "close-readback"
-    subprocess.run(["mcopy", "-o", "-i", str(image), "::CLOSE4.TXT", str(destination)],
-                   check=True, timeout=30, capture_output=True)
+    subprocess.run(["mcopy", "-o", "-i", mkfat32_64.mtools_image(image), "::CLOSE4.TXT",
+                    str(destination)], check=True, timeout=30, capture_output=True)
     if destination.read_bytes() != bytes((4 + i) & 255 for i in range(16384)):
         raise AssertionError("close I/O: persisted bytes/size/EOF mismatch")
-    result = subprocess.run(["mdir", "-i", str(image), "::UNSAVED.TXT"],
+    result = subprocess.run(["mdir", "-i", mkfat32_64.mtools_image(image), "::UNSAVED.TXT"],
                             timeout=30, capture_output=True)
     if result.returncode == 0 or b"not found" not in result.stderr.lower():
         raise AssertionError("nano close unexpectedly saved its new file")

@@ -5,7 +5,10 @@ This file is the single source of truth for the on-disk layout: the Makefile
 reads it with --make-vars and passes the values into boot64.asm's BPB and into
 the loader's kernel LBA, so the image and the boot sector cannot disagree.
 
-Layout (64 MiB, 512-byte sectors, 1 sector per cluster):
+Disk: LBA 0 holds the MBR (mbr64.asm plus one active FAT32 LBA partition,
+type 0x0C); the partition starts at PARTITION_LBA. Its BPB hidden-sector
+field and the boot stages add that start, so every LBA below is relative to
+the partition (64 MiB, 512-byte sectors, 1 sector per cluster):
 
     LBA 0            boot sector (FAT32 BPB)
     LBA 1            FSInfo
@@ -30,6 +33,9 @@ import tempfile
 from pathlib import Path
 
 SECTOR_SIZE = 512
+# 1 MiB alignment, as partitioning tools use; LBAs 1..2047 stay unused.
+PARTITION_LBA = 2048
+MBR_PARTITION_TYPE = 0x0C
 TOTAL_SECTORS = 131072
 RESERVED_SECTORS = 1024
 FAT_COUNT = 2
@@ -112,6 +118,7 @@ def validate_layout(
 
 validate_layout()
 
+DISK_SECTORS = PARTITION_LBA + TOTAL_SECTORS
 DATA_LBA = RESERVED_SECTORS + FAT_COUNT * SECTORS_PER_FAT
 CLUSTER_COUNT = (TOTAL_SECTORS - DATA_LBA) // SECTORS_PER_CLUSTER
 KERNEL_MAX_SECTORS = RESERVED_SECTORS - KERNEL_LBA
@@ -126,6 +133,7 @@ MAKE_VARS = {
     "FAT32_64_BACKUP_BOOT_LBA": BACKUP_BOOT_LBA,
     "FAT32_64_BACKUP_FSINFO_LBA": BACKUP_FSINFO_LBA,
     "FAT32_64_VOLUME_ID": VOLUME_ID,
+    "FAT32_64_PARTITION_LBA": PARTITION_LBA,
     "STAGE2_64_LBA": STAGE2_LBA,
     "STAGE2_64_SECTORS": STAGE2_SECTORS,
     "KERNEL64_LBA": KERNEL_LBA,
@@ -308,7 +316,7 @@ def fsinfo_sector():
 
 class Volume:
     def __init__(self):
-        self.image = bytearray(TOTAL_SECTORS * SECTOR_SIZE)
+        self.image = bytearray(DISK_SECTORS * SECTOR_SIZE)
         self.fat = [0] * (CLUSTER_COUNT + 2)
         self.fat[0] = 0x0FFFFFF8
         self.fat[1] = FAT32_EOC
@@ -328,7 +336,7 @@ class Volume:
         for i in range(0, len(data), SECTOR_SIZE):
             lba = DATA_LBA + (first_cluster + i // SECTOR_SIZE - 2) * SECTORS_PER_CLUSTER
             chunk = data[i:i + SECTOR_SIZE]
-            self.image[lba * SECTOR_SIZE:lba * SECTOR_SIZE + len(chunk)] = chunk
+            self.put_sectors(lba, chunk)
 
     def add_file(self, name, data):
         validate_file_size(len(data))
@@ -346,7 +354,9 @@ class Volume:
         return dir_entry(name11, 0x10, first, 0, case_flags(name))
 
     def put_sectors(self, lba, data):
-        self.image[lba * SECTOR_SIZE:lba * SECTOR_SIZE + len(data)] = data
+        """Write at a partition-relative LBA."""
+        offset = (PARTITION_LBA + lba) * SECTOR_SIZE
+        self.image[offset:offset + len(data)] = data
 
     def finish(self, root_first, root_bytes):
         self.write_cluster_data(root_first, root_bytes)
@@ -404,7 +414,7 @@ def validate_files(files: list[tuple[str, bytes]]) -> int:
 
 def validate_image(path: Path, expected: bytearray) -> None:
     """Read back the complete temporary image before publishing it."""
-    if (len(expected) != TOTAL_SECTORS * SECTOR_SIZE or
+    if (len(expected) != DISK_SECTORS * SECTOR_SIZE or
             path.stat().st_size != len(expected)):
         raise ValueError("temporary image size mismatch")
     chunk_size = 1024 * 1024
@@ -441,8 +451,32 @@ def publish_image(output: Path, image: bytearray) -> None:
             print(f"image temporary cleanup failed: {temporary}: {error}", file=sys.stderr)
 
 
-def build(image_path: str | Path, boot: bytes, loader: bytes, kernel: bytes,
+def mtools_image(image: str | Path) -> str:
+    """mtools `-i` argument naming the FAT partition inside a disk image."""
+    return f"{image}@@{PARTITION_LBA * SECTOR_SIZE}"
+
+
+def mbr_sector(code: bytes) -> bytes:
+    """MBR code with one active LBA partition covering the FAT32 volume.
+
+    The kernel takes a FAT boot sector at LBA 0 for a superfloppy, so the MBR
+    must not carry a FAT type string where a BPB would.
+    """
+    if (len(code) != SECTOR_SIZE or code[510:] != b"\x55\xaa" or
+            any(code[446:510])):
+        raise SystemExit("MBR code must be one sector with an empty partition table")
+    if code[54:57] == b"FAT" or code[82:85] == b"FAT":
+        raise SystemExit("MBR code looks like a FAT boot sector")
+    sector = bytearray(code)
+    # CHS fields hold the "use LBA" maximum; the boot code reads by LBA.
+    sector[446:462] = struct.pack("<B3sB3sII", 0x80, b"\xfe\xff\xff", MBR_PARTITION_TYPE,
+                                  b"\xfe\xff\xff", PARTITION_LBA, TOTAL_SECTORS)
+    return bytes(sector)
+
+
+def build(image_path: str | Path, mbr: bytes, boot: bytes, loader: bytes, kernel: bytes,
           h04: bytes, app_specs: list[str]) -> None:
+    mbr = mbr_sector(mbr)
     if len(boot) != SECTOR_SIZE:
         raise SystemExit("boot sector must be 512 bytes")
     if len(loader) > STAGE2_SECTORS * SECTOR_SIZE:
@@ -468,6 +502,7 @@ def build(image_path: str | Path, boot: bytes, loader: bytes, kernel: bytes,
 
     # No image allocation or mutation until names and total capacity pass.
     vol = Volume()
+    vol.image[:SECTOR_SIZE] = mbr
     vol.put_sectors(0, boot)
     vol.put_sectors(BACKUP_BOOT_LBA, boot)
     vol.put_sectors(FSINFO_LBA, fsinfo_sector())
@@ -497,16 +532,16 @@ def main():
         for k, v in MAKE_VARS.items():
             print(f"{k}={v}")
         return 0
-    if len(sys.argv) < 6:
-        print("usage: mkfat32_64.py image boot.bin loader.bin kernel.bin h04.fnt [NAME=path ...]",
+    if len(sys.argv) < 7:
+        print("usage: mkfat32_64.py image mbr.bin boot.bin loader.bin kernel.bin h04.fnt "
+              "[NAME=path ...]",
               file=sys.stderr)
         return 2
-    image_path, boot_path, loader_path, kernel_path, h04_path = sys.argv[1:6]
     blobs = []
-    for path in (boot_path, loader_path, kernel_path, h04_path):
+    for path in sys.argv[2:7]:
         with open(path, "rb") as f:
             blobs.append(f.read())
-    build(image_path, *blobs, sys.argv[6:])
+    build(sys.argv[1], *blobs, sys.argv[7:])
     return 0
 
 

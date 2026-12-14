@@ -18,6 +18,10 @@ org stage2_addr
 %ifndef STAGE2_SECTORS
 %define STAGE2_SECTORS 16
 %endif
+; KERNEL_LBA is relative to the FAT partition, which starts here on disk.
+%ifndef PARTITION_LBA
+%define PARTITION_LBA 2048
+%endif
 
 kernel_load_real equ 0x10000
 kernel_load_addr equ 0x100000
@@ -129,7 +133,7 @@ print_string:
 read_kernel:
 	mov cx, KERNEL_SECTORS
 	mov bx, kernel_load_real >> 4
-	mov dword [current_lba], KERNEL_LBA
+	mov dword [current_lba], PARTITION_LBA + KERNEL_LBA
 .loop:
 	mov word [kernel_packet_off], 0
 	mov [kernel_packet_seg], bx
@@ -352,7 +356,7 @@ kernel_packet_off:
 kernel_packet_seg:
 	dw kernel_load_real >> 4
 kernel_packet_lba:
-	dd KERNEL_LBA
+	dd PARTITION_LBA + KERNEL_LBA
 	dd 0
 
 align 16

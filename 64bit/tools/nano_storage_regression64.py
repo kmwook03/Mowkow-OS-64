@@ -73,8 +73,8 @@ class NanoConsole(Console):
 
 def verify(image: Path, filename: str, expected: bytes, folder: Path) -> None:
     destination = folder / "readback"
-    subprocess.run(["mcopy", "-o", "-i", str(image), f"::{filename}", str(destination)],
-                   check=True, timeout=30, capture_output=True)
+    subprocess.run(["mcopy", "-o", "-i", mkfat32_64.mtools_image(image), f"::{filename}",
+                    str(destination)], check=True, timeout=30, capture_output=True)
     if destination.read_bytes() != expected:
         raise AssertionError(f"{filename}: complete bytes/size/EOF mismatch")
 
@@ -92,7 +92,8 @@ def run(ahci: bool, log: Path) -> None:
             (folder / name).write_bytes(content)
             specs.append(f"{name}={folder / name}")
         image = folder / "disk.img"
-        mkfat32_64.build(image, (ROOT / "build64/boot/boot64.bin").read_bytes(),
+        mkfat32_64.build(image, (ROOT / "build64/boot/mbr64.bin").read_bytes(),
+                        (ROOT / "build64/boot/boot64.bin").read_bytes(),
                         (ROOT / "build64/boot/loader64.bin").read_bytes(),
                         (ROOT / "build64/kernel/kernel64.bin").read_bytes(),
                         (ROOT / "common/font/H04.FNT").read_bytes(), specs)
