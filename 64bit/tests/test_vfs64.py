@@ -45,6 +45,24 @@ class Vfs64Test(unittest.TestCase):
             )
             subprocess.run([str(executable)], check=True, cwd=ROOT)
 
+    def test_tmpfs_files_and_mount(self) -> None:
+        compiler = os.environ.get("HOST_CC", "cc")
+        with tempfile.TemporaryDirectory(prefix="tmpfs64-") as temporary:
+            executable = Path(temporary) / "tmpfs64_host"
+            subprocess.run(
+                [compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                 "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                 "-idirafter", str(SOURCE / "include"),
+                 str(ROOT / "64bit" / "tests" / "tmpfs64_host.c"),
+                 str(SOURCE / "kernel" / "tmpfs64.c"),
+                 str(SOURCE / "kernel" / "vfs64.c"),
+                 str(SOURCE / "kernel" / "vfs_path64.c"),
+                 str(SOURCE / "lib" / "utf864.c"),
+                 "-o", str(executable)],
+                check=True, cwd=ROOT,
+            )
+            subprocess.run([str(executable)], check=True, cwd=ROOT)
+
 
 if __name__ == "__main__":
     unittest.main()

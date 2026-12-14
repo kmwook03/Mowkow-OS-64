@@ -58,7 +58,7 @@ static struct UNIX_FILE64 *allocate_file64(unsigned int access)
 
 static int open_file64(struct PROCESS64 *process, const char *name,
 	unsigned int flags, unsigned int access, int cloexec, int first, int *newfd,
-	int (*open_backend)(struct VFS_NODE64 *, struct FDHANDLE64 *, const char *,
+	int (*open_backend)(struct VFS_NODE64 *, struct UNIX_FILE64 *, const char *,
 		unsigned int))
 {
 	if (process == NULL || name == NULL || newfd == NULL ||
@@ -80,7 +80,7 @@ static int open_file64(struct PROCESS64 *process, const char *name,
 	/* One execution flow owns the table. Keep the FD unpublished until the
 	 * sleeping backend succeeds; no allocation may fail after file mutation.
 	 */
-	int status = open_backend(process->cwd, &prepared.shared->handle, name, flags);
+	int status = open_backend(process->cwd, prepared.shared, name, flags);
 
 	if (status != 0) {
 		process_file_close64(&prepared);
@@ -96,7 +96,7 @@ static int open_file64(struct PROCESS64 *process, const char *name,
 
 static int open_checked64(struct PROCESS64 *process, const char *name,
 	unsigned int flags, unsigned int mode, int cloexec, int *newfd,
-	int (*open_backend)(struct VFS_NODE64 *, struct FDHANDLE64 *, const char *,
+	int (*open_backend)(struct VFS_NODE64 *, struct UNIX_FILE64 *, const char *,
 		unsigned int))
 {
 	unsigned int access = mode & (PROCESS_FILE_READ64 | PROCESS_FILE_WRITE64);
@@ -107,11 +107,11 @@ static int open_checked64(struct PROCESS64 *process, const char *name,
 }
 
 /* Bare FAT-root names ignore the working directory. */
-static int fat_open_backend64(struct VFS_NODE64 *cwd, struct FDHANDLE64 *handle,
+static int fat_open_backend64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file,
 	const char *name, unsigned int flags)
 {
 	(void) cwd;
-	return fd64_open_checked(handle, name, flags);
+	return fd64_open_checked(&file->handle, name, flags);
 }
 
 int process_file_open64(struct PROCESS64 *process, const char *name,
@@ -123,12 +123,30 @@ int process_file_open64(struct PROCESS64 *process, const char *name,
 int process_file_open_path64(struct PROCESS64 *process, const char *path,
 	unsigned int flags, unsigned int mode, int cloexec, int *newfd)
 {
-	return open_checked64(process, path, flags, mode, cloexec, newfd, vfs_fat_open_path64);
+	return open_checked64(process, path, flags, mode, cloexec, newfd, vfs_open_path64);
 }
 
-static int legacy_open_backend64(struct VFS_NODE64 *cwd, struct FDHANDLE64 *handle,
+int process_file_truncate_path64(struct PROCESS64 *process, const char *path,
+	int64_t size)
+{
+	struct UNIX_FILE64 file = {
+		.references = 1, .flags = PROCESS_FILE_WRITE64, .ops = &fat_ops64,
+	};
+	int status;
+
+	if (process == NULL || path == NULL) { return -22; }
+	status = vfs_open_path64(process->cwd, &file, path, FILE_WRITING64);
+	if (status != 0) { return status; }
+	status = file.ops->truncate != NULL ? file.ops->truncate(&file, size) : -22;
+	if (file.node != NULL) { vfs_node_put64(file.node); }
+	return status;
+}
+
+static int legacy_open_backend64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file,
 	const char *name, unsigned int flags)
 {
+	struct FDHANDLE64 *handle = &file->handle;
+
 	(void) cwd;
 	/* Preserve legacy create fallback and truncate-only-for-existing behavior. */
 	if (fd64_open(handle, name) == 0) {
@@ -298,8 +316,13 @@ int process_file_inherit64(struct PROCESS64 *parent, struct PROCESS64 *child)
 void process_file_close64(struct PROCESS64_FILE *file)
 {
 	uint64_t irq = platform_irq_save64();
+	struct UNIX_FILE64 *shared = file->shared;
 
-	if (file->shared != NULL) { file->shared->references--; }
+	/* Node release never sleeps (VFS_NODE_OPS64), so irq-save may cover it. */
+	if (shared != NULL && --shared->references == 0 && shared->node != NULL) {
+		vfs_node_put64(shared->node);
+		shared->node = NULL;
+	}
 	memset(file, 0, sizeof(*file));
 	platform_irq_restore64(irq);
 }

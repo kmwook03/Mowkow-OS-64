@@ -15,7 +15,8 @@ struct UNIX_FILE64;
  * read_at/write_at is ESPIPE. Positional callbacks never move the cursor.
  * Read/write/seek return signed count/offset or errno; stat/truncate/sync
  * return 0 or errno. Failed seek must preserve backend state. Stat writes only its
- * snapshot. Truncate keeps the cursor, clamped to a shrunken EOF.
+ * snapshot. Truncate keeps the cursor; FAT, which has no holes, clamps it to
+ * a shrunken EOF.
  */
 struct PROCESS_FILE_OPS64 {
 	int64_t (*read)(struct UNIX_FILE64 *file, void *buffer, size_t size);
@@ -48,10 +49,16 @@ struct UNIX_FILE64 {
 	 */
 	unsigned int flags;
 	struct MUTEX64 mutex;
+	/* FAT by default; a VFS open callback may replace it. */
 	const struct PROCESS_FILE_OPS64 *ops;
 	struct FDHANDLE64 handle;
 	/* Console streams only; outlived by every process that can share the OFD. */
 	struct CONSOLE64 *console;
+	/* Node-backed files (tmpfs): a reference dropped with the last OFD
+	 * reference, and the shared cursor under the OFD mutex.
+	 */
+	struct VFS_NODE64 *node;
+	int64_t offset;
 };
 
 int process_file_inherit64(struct PROCESS64 *parent, struct PROCESS64 *child);
@@ -75,11 +82,17 @@ int process_file_check64(const struct PROCESS64_FILE *file, int writing);
 int process_file_open64(struct PROCESS64 *process, const char *name,
 	unsigned int flags, unsigned int mode, int cloexec, int *newfd);
 /* process_file_open64() for a UNIX path, resolved through the VFS from the
- * process's working directory by vfs_fat_open_path64(); same flags, mode,
+ * process's working directory by vfs_open_path64(); same flags, mode,
  * ownership and errors.
  */
 int process_file_open_path64(struct PROCESS64 *process, const char *path,
 	unsigned int flags, unsigned int mode, int cloexec, int *newfd);
+/* UNIX TRUNCATE: open `path` for writing through a private OFD, as
+ * process_file_open_path64() would, resize it with the truncate callback
+ * and close it. Uses no descriptor slot. Returns 0 or errno.
+ */
+int process_file_truncate_path64(struct PROCESS64 *process, const char *path,
+	int64_t size);
 /* Legacy backend sequencing; flags are FILE_CREATE64/FILE_TRUNCATE64.
  * Always read/write.
  * Never returns a stdio slot. Returns errno-style failures; the syscall

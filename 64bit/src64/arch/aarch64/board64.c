@@ -229,6 +229,13 @@ void aarch64_high_main(void)
 		arch64_dbg_puts("\n");
 		arch64_panic_blink(7);
 	}
+	status = vfs_tmpfs_mount64();
+	if (status != 0) {
+		/* An SD card without a FAT "tmp" directory boots without /tmp. */
+		arch64_dbg_puts("M4a: tmpfs not mounted on /tmp, status=");
+		aarch64_boot_log_hex64((uint32_t) status);
+		arch64_dbg_puts("\n");
+	}
 #if MOWKOW64_BOOT_TESTS
 	arch64_dbg_puts("destructive boot tests=enabled\n");
 	status = aarch64_boot_smoke_storage64();
