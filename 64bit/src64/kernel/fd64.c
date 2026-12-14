@@ -973,6 +973,17 @@ int fd64_stat_checked(struct FDHANDLE64 *fh, const char *name,
 	return status;
 }
 
+int fd64_lookup_entry_checked(struct FDHANDLE64 *fh, const char *name)
+{
+	int status;
+
+	if (fh == NULL || name == NULL) { return -22; }
+	if (mutex64_lock(&fd64_mutex) != 0) { return -5; }
+	status = fd64_lookup_checked(fh, name);
+	mutex64_unlock(&fd64_mutex);
+	return status;
+}
+
 int fd64_open_checked(struct FDHANDLE64 *fh, const char *name, unsigned int flags)
 {
 	struct FDHANDLE64 local;

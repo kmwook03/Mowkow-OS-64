@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "64bit" / "src64"
 
 
-class VfsPath64Test(unittest.TestCase):
+class Vfs64Test(unittest.TestCase):
     def test_components_and_limits(self) -> None:
         compiler = os.environ.get("HOST_CC", "cc")
         with tempfile.TemporaryDirectory(prefix="vfs-path64-") as temporary:
@@ -21,6 +21,23 @@ class VfsPath64Test(unittest.TestCase):
                  "-fsanitize=undefined", "-fno-sanitize-recover=all",
                  "-idirafter", str(SOURCE / "include"),
                  str(ROOT / "64bit" / "tests" / "vfs_path64_host.c"),
+                 str(SOURCE / "kernel" / "vfs_path64.c"),
+                 str(SOURCE / "lib" / "utf864.c"),
+                 "-o", str(executable)],
+                check=True, cwd=ROOT,
+            )
+            subprocess.run([str(executable)], check=True, cwd=ROOT)
+
+    def test_walk_mounts_and_references(self) -> None:
+        compiler = os.environ.get("HOST_CC", "cc")
+        with tempfile.TemporaryDirectory(prefix="vfs64-") as temporary:
+            executable = Path(temporary) / "vfs64_host"
+            subprocess.run(
+                [compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                 "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                 "-idirafter", str(SOURCE / "include"),
+                 str(ROOT / "64bit" / "tests" / "vfs64_host.c"),
+                 str(SOURCE / "kernel" / "vfs64.c"),
                  str(SOURCE / "kernel" / "vfs_path64.c"),
                  str(SOURCE / "lib" / "utf864.c"),
                  "-o", str(executable)],
