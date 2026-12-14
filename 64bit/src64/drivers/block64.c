@@ -6,10 +6,16 @@
  * BLOCK64_OPS만 채우면 되고 위쪽은 그대로 둔다.
  */
 #include <block64.h>
+#include <mutex64.h>
 #include <stddef.h>
 #include <stdint.h>
 
 static const struct BLOCK64_OPS *ops;
+/* Transports program one controller with no locking of their own, and FAT
+ * and ext2 reach it under different filesystem mutexes. Taken last: after
+ * any filesystem mutex, never around one.
+ */
+static struct MUTEX64 device_mutex;
 static struct BLOCK64_SLICE slices[BLOCK64_SLICES];
 /* The FAT volume: one of slices[], or the whole device. */
 static struct BLOCK64_SLICE volume;
@@ -29,6 +35,7 @@ static int slice_io(const struct BLOCK64_SLICE *slice, uint64_t lba, uint32_t co
 	void *dst, const void *src)
 {
 	uint64_t physical;
+	int status;
 
 	if (ops == NULL) {
 		return -5;
@@ -45,10 +52,12 @@ static int slice_io(const struct BLOCK64_SLICE *slice, uint64_t lba, uint32_t co
 	if (range_valid(physical, count, ops->sector_count()) == 0) {
 		return -22;
 	}
-	if (src != NULL) {
-		return ops->write(physical, count, src) != 0 ? -5 : 0;
+	if (mutex64_lock(&device_mutex) != 0) {
+		return -5;
 	}
-	return ops->read(physical, count, dst) != 0 ? -5 : 0;
+	status = src != NULL ? ops->write(physical, count, src) : ops->read(physical, count, dst);
+	(void) mutex64_unlock(&device_mutex);
+	return status != 0 ? -5 : 0;
 }
 
 static uint32_t read32(const uint8_t *p)
@@ -172,11 +181,19 @@ int block64_write(uint64_t lba, uint32_t count, const void *src)
 
 int block64_flush(void)
 {
+	int status;
+
 	if (ops == NULL) {
 		return -19;
 	}
 	if (ops->flush == NULL) {
 		return -95;
 	}
-	return ops->flush();
+	status = mutex64_lock(&device_mutex);
+	if (status != 0) {
+		return -5;
+	}
+	status = ops->flush();
+	(void) mutex64_unlock(&device_mutex);
+	return status;
 }

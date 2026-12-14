@@ -1,4 +1,5 @@
 #include <block64.h>
+#include <mutex64.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -21,6 +22,29 @@ static uint32_t write_calls;
 static int invalid_probe;
 static int flush_calls;
 static int flush_status;
+/* Every transfer and flush runs with the device mutex held, never nested;
+ * only block64_init() probes unlocked, before any filesystem exists.
+ */
+static int device_locked;
+static int unlocked_io;
+static int lock_status;
+
+int mutex64_lock(struct MUTEX64 *mutex)
+{
+	(void) mutex;
+	if (lock_status != 0 || device_locked) {
+		return lock_status != 0 ? lock_status : -16;
+	}
+	device_locked = 1;
+	return 0;
+}
+
+int mutex64_unlock(struct MUTEX64 *mutex)
+{
+	(void) mutex;
+	device_locked = 0;
+	return 0;
+}
 
 static void write32(uint8_t *p, uint32_t value)
 {
@@ -43,6 +67,9 @@ static int fake_read(uint64_t lba, uint32_t count, void *dst)
 {
 	uint8_t *sector = (uint8_t *) dst;
 
+	if (!device_locked) {
+		unlocked_io++;
+	}
 	read_calls++;
 	last_lba = lba;
 	last_count = count;
@@ -87,6 +114,9 @@ static int fake_read(uint64_t lba, uint32_t count, void *dst)
 static int fake_write(uint64_t lba, uint32_t count, const void *src)
 {
 	(void) src;
+	if (!device_locked) {
+		unlocked_io++;
+	}
 	write_calls++;
 	last_lba = lba;
 	last_count = count;
@@ -100,6 +130,9 @@ static uint64_t fake_sector_count(void)
 
 static int fake_flush(void)
 {
+	if (!device_locked) {
+		unlocked_io++;
+	}
 	flush_calls++;
 	return flush_status;
 }
@@ -146,6 +179,7 @@ static int test_partition_and_capacity(void)
 	CHECK64(block64_init() == 0);
 	CHECK64(invalid_probe == 0);
 	CHECK64(read_calls == 2);
+	unlocked_io = 0;
 	CHECK64(block64_part_base() == PARTITION_LBA);
 	CHECK64(block64_sector_count() == PARTITION_SECTORS);
 
@@ -255,5 +289,12 @@ int main(void)
 	CHECK64(block64_flush() == -5 && flush_calls == 2);
 	flush_status = -110;
 	CHECK64(block64_flush() == -110 && flush_calls == 3);
+	/* A failed device lock moves nothing and leaves the mutex free. */
+	lock_status = -22;
+	CHECK64(block64_flush() == -5 && flush_calls == 3);
+	CHECK64(block64_write(0, 1, &status) == -1 && block64_read(0, 1, &status) == -1);
+	lock_status = 0;
+	CHECK64(!device_locked && block64_flush() == -110 && !device_locked);
+	CHECK64(unlocked_io == 0);
 	return test_unknown_capacity();
 }

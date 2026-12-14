@@ -26,6 +26,8 @@
 
 static struct BLOCK_FAULT64 backend64;
 static uint32_t mutex_depth64;
+/* block64.c's device mutex nests inside the filesystem one, never around it. */
+static int device_held64;
 static uint64_t irq_depth64;
 static int guard_error64;
 static int device_flush_calls64;
@@ -47,7 +49,12 @@ void platform_irq_restore64(uint64_t flags)
 
 int mutex64_lock(struct MUTEX64 *mutex)
 {
-	if (mutex == NULL || mutex_depth64 != 0) {
+	if (mutex == &device_mutex) {
+		guard_error64 |= device_held64;
+		device_held64 = 1;
+		return 0;
+	}
+	if (mutex == NULL || mutex_depth64 != 0 || device_held64) {
 		guard_error64 = 1;
 		return -1;
 	}
@@ -57,7 +64,12 @@ int mutex64_lock(struct MUTEX64 *mutex)
 
 int mutex64_unlock(struct MUTEX64 *mutex)
 {
-	if (mutex == NULL || mutex_depth64 != 1) {
+	if (mutex == &device_mutex) {
+		guard_error64 |= !device_held64;
+		device_held64 = 0;
+		return 0;
+	}
+	if (mutex == NULL || mutex_depth64 != 1 || device_held64) {
 		guard_error64 = 1;
 		return -1;
 	}
@@ -82,7 +94,7 @@ static uint64_t transport_sectors64(void)
 
 static int transport_flush64(void)
 {
-	CHECK64(mutex_depth64 == 1);
+	CHECK64(mutex_depth64 == 1 && device_held64);
 	device_flush_calls64++;
 	return 0;
 }
@@ -350,7 +362,7 @@ int main(int argc, char **argv)
 	CHECK64(block64_init() == 0 && block64_part_base() == 0);
 	status = run_case64(argv[2], argc == 4 ? argv[3] : "");
 	free(backend64.media);
-	CHECK64(mutex_depth64 == 0 && irq_depth64 == 0 && guard_error64 == 0);
+	CHECK64(mutex_depth64 == 0 && irq_depth64 == 0 && guard_error64 == 0 && !device_held64);
 	CHECK64(backend64.trace_overflow == 0);
 	return status;
 }
