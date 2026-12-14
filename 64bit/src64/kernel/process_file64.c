@@ -2,6 +2,7 @@
 #include <console64.h>
 #include <kstring64.h>
 #include <process_file64.h>
+#include <vfs64.h>
 
 static int64_t fat_read64(struct UNIX_FILE64 *file, void *buffer, size_t size);
 static int64_t fat_write64(struct UNIX_FILE64 *file, const void *buffer, size_t size);
@@ -92,15 +93,27 @@ static int open_file64(struct PROCESS64 *process, const char *name,
 	return 0;
 }
 
-int process_file_open64(struct PROCESS64 *process, const char *name,
-	unsigned int flags, unsigned int mode, int cloexec, int *newfd)
+static int open_checked64(struct PROCESS64 *process, const char *name,
+	unsigned int flags, unsigned int mode, int cloexec, int *newfd,
+	int (*open_backend)(struct FDHANDLE64 *, const char *, unsigned int))
 {
 	unsigned int access = mode & (PROCESS_FILE_READ64 | PROCESS_FILE_WRITE64);
 
 	if (access == 0 || (mode & ~(access | PROCESS_FILE_APPEND64)) ||
 		!(flags & FILE_WRITING64) != !(access & PROCESS_FILE_WRITE64)) { return -22; }
-	return open_file64(process, name, flags, mode, cloexec, 0, newfd,
-		fd64_open_checked);
+	return open_file64(process, name, flags, mode, cloexec, 0, newfd, open_backend);
+}
+
+int process_file_open64(struct PROCESS64 *process, const char *name,
+	unsigned int flags, unsigned int mode, int cloexec, int *newfd)
+{
+	return open_checked64(process, name, flags, mode, cloexec, newfd, fd64_open_checked);
+}
+
+int process_file_open_path64(struct PROCESS64 *process, const char *path,
+	unsigned int flags, unsigned int mode, int cloexec, int *newfd)
+{
+	return open_checked64(process, path, flags, mode, cloexec, newfd, vfs_fat_open_path64);
 }
 
 static int legacy_open_backend64(struct FDHANDLE64 *handle, const char *name,

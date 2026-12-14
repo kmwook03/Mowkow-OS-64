@@ -7,6 +7,7 @@
 #include <console64.h>
 #include <dsctbl64.h>
 #include <fd64.h>
+#include <vfs64.h>
 #include <fifo64.h>
 #include <graphic64.h>
 #include <gui64.h>
@@ -68,6 +69,10 @@ void kernel64_main(const struct BOOTINFO64 *boot_info)
 	status = fd64_init();
 	if (status != 0) {
 		x86_boot_panic64("fat32", status);
+	}
+	status = vfs_fat_mount_root64();
+	if (status != 0) {
+		x86_boot_panic64("vfs-root", status);
 	}
 	x86_boot_smoke_storage64();
 	x86_boot_smoke_gui_input64();

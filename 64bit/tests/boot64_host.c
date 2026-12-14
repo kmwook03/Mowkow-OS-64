@@ -49,7 +49,7 @@ enum BOOT_CASE64 {
 	TASK_FAIL64, EVENT_FIFO_FAIL64, CONSOLE_FAIL64, KEYBOARD_FAIL64, MOUSE_FAIL64,
 	GUI_FAIL64, FONT_MISSING64, FONT_SHORT64, BLOCK_MIN64,
 	BAD_FB_VRAM64, BAD_FB_WIDTH64, BAD_FB_HEIGHT64, BAD_FB_PITCH64,
-	BAD_FB_TYPE64, BAD_FB_NULL64
+	BAD_FB_TYPE64, BAD_FB_NULL64, VFS_FAIL64
 };
 
 /* Inject a failure only in the main event FIFO; other FIFO code is real. */
@@ -124,6 +124,14 @@ int block64_init(void)
 const char *block64_transport(void) { return mode64 == AHCI64 ? "ahci" : "ata"; }
 uint64_t block64_part_base(void) { return UINT64_MAX; }
 int fd64_init(void) { phase_expect64(5); return mode64 == FAT_FAIL64 ? -22 : 0; }
+static int vfs_mounts64;
+/* "/" is mounted right after FAT, before storage smoke or any task. */
+int vfs_fat_mount_root64(void)
+{
+	assert(phase64 == 5 && reads64 == 0 && creates64 == 0);
+	vfs_mounts64++;
+	return mode64 == VFS_FAIL64 ? -16 : 0;
+}
 uint32_t fd64_file_count(void) { assert(phase64 >= 5); return file_count64; }
 int fd64_open(struct FDHANDLE64 *file, const char *name)
 {
@@ -300,7 +308,7 @@ static void run_case64(int mode)
 	if (mode == BAD_FB_HEIGHT64) { info.scrny = 15; }
 	if (mode == BAD_FB_PITCH64) { info.bytes_per_scanline = 127; }
 	if (mode == BAD_FB_TYPE64) { info.framebuffer_type = 0; }
-	cursor_updates64 = 0;
+	cursor_updates64 = vfs_mounts64 = 0;
 	result = setjmp(stop64);
 	if (result == 0) { kernel64_main(mode == BAD_FB_NULL64 ? NULL : &info); assert(0); }
 	const char *panic = NULL;
@@ -312,13 +320,14 @@ static void run_case64(int mode)
 	case BLOCK_FAIL64: panic = "block status=-5"; assert(phase64 == 4); break;
 	case BLOCK_MIN64: panic = "block status=-2147483648"; assert(phase64 == 4); break;
 	case FAT_FAIL64: panic = "fat32 status=-22"; assert(phase64 == 5); break;
+	case VFS_FAIL64: panic = "vfs-root status=-16"; assert(phase64 == 5); break;
 	case TASK_FAIL64: panic = "scheduler status=-12"; assert(phase64 == 8); break;
 	case EVENT_FIFO_FAIL64: panic = "event-fifo status=-22"; assert(phase64 == 8); break;
 	case CONSOLE_FAIL64: panic = "console-task status=-3"; assert(phase64 == 9); break;
 	case KEYBOARD_FAIL64: panic = "ps2-keyboard status=-110"; assert(phase64 == 12); break;
 	default:
 		assert(result == 1 && reaps64 == 5 && routed64 == 1 && system64 == 2);
-		assert(cursor_updates64 == 1);
+		assert(cursor_updates64 == 1 && vfs_mounts64 == 1);
 		assert(strstr(serial64, "part-base=18446744073709551615\r\n") != NULL);
 		assert(font_installs64 == (mode != FONT_MISSING64 && mode != FONT_SHORT64));
 		if (mode == AHCI64) { assert(strstr(serial64, "DEGRADED: AHCI") == NULL); }
@@ -341,7 +350,7 @@ int main(int argc, char **argv)
 {
 	(void) argv;
 	trace64 = argc > 1;
-	for (int mode = NORMAL64; mode <= BAD_FB_NULL64; mode++) { run_case64(mode); }
+	for (int mode = NORMAL64; mode <= VFS_FAIL64; mode++) { run_case64(mode); }
 	puts("Boot order, fatal/degraded diagnostics, font ownership, IRQ routing and test gate: PASS");
 	return 0;
 }

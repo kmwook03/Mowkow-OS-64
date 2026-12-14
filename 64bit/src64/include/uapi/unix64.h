@@ -12,6 +12,13 @@
 #define UNIX64_SYS_LAST 0x1ff
 
 /* Process syscall numbers; unimplemented operations return -ENOSYS. */
+/* Paths: up to 4095 bytes plus NUL (ENAMETOOLONG), components of at most
+ * 255 bytes, valid UTF-8 (EILSEQ); empty is ENOENT. Relative paths start at
+ * "/" (no cwd yet). ".", ".." and repeated slashes resolve component by
+ * component; a non-directory prefix or a trailing slash on a file is ENOTDIR.
+ * Only the FAT root's entries are reachable (ENOTSUP inside a FAT
+ * subdirectory), and FAT bounds each name to 159 bytes and its own charset.
+ */
 #define UNIX64_SYS_EXIT 0x100       /* status */
 #define UNIX64_SYS_READ 0x101       /* fd, buffer, count -> signed byte count */
 #define UNIX64_SYS_WRITE 0x102      /* fd, buffer, count -> signed byte count */
@@ -23,7 +30,7 @@
 #define UNIX64_SYS_TCB_SET 0x108     /* aligned writable user thread pointer */
 #define UNIX64_SYS_ANON_ALLOC 0x109  /* page-multiple size -> zeroed RW address */
 #define UNIX64_SYS_ANON_FREE 0x10a   /* exact address, size; internal libc arena */
-#define UNIX64_SYS_OPEN 0x10b        /* root filename, UNIX64_OPEN_* flags -> fd */
+#define UNIX64_SYS_OPEN 0x10b        /* path, UNIX64_OPEN_* flags -> fd */
 #define UNIX64_SYS_CLOSE 0x10c       /* fd */
 #define UNIX64_SYS_SEEK 0x10d        /* fd, signed offset, whence -> offset */
 #define UNIX64_SYS_ISATTY 0x10e      /* fd -> 0 or negative errno */
@@ -63,7 +70,7 @@
  */
 #define UNIX64_SYS_PREAD 0x11b
 #define UNIX64_SYS_PWRITE 0x11c
-/* fd or bounded FAT-root path, struct UNIX_STAT64 * -> 0. FAT has no owners
+/* fd or path, struct UNIX_STAT64 * -> 0. FAT has no owners
  * or permission bits: uid/gid are 0 and mode is S_IFREG 0644 or S_IFDIR 0755,
  * minus write bits for the read-only attribute. All three times are the FAT
  * modification time read as UTC (0 if absent); links is 1 and blocks counts
@@ -75,7 +82,7 @@
 #define UNIX64_S_IFCHR 0020000
 #define UNIX64_S_IFDIR 0040000
 #define UNIX64_S_IFREG 0100000
-/* bounded FAT-root path, signed length -> 0. FTRUNCATE semantics without an
+/* path, signed length -> 0. FTRUNCATE semantics without an
  * fd: a directory is EISDIR, a read-only file or volume EACCES, as for a
  * writable OPEN. Every open handle to the file sees the new size.
  */

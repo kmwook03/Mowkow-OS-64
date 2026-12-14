@@ -75,7 +75,7 @@ def run(ahci: bool, log: str) -> None:
             output = console.text()[before:]
             if "FAIL" in output or "EXCEPTION" in output or output.count("종료 코드: 0") != 2:
                 raise AssertionError(output)
-        print("exec rollback, repeated replacement, stack/auxv, "
+        print("exec rollback, VFS paths, repeated replacement, stack/auxv, "
               "TLS isolation, FP reset, sleep: PASS")
 
 

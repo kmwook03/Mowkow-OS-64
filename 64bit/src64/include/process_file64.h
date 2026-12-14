@@ -74,6 +74,11 @@ int process_file_check64(const struct PROCESS64_FILE *file, int writing);
  */
 int process_file_open64(struct PROCESS64 *process, const char *name,
 	unsigned int flags, unsigned int mode, int cloexec, int *newfd);
+/* process_file_open64() for a UNIX path, resolved through the VFS by
+ * vfs_fat_open_path64(); same flags, mode, ownership and errors.
+ */
+int process_file_open_path64(struct PROCESS64 *process, const char *path,
+	unsigned int flags, unsigned int mode, int cloexec, int *newfd);
 /* Legacy backend sequencing; flags are FILE_CREATE64/FILE_TRUNCATE64.
  * Always read/write.
  * Never returns a stdio slot. Returns errno-style failures; the syscall

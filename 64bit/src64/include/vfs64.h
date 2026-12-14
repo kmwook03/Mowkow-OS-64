@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <file_api64.h>
 
 /* PATH_MAX counts the NUL; NAME_MAX counts UTF-8 bytes of one component.
  * A backend may impose a smaller name limit (FAT: FD64_NAME_MAX).
@@ -40,16 +41,20 @@ int vfs_path_next64(struct VFS_PATH64 *path, const char **name, size_t *length,
 
 struct VFS_NODE64;
 struct VFS_MOUNT64;
+struct FDHANDLE64;
 
 /* Task context; callbacks may sleep and take the backend's mutex.
  * lookup gets one NUL-terminated component of at most VFS_NAME_MAX64 bytes,
  * never "." (the walker handles it) and ".." only for a directory that is not
- * its mount's root. It returns a new reference or negative errno; a name the
- * backend cannot represent is EINVAL or ENAMETOOLONG. Optional release frees
- * a node whose last reference was dropped; it must not sleep or fail.
+ * its mount's root. It returns a new reference or negative errno other than
+ * EISDIR; a name the backend cannot represent is EINVAL or ENAMETOOLONG.
+ * stat writes a fresh metadata snapshot only on success (identity 0 for a
+ * mount root). Optional release frees a node whose last reference was
+ * dropped; it must not sleep or fail.
  */
 struct VFS_NODE_OPS64 {
 	int (*lookup)(struct VFS_NODE64 *dir, const char *name, struct VFS_NODE64 **out);
+	int (*stat)(struct VFS_NODE64 *node, struct FILE_INFO64 *info);
 	void (*release)(struct VFS_NODE64 *node);
 };
 
@@ -103,11 +108,34 @@ struct VFS_NODE64 *vfs_root64(void);
  */
 int vfs_walk64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text,
 	struct VFS_NODE64 **out);
+/* Walk all but the last component, for operations that create or replace
+ * a name. On success *parent is a new directory reference and `name` (at
+ * least VFS_NAME_MAX64 + 1 bytes) the NUL-terminated last component, not yet
+ * looked up. A path without a plain last name ("/", ".", "..", or a trailing
+ * slash) is EISDIR; other errors match vfs_walk64().
+ */
+int vfs_walk_parent64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text,
+	struct VFS_NODE64 **parent, char *name);
+/* Resolve from "/" and stat the result: 0 or errno, *info only on success.
+ * ponytail: "/" doubles as cwd until processes own root/cwd references.
+ */
+int vfs_stat_path64(const char *text, struct FILE_INFO64 *info);
 /* Boot, after fd64_init(): mount the FAT32 root directory as "/". Entries are
  * reachable only in that root; lookups inside a FAT subdirectory are ENOTSUP.
  * Names longer than FD64_NAME_MAX - 1 bytes are ENAMETOOLONG, other names FAT
  * cannot store EINVAL. Node exhaustion is ENFILE.
  */
 int vfs_fat_mount_root64(void);
+/* UNIX OPEN backend: resolve `text` from "/" and open its FAT file with
+ * fd64_open_checked()'s flags and errors, which run in one filesystem
+ * transaction. A name that does not end in a plain component opens a
+ * directory: EISDIR (EEXIST with EXCL), and a missing one with CREATE is
+ * EISDIR. Names in a non-FAT-root directory are ENOTSUP. *fh is written
+ * only on success. Not mounted yet is EIO.
+ * ponytail: the last name is opened by FAT, not through lookup, so a mount
+ * covering it is not seen; route opens through nodes once a second mount
+ * exists.
+ */
+int vfs_fat_open_path64(struct FDHANDLE64 *fh, const char *text, unsigned int flags);
 
 #endif
