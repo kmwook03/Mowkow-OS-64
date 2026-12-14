@@ -364,15 +364,16 @@ int fd64_fsync_checked(struct FDHANDLE64 *fh)
 	else { assert(held_mutex64 != NULL); fsync_calls64++; }
 	return checked_error64;
 }
-static int truncate_checked_calls64;
+static int truncate_checked_calls64, truncate_error64, truncate_by_path64;
 static int64_t truncate_size64;
 int fd64_truncate_checked(struct FDHANDLE64 *fh, int64_t size)
 {
 	(void) fh;
-	assert(held_mutex64 != NULL && !irq_off64);
+	/* FTRUNCATE holds the OFD mutex; path TRUNCATE has no OFD to lock. */
+	assert((truncate_by_path64 ? held_mutex64 == NULL : held_mutex64 != NULL) && !irq_off64);
 	truncate_checked_calls64++;
 	truncate_size64 = size;
-	return checked_error64;
+	return truncate_error64 ? truncate_error64 : checked_error64;
 }
 
 void console64_write_con(struct CONSOLE64 *con, const char *src, uint64_t len)
@@ -1501,6 +1502,44 @@ static int test_unix_ftruncate64(void)
 	return 0;
 }
 
+static int test_unix_truncate64(void)
+{
+	reset64();
+	truncate_checked_calls64 = truncate_error64 = 0;
+	truncate_by_path64 = 1;
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	/* Path, empty-name and length errors precede any backend work. */
+	CHECK64((int64_t) call64(UNIX64_SYS_TRUNCATE, 0, 0, 0, 0, 0) == -14);
+	CHECK64((int64_t) call64(UNIX64_SYS_TRUNCATE, (uintptr_t) user_buffer,
+		(uint64_t) -1, 0, 0, 0) == -22);
+	CHECK64(checked_calls64 == 0 && truncate_checked_calls64 == 0);
+	/* A writable lookup, then the full signed length, without an FD slot. */
+	CHECK64(call64(UNIX64_SYS_TRUNCATE, (uintptr_t) user_buffer, 1ULL << 33, 0, 0, 0) == 0);
+	CHECK64(strcmp(opened_name, "app.txt") == 0 && opened_flags64 == FILE_WRITING64);
+	CHECK64(truncate_checked_calls64 == 1 && truncate_size64 == 1LL << 33);
+	CHECK64(!process.files[3].used);
+	/* Lookup errors (EISDIR, EACCES, ENOENT) skip the resize. */
+	const int64_t lookup[] = {-21, -13, -2};
+
+	for (size_t i = 0; i < sizeof(lookup) / sizeof(lookup[0]); i++) {
+		checked_error64 = (int) lookup[i];
+		CHECK64((int64_t) call64(UNIX64_SYS_TRUNCATE, (uintptr_t) user_buffer,
+			0, 0, 0, 0) == lookup[i]);
+	}
+	checked_error64 = 0;
+	CHECK64(truncate_checked_calls64 == 1);
+	truncate_error64 = -27;
+	CHECK64((int64_t) call64(UNIX64_SYS_TRUNCATE, (uintptr_t) user_buffer,
+		7, 0, 0, 0) == -27);
+	truncate_error64 = truncate_by_path64 = 0;
+	user_buffer[0] = 0;
+	CHECK64((int64_t) call64(UNIX64_SYS_TRUNCATE, (uintptr_t) user_buffer, 0, 0, 0, 0) == -2);
+	CHECK64(truncate_checked_calls64 == 2 && held_mutex64 == NULL);
+	CHECK64(!irq_off64 && abi_error == 0 && pins64 == 0);
+	return 0;
+}
+
 static int test_unix_fsync64(void)
 {
 	reset64();
@@ -1757,6 +1796,7 @@ int main(void)
 	CHECK64(test_unix_bridge64() == 0);
 	CHECK64(test_unix_open_write64() == 0);
 	CHECK64(test_unix_ftruncate64() == 0);
+	CHECK64(test_unix_truncate64() == 0);
 	CHECK64(test_unix_fsync64() == 0);
 	CHECK64(test_unix_pio64() == 0);
 	CHECK64(test_unix_stat64() == 0);

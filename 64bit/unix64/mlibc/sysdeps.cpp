@@ -272,6 +272,12 @@ int sys_ftruncate(int fd, size_t size)
 	return unix64_result_errno(call(UNIX64_SYS_FTRUNCATE, fd, size));
 }
 
+/* Hook added by 0002-path-truncate.patch; 6.3.1 truncate() aborted. */
+int sys_truncate(const char *path, off_t length)
+{
+	return unix64_result_errno(call(UNIX64_SYS_TRUNCATE, (uintptr_t) path, length));
+}
+
 int sys_fsync(int fd) { return unix64_result_errno(call(UNIX64_SYS_FSYNC, fd)); }
 /* FAT metadata is tiny; data-only sync would save nothing. */
 int sys_fdatasync(int fd) { return sys_fsync(fd); }

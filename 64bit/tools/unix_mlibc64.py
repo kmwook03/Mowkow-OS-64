@@ -62,7 +62,7 @@ def build(archives: Path, work: Path, architecture: str, jobs: int, sdk: Path) -
     for tool in (f"{prefix}-gcc", f"{prefix}-g++", "meson", "ninja"):
         run([tool, "--version"], work, env)
     for patch in ("0000-puts-newline-result.patch",
-                  "0001-bare-metal-fast-types.patch"):
+                  "0001-bare-metal-fast-types.patch", "0002-path-truncate.patch"):
         run(["patch", "--batch", "--fuzz=0", "-p1", "-d", str(source), "-i",
              str(PORT / patch)], work, env)
     output = work / "build"

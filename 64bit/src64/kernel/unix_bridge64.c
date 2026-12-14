@@ -126,6 +126,23 @@ static int64_t unix_stat64(struct PROCESS64 *process, uint64_t fd,
 	return status;
 }
 
+/* A transient handle owns nothing, so it needs no close. The lookup and the
+ * resize take the filesystem mutex separately; a slot reused in between
+ * fails the resize's reload (EIO) rather than resizing another file.
+ */
+static int64_t unix_truncate64(const char *path, int64_t size)
+{
+	struct FDHANDLE64 handle;
+	char name[FD64_NAME_MAX];
+	int64_t status = copy_string_from_user64(name, sizeof(name), path);
+
+	if (status < 0) { return status; }
+	if (status == 0) { return -2; }
+	if (size < 0) { return -22; }
+	status = fd64_open_checked(&handle, name, FILE_WRITING64);
+	return status != 0 ? status : fd64_truncate_checked(&handle, size);
+}
+
 /* Translate internal PROCESS_FILE_* bits to the wire status word. */
 static int64_t unix_getfl64(struct PROCESS64 *process, int fd)
 {
@@ -239,6 +256,7 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_OPEN: return unix_open64(process, (const char *) a0, a1);
 	case UNIX64_SYS_FSTAT: return unix_stat64(process, a0, NULL, 0, (void *) a1);
 	case UNIX64_SYS_STAT: return unix_stat64(process, 0, (const char *) a0, 1, (void *) a1);
+	case UNIX64_SYS_TRUNCATE: return unix_truncate64((const char *) a0, (int64_t) a1);
 	case UNIX64_SYS_DUP2:
 		if (!valid_fd64(process, a0) || a1 >= PROCESS64_MAX_FILES) { return -9; }
 		status = process_file_dup264(process, (int) a0, (int) a1);
