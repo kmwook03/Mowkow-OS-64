@@ -108,15 +108,20 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str) -> None:
                 raise AssertionError(output)
         # QEMU is gone without a shutdown: still mounted read-write, yet every
         # write is already on disk.
-        names = tuple(f"/dir/o{identifier}-{round}" for identifier in (1, 2)
-                      for round in (0, 1, 2))
-        files = mkfat32_64.verify_ext2(image, "not clean", ("/hello.txt",) + names)
+        # Each probe round leaves a file, a hard link to it and a moved
+        # directory; the unlinked open file and the removed one are gone.
+        runs = [f"{identifier}-{round}" for identifier in (1, 2) for round in (0, 1, 2)]
+        names = tuple(f"/dir/o{run}" for run in runs) + tuple(f"/l{run}" for run in runs)
+        folders = tuple(f"/dir/D{run}" for run in runs)
+        files = mkfat32_64.verify_ext2(image, "not clean", ("/hello.txt",) + names + folders)
         expected = b"ext2-out\n" + bytes(5000 - 9) + b"!"
-        if files["/hello.txt"] != b"HEllo\n" or any(files[name] != expected for name in names):
+        if (files["/hello.txt"] != b"HEllo\n" or any(files[name] != expected for name in names)
+                or any(len(files[folder]) != 4096 or b".." not in files[folder]
+                       for folder in folders)):
             raise AssertionError(f"ext2 contents after the probe: {files!r}")
         print("mlibc startup, constructors, auxv, alloc, stdio, files, futex timeout, "
               "TLS/errno isolation, fork/exec/wait/OFD, child fault, internal signal/FP return, "
-              "atexit, ext2 writes: PASS")
+              "atexit, ext2 writes and names: PASS")
 
 
 def main() -> None:

@@ -242,3 +242,63 @@ int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char
 	vfs_node_put64(root);
 	return status;
 }
+
+/* For LINK, `dir` is the file; RENAME and LINK need `to`. */
+static int change64(unsigned int op, struct VFS_NODE64 *dir, const char *name,
+	struct VFS_NODE64 *to, const char *target)
+{
+	const struct VFS_NODE_OPS64 *ops = dir->ops;
+
+	switch (op) {
+	case VFS_UNLINK64:
+	case VFS_RMDIR64:
+		return ops->remove != NULL ? ops->remove(dir, name, op == VFS_RMDIR64) : -95;
+	case VFS_MKDIR64:
+		return ops->mkdir != NULL ? ops->mkdir(dir, name) : -95;
+	case VFS_RENAME64:
+		return ops->rename != NULL ? ops->rename(dir, name, to, target) : -95;
+	case VFS_LINK64:
+		return ops->link != NULL ? ops->link(dir, to, target) : -95;
+	default:
+		return -22;
+	}
+}
+
+/* walk_parent64() for a name to change; `plain` replaces its EISDIR. */
+static int change_parent64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text,
+	struct VFS_NODE64 **parent, char *name, int plain)
+{
+	int status = vfs_walk_parent64(root, cwd, text, parent, name);
+
+	return status == -21 ? plain : status;
+}
+
+int vfs_change_path64(struct VFS_NODE64 *cwd, unsigned int op, const char *text,
+	const char *target)
+{
+	struct VFS_NODE64 *root = vfs_root64();
+	struct VFS_NODE64 *dir = NULL;
+	struct VFS_NODE64 *to = NULL;
+	char name[VFS_NAME_MAX64 + 1];
+	char last[VFS_NAME_MAX64 + 1];
+	int status;
+
+	if (root == NULL) { return -5; }
+	if (cwd == NULL) { cwd = root; }
+	if (op == VFS_LINK64) {
+		status = vfs_walk64(root, cwd, text, &dir);
+	} else {
+		status = change_parent64(root, cwd, text, &dir, name,
+			op == VFS_UNLINK64 ? -21 : op == VFS_MKDIR64 ? -17 : -22);
+	}
+	if (status == 0 && (op == VFS_RENAME64 || op == VFS_LINK64)) {
+		status = change_parent64(root, cwd, target, &to, last,
+			op == VFS_LINK64 ? -17 : -22);
+		if (status == 0 && to->mount != dir->mount) { status = -18; }
+	}
+	if (status == 0) { status = change64(op, dir, name, to, last); }
+	if (to != NULL) { vfs_node_put64(to); }
+	if (dir != NULL) { vfs_node_put64(dir); }
+	vfs_node_put64(root);
+	return status;
+}

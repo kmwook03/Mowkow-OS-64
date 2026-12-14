@@ -67,8 +67,8 @@ class Ext2Test(unittest.TestCase):
         # A walk that loses its bound hangs instead of failing.
         result = subprocess.run([str(self.executable), str(image), case],
                                 capture_output=True, text=True, timeout=20)
-        self.assertEqual(result.returncode, 0, case + "\n" + result.stderr)
         self.unreached = result.stdout == "unreached\n"
+        self.assertEqual(result.returncode, 0, case + "\n" + result.stderr)
         return image
 
     def block_of(self, request: str, pattern: str) -> int:
@@ -107,10 +107,43 @@ class Ext2Test(unittest.TestCase):
                       subprocess.run(["dumpe2fs", "-h", str(image)], capture_output=True,
                                      text=True, check=True).stdout)
 
+    def test_name_changes_leave_a_clean_consistent_volume(self) -> None:
+        image = self.run_case("names")
+        check = subprocess.run(["e2fsck", "-fn", str(image)], capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        listing = lambda path: set(re.findall(r"\d+\s+\((\d+)\)\s+(\S+)",
+                                              debugfs(image, "ls " + path)))
+        names = lambda path: {name for _, name in listing(path)} - {".", ".."}
+        self.assertEqual(names("/"), {"lost+found", "dir", "big.bin", "big2", "sparse.bin",
+                                      "link", "a", "f", "o2"})
+        self.assertEqual((names("/a"), names("/f"), names("/dir")), (set(), set(), {"note.txt"}))
+        cat = lambda path: subprocess.run(["debugfs", "-R", "cat " + path, str(image)],
+                                          capture_output=True, check=True).stdout
+        self.assertEqual((cat("/dir/note.txt"), cat("/o2")), (b"hello\n", b"new"))
+        self.assertIn("Links: 2", debugfs(image, "stat /big2"))
+        self.assertIn("Links: 1", debugfs(image, "stat /dir/note.txt"))
+
+    def test_each_failed_name_change_leaves_names_on_live_inodes(self) -> None:
+        number = 0
+        while number < 200:
+            number += 1
+            with self.subTest(write=number):
+                image = self.run_case("namefail=%d" % number)
+                if self.unreached:
+                    break
+                check = subprocess.run(["e2fsck", "-fn", str(image)], capture_output=True,
+                                       text=True)
+                self.assertNotIn("ultiply-claimed", check.stdout)
+                self.assertNotIn("deleted/unused inode", check.stdout)
+                self.assertEqual(image.read_bytes()[SUPER + 58], 2)
+        self.assertTrue(self.unreached)
+        self.assertGreater(number, 30)
+
     def test_each_failed_write_turns_the_volume_read_only(self) -> None:
         self.run_case("fail=0")
         number = 0
-        while True:
+        # Bounded: a failing case never reports unreached.
+        while number < 200:
             number += 1
             with self.subTest(write=number):
                 image = self.run_case("fail=%d" % number)
@@ -122,6 +155,7 @@ class Ext2Test(unittest.TestCase):
                 self.assertNotIn("ultiply-claimed", check.stdout)
                 self.assertEqual(image.read_bytes()[SUPER + 58], 2)
         # Inode, entry, then data, indirect and count updates were all hit.
+        self.assertTrue(self.unreached)
         self.assertGreater(number, 60)
 
     def test_superblock_outside_the_format_refuses_the_mount(self) -> None:

@@ -406,6 +406,29 @@ int main(int argc, char **argv)
 	REQUIRE(fsync(fd) == 0 && close(fd) == 0);
 	REQUIRE(open(temporary, O_WRONLY | O_CREAT | O_EXCL, 0644) == -1 && errno == EEXIST);
 	REQUIRE(stat(temporary, &other) == 0 && other.st_size == 5001);
+	/* Names: mkdir, rename across directories, a hard link, an open file
+	 * outliving its name, rmdir through remove(). /tmp has no name changes.
+	 */
+	char name[32], target[32];
+
+	REQUIRE(snprintf(name, sizeof(name), "/mnt/d%d-%d/", identifier, round) > 0);
+	REQUIRE(mkdir(name, 0700) == 0 && mkdir(name, 0700) == -1 && errno == EEXIST);
+	name[strlen(name) - 1] = '\0';
+	REQUIRE(snprintf(target, sizeof(target), "/mnt/dir/D%d-%d", identifier, round) > 0);
+	REQUIRE(rename(name, target) == 0 && stat(name, &other) == -1 && errno == ENOENT);
+	REQUIRE(stat(target, &other) == 0 && S_ISDIR(other.st_mode));
+	REQUIRE(rmdir("/mnt/dir") == -1 && errno == ENOTEMPTY);
+	REQUIRE(snprintf(name, sizeof(name), "/mnt/l%d-%d", identifier, round) > 0);
+	REQUIRE(link(temporary, name) == 0 && link(target, "/mnt/x") == -1 && errno == EPERM);
+	REQUIRE(link(temporary, "/tmp/x") == -1 && errno == EXDEV);
+	REQUIRE(unlink("/tmp/x") == -1 && errno == ENOTSUP);
+	REQUIRE(snprintf(name, sizeof(name), "%s/gone", target) > 0);
+	fd = open(name, O_RDWR | O_CREAT | O_EXCL, 0644);
+	REQUIRE(fd >= 0 && write(fd, "gone", 4) == 4 && unlink(name) == 0);
+	REQUIRE(stat(name, &other) == -1 && errno == ENOENT);
+	REQUIRE(pread(fd, buffer, 4, 0) == 4 && memcmp(buffer, "gone", 4) == 0 && close(fd) == 0);
+	REQUIRE(mkdir(name, 0700) == 0 && remove(name) == 0);
+	REQUIRE(stat(name, &other) == -1 && errno == ENOENT);
 	REQUIRE(chdir("/mnt/dir") == 0 && stat("note.txt", &other) == 0 && other.st_size == 5);
 	REQUIRE(stat("../..", &other) == 0 && other.st_ino == 1 && chdir("/") == 0);
 	/* fsync/fdatasync flush the device for any access mode; streams cannot. */

@@ -95,6 +95,19 @@
  * ("/" first). ERANGE if size is smaller; the buffer is untouched then.
  */
 #define UNIX64_SYS_GETCWD 0x121
+/* path -> 0. UNLINK drops a file's name; an open file keeps its data until
+ * closed. RMDIR removes an empty directory. MKDIR (path, mode) makes one;
+ * mode is ignored: new directories are 0755. RENAME (old, new) replaces a
+ * file, or an empty directory with a directory, atomically for other
+ * callers. LINK (old, new) adds a name for a file; both paths of RENAME and
+ * LINK must be on one filesystem (EXDEV). MKDIR and RMDIR accept trailing
+ * slashes. Filesystems without these are ENOTSUP (FAT and /tmp for now).
+ */
+#define UNIX64_SYS_UNLINK 0x122
+#define UNIX64_SYS_RMDIR 0x123
+#define UNIX64_SYS_MKDIR 0x124
+#define UNIX64_SYS_RENAME 0x125
+#define UNIX64_SYS_LINK 0x126
 /* Wire commands are independent of libc's F_* values. GETFD ignores argument;
  * SETFD accepts only FD_CLOEXEC bits. Unsupported commands return EINVAL.
  */
