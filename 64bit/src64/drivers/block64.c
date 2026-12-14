@@ -1,5 +1,5 @@
 /*
- * block64.c -- 저장 장치 전송 계층 고르기와 파티션 시작 위치
+ * block64.c -- 저장 장치 전송 계층 고르기와 MBR slice
  *
  * 위쪽(캐시, 파일 시스템)은 파일 시스템 기준 LBA만 쓰고, 어느 컨트롤러가
  * 응답했는지는 끝까지 모른다. 전송 계층을 하나 더 붙이려면 struct
@@ -10,7 +10,9 @@
 #include <stdint.h>
 
 static const struct BLOCK64_OPS *ops;
-static uint64_t part_base;
+static struct BLOCK64_SLICE slices[BLOCK64_SLICES];
+/* The FAT volume: one of slices[], or the whole device. */
+static struct BLOCK64_SLICE volume;
 
 static int range_valid(uint64_t lba, uint32_t count, uint64_t limit)
 {
@@ -23,19 +25,30 @@ static int range_valid(uint64_t lba, uint32_t count, uint64_t limit)
 	return 1;
 }
 
-static int translate_request(uint64_t lba, uint32_t count, uint64_t *physical)
+static int slice_io(const struct BLOCK64_SLICE *slice, uint64_t lba, uint32_t count,
+	void *dst, const void *src)
 {
-	uint64_t total;
+	uint64_t physical;
 
-	if (range_valid(lba, count, 0) == 0 || part_base > UINT64_MAX - lba) {
-		return -1;
+	if (ops == NULL) {
+		return -5;
 	}
-	*physical = part_base + lba;
-	total = ops->sector_count();
-	if (range_valid(*physical, count, total) == 0) {
-		return -1;
+	if (count == 0) {
+		return 0;
 	}
-	return 0;
+	if (slice == NULL || (dst == NULL && src == NULL) ||
+			range_valid(lba, count, slice->count) == 0 ||
+			slice->start > UINT64_MAX - lba) {
+		return -22;
+	}
+	physical = slice->start + lba;
+	if (range_valid(physical, count, ops->sector_count()) == 0) {
+		return -22;
+	}
+	if (src != NULL) {
+		return ops->write(physical, count, src) != 0 ? -5 : 0;
+	}
+	return ops->read(physical, count, dst) != 0 ? -5 : 0;
 }
 
 static uint32_t read32(const uint8_t *p)
@@ -51,41 +64,43 @@ static int looks_like_fat(const uint8_t *sector)
 		(sector[82] == 'F' && sector[83] == 'A' && sector[84] == 'T');
 }
 
-/* 0번 섹터에 MBR이 있으면 거기서 part_base를 정한다. 우리가 만드는 이미지는
-   슈퍼플로피(LBA 0부터 파일 시스템)라서 보통은 0으로 설정한다. */
-static void find_partition(void)
+static int overlaps(const struct BLOCK64_SLICE *a, const struct BLOCK64_SLICE *b)
+{
+	return a->start < b->start + b->count && b->start < a->start + a->count;
+}
+
+/* 섹터 0이 FAT 부트 섹터면 슈퍼플로피다. 우리 부트 섹터도 0x55aa로 끝나므로
+   그 검사 없이 MBR로 읽으면 부트 코드가 파티션 항목으로 보인다. */
+static void read_table(void)
 {
 	uint8_t sector[BLOCK64_SECTOR_SIZE];
-	const uint8_t *entry;
-	uint64_t total;
-	uint32_t start;
+	uint64_t total = ops->sector_count();
 	uint32_t i;
 
-	part_base = 0;
-	total = ops->sector_count();
-	if (range_valid(0, 1, total) == 0) {
+	volume = (struct BLOCK64_SLICE) {0, total, 0};
+	if (range_valid(0, 1, total) == 0 || ops->read(0, 1, sector) != 0 ||
+			sector[510] != 0x55 || sector[511] != 0xaa || looks_like_fat(sector)) {
 		return;
 	}
-	if (ops->read(0, 1, sector) != 0) {
-		return;
-	}
-	if (sector[510] != 0x55 || sector[511] != 0xaa) {
-		return;
-	}
-	for (i = 0; i < 4; i++) {
-		entry = sector + 446 + i * 16;
-		start = read32(entry + 8);
-		if (entry[4] == 0x00 || start == 0 ||
-				range_valid(start, 1, total) == 0) {
-			continue;
+	for (i = 0; i < BLOCK64_SLICES; i++) {
+		const uint8_t *entry = sector + 446 + i * 16;
+		struct BLOCK64_SLICE slice = {read32(entry + 8), read32(entry + 12), entry[4]};
+		/* A zero count stays an empty entry, never an unbounded slice. */
+		int valid = slice.type != 0 && slice.start != 0 &&
+			range_valid(slice.start, 1, total) &&
+			(total == 0 || slice.count <= total - slice.start);
+
+		for (uint32_t j = 0; valid && j < i; j++) {
+			if (slices[j].count != 0 && overlaps(&slice, &slices[j])) { valid = 0; }
 		}
-		/* 주의: 그 자리에 진짜 파일 시스템이 있을 때만 믿는다.
-		   우리 부트 섹터도 0x55aa로 끝나므로 MBR로 잘못 읽으면 안 된다. */
-		if (ops->read(start, 1, sector) != 0 || looks_like_fat(sector) == 0) {
-			continue;
+		if (valid) { slices[i] = slice; }
+	}
+	for (i = 0; i < BLOCK64_SLICES; i++) {
+		if (slices[i].count != 0 && ops->read(slices[i].start, 1, sector) == 0 &&
+				looks_like_fat(sector)) {
+			volume = slices[i];
+			return;
 		}
-		part_base = start;
-		return;
 	}
 }
 
@@ -102,7 +117,7 @@ int block64_init(void)
 #else
 	ops = ahci64_probe() == 0 ? &ahci64_ops : &ata64_ops;
 #endif
-	find_partition();
+	read_table();
 	return 0;
 }
 
@@ -111,55 +126,48 @@ const char *block64_transport(void)
 	return ops == NULL ? "none" : ops->name;
 }
 
+int block64_slice(unsigned int index, struct BLOCK64_SLICE *out)
+{
+	if (index >= BLOCK64_SLICES || out == NULL) {
+		return -22;
+	}
+	if (slices[index].count == 0) {
+		return -2;
+	}
+	*out = slices[index];
+	return 0;
+}
+
+int block64_slice_read(const struct BLOCK64_SLICE *slice, uint64_t lba, uint32_t count,
+	void *dst)
+{
+	return slice_io(slice, lba, count, dst, NULL);
+}
+
+int block64_slice_write(const struct BLOCK64_SLICE *slice, uint64_t lba, uint32_t count,
+	const void *src)
+{
+	return slice_io(slice, lba, count, NULL, src);
+}
+
 uint64_t block64_part_base(void)
 {
-	return part_base;
+	return volume.start;
 }
 
 uint64_t block64_sector_count(void)
 {
-	uint64_t total;
-
-	if (ops == NULL) {
-		return 0;
-	}
-	total = ops->sector_count();
-	if (total <= part_base) {
-		return 0;
-	}
-	return total - part_base;
+	return ops == NULL ? 0 : volume.count;
 }
 
 int block64_read(uint64_t lba, uint32_t count, void *dst)
 {
-	uint64_t physical;
-
-	if (ops == NULL) {
-		return -1;
-	}
-	if (count == 0) {
-		return 0;
-	}
-	if (dst == NULL || translate_request(lba, count, &physical) != 0) {
-		return -1;
-	}
-	return ops->read(physical, count, dst);
+	return block64_slice_read(&volume, lba, count, dst) != 0 ? -1 : 0;
 }
 
 int block64_write(uint64_t lba, uint32_t count, const void *src)
 {
-	uint64_t physical;
-
-	if (ops == NULL) {
-		return -1;
-	}
-	if (count == 0) {
-		return 0;
-	}
-	if (src == NULL || translate_request(lba, count, &physical) != 0) {
-		return -1;
-	}
-	return ops->write(physical, count, src);
+	return block64_slice_write(&volume, lba, count, src) != 0 ? -1 : 0;
 }
 
 int block64_flush(void)
