@@ -80,6 +80,12 @@ void kernel64_main(const struct BOOTINFO64 *boot_info)
 		x86_boot_log_uint64((uint64_t) -status);
 		x86_boot_log64("\r\n");
 	}
+	status = vfs_ext2_mount64();
+	if (status != 0) {
+		x86_boot_log64("DEGRADED: ext2 not mounted on /mnt, errno=");
+		x86_boot_log_uint64((uint64_t) -status);
+		x86_boot_log64("\r\n");
+	}
 	x86_boot_smoke_storage64();
 	x86_boot_smoke_gui_input64();
 	x86_boot_load_font64();

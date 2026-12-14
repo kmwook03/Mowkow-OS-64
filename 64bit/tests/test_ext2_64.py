@@ -1,0 +1,115 @@
+"""ext2_64.c against real mke2fs images and targeted corruptions."""
+from __future__ import annotations
+
+import importlib.util
+import os
+import re
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE = ROOT / "64bit" / "src64"
+SPEC = importlib.util.spec_from_file_location("mkfat32_64",
+                                              ROOT / "64bit" / "tools" / "mkfat32_64.py")
+BUILDER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(BUILDER)
+SUPER = 1024
+
+
+def debugfs(image: Path, request: str) -> str:
+    return subprocess.run(["debugfs", "-R", request, str(image)], capture_output=True,
+                          text=True, check=True).stdout
+
+
+@unittest.skipUnless(shutil.which("mke2fs") and shutil.which("debugfs"), "needs e2fsprogs")
+class Ext2Test(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.folder = Path(tempfile.mkdtemp(prefix="ext2-64-"))
+        tree = cls.folder / "tree"
+        (tree / "dir").mkdir(parents=True)
+        (tree / "hello.txt").write_bytes(b"hello\n")
+        (tree / "dir" / "note.txt").write_bytes(b"ext2\n")
+        (tree / "big.bin").write_bytes(bytes((i * 7) & 255 for i in range(70000)))
+        with (tree / "sparse.bin").open("wb") as stream:
+            stream.seek(6 << 20)
+            stream.write(b"deep")
+            stream.truncate(8 << 20)
+        os.symlink("hello.txt", tree / "link")
+        cls.image = cls.folder / "ext2.img"
+        cls.image.write_bytes(BUILDER.ext2_partition(tree))
+        cls.executable = cls.folder / "ext2_64_host"
+        subprocess.run(
+            [os.environ.get("HOST_CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
+             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+             "-idirafter", str(SOURCE / "include"),
+             str(ROOT / "64bit" / "tests" / "ext2_64_host.c"),
+             str(SOURCE / "kernel" / "ext2_64.c"), str(SOURCE / "kernel" / "vfs64.c"),
+             str(SOURCE / "kernel" / "vfs_path64.c"), str(SOURCE / "lib" / "utf864.c"),
+             "-o", str(cls.executable)],
+            check=True, cwd=ROOT)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.folder)
+
+    def run_case(self, case: str, patches: list[tuple[int, bytes]] = ()) -> None:
+        image = self.folder / "case.img"
+        data = bytearray(self.image.read_bytes())
+        for offset, value in patches:
+            data[offset:offset + len(value)] = value
+        image.write_bytes(data)
+        # A walk that loses its bound hangs instead of failing.
+        result = subprocess.run([str(self.executable), str(image), case],
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, case + "\n" + result.stderr)
+
+    def block_of(self, request: str, pattern: str) -> int:
+        return int(re.search(pattern, debugfs(self.image, request)).group(1))
+
+    def test_valid_tree(self) -> None:
+        self.run_case("valid")
+
+    def test_superblock_outside_the_format_refuses_the_mount(self) -> None:
+        cases = [
+            ("mount=-22", SUPER + 56, struct.pack("<H", 0x1234)),        # magic
+            ("mount=-95", SUPER + 96, struct.pack("<I", 0x42)),          # extents
+            ("mount=-95", SUPER + 92, struct.pack("<I", 0x20)),          # dir_index
+            ("mount=-95", SUPER + 24, struct.pack("<I", 1)),             # 2 KiB blocks
+            ("mount=-95", SUPER + 76, struct.pack("<I", 0)),             # revision 0
+            ("mount=-5", SUPER + 32, struct.pack("<I", 16384)),          # per group
+            ("mount=-5", SUPER + 0, struct.pack("<I", 8191)),            # inode count
+            ("mount=-5", SUPER + 4, struct.pack("<I", 1 << 30)),         # past slice
+            ("mount=-5", SUPER + 4, struct.pack("<I", 32768)),           # same groups
+            ("mount=-5", 4096 + 8, struct.pack("<I", 1)),                # table on GDT
+            ("mount=-5", 4096 + 8, struct.pack("<I", 0xffffff)),         # inode table
+        ]
+        for case, offset, value in cases:
+            with self.subTest(offset=offset):
+                self.run_case(case, [(offset, value)])
+
+    def test_corrupt_records_and_pointers_fail_bounded(self) -> None:
+        root = self.block_of("bmap <2> 0", r"(\d+)") * 4096
+        for span in (0, 3, 4, 6, 10, 4100):
+            with self.subTest(span=span):
+                self.run_case("lookup=-5", [(root + 4, struct.pack("<H", span))])
+        # "." claims a 9-byte name in its 12-byte record.
+        self.run_case("lookup=-5", [(root + 6, b"\x09")])
+        self.run_case("lookup=-5", [(root, struct.pack("<I", 1 << 20))])
+        indirect = self.block_of("stat /big.bin", r"\(IND\):(\d+)") * 4096
+        self.run_case("read=-5", [(indirect, struct.pack("<I", 0xfffffff0))])
+        self.run_case("read=-5", [(indirect, struct.pack("<I", 1))])
+        location = re.search(r"located at block (\d+), offset (0x[0-9a-f]+)",
+                             debugfs(self.image, "imap /big.bin"))
+        inode = int(location.group(1)) * 4096 + int(location.group(2), 16)
+        self.run_case("open=-95", [(inode + 40 + 14 * 4, struct.pack("<I", 1))])
+        self.run_case("open=-95", [(inode + 108, struct.pack("<I", 1))])
+        self.run_case("open=-95", [(inode, struct.pack("<H", 0x6000))])
+
+
+if __name__ == "__main__":
+    unittest.main()

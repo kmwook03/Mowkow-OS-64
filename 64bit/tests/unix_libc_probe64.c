@@ -391,6 +391,15 @@ int main(int argc, char **argv)
 	REQUIRE(other.st_ino == info.st_ino && stat("../libc.out", &other) == 0);
 	REQUIRE(open("absent", O_RDONLY) == -1 && errno == ENOENT && close(fd) == 0);
 	REQUIRE(chdir("..") == 0 && getcwd(cwd, sizeof(cwd)) == cwd && strcmp(cwd, "/") == 0);
+	/* ext2 on /mnt is read-only: files read, writes and creation are EROFS. */
+	fd = open("/mnt/hello.txt", O_RDONLY);
+	REQUIRE(fd >= 0 && read(fd, buffer, sizeof(buffer)) == 6);
+	REQUIRE(memcmp(buffer, "hello\n", 6) == 0 && fstat(fd, &info) == 0);
+	REQUIRE(S_ISREG(info.st_mode) && (info.st_mode & 0777) == 0444 && close(fd) == 0);
+	REQUIRE(open("/mnt/hello.txt", O_RDWR) == -1 && errno == EROFS);
+	REQUIRE(open("/mnt/new", O_WRONLY | O_CREAT, 0644) == -1 && errno == EROFS);
+	REQUIRE(chdir("/mnt/dir") == 0 && stat("note.txt", &other) == 0 && other.st_size == 5);
+	REQUIRE(stat("../..", &other) == 0 && other.st_ino == 1 && chdir("/") == 0);
 	/* fsync/fdatasync flush the device for any access mode; streams cannot. */
 	reader = open("libc.out", O_RDONLY);
 	REQUIRE(reader >= 0 && fsync(reader) == 0 && fdatasync(reader) == 0);

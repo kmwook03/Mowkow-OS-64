@@ -236,6 +236,13 @@ void aarch64_high_main(void)
 		aarch64_boot_log_hex64((uint32_t) status);
 		arch64_dbg_puts("\n");
 	}
+	status = vfs_ext2_mount64();
+	if (status != 0) {
+		/* ext2 is optional until it becomes "/": a card may have no 0x83 slice. */
+		arch64_dbg_puts("M4a: ext2 not mounted on /mnt, status=");
+		aarch64_boot_log_hex64((uint32_t) status);
+		arch64_dbg_puts("\n");
+	}
 #if MOWKOW64_BOOT_TESTS
 	arch64_dbg_puts("destructive boot tests=enabled\n");
 	status = aarch64_boot_smoke_storage64();

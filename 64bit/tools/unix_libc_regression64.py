@@ -71,13 +71,18 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str) -> None:
             build_probe(folder, "aarch64", aarch64)
         data = folder / "input.txt"
         data.write_bytes(b"libc-input\n")
+        tree = folder / "ext2"
+        (tree / "dir").mkdir(parents=True)
+        (tree / "hello.txt").write_bytes(b"hello\n")
+        (tree / "dir" / "note.txt").write_bytes(b"ext2\n")
         image = folder / "disk.img"
         mkfat32_64.build(image, (ROOT / "build64/boot/mbr64.bin").read_bytes(),
                         (ROOT / "build64/boot/boot64.bin").read_bytes(),
                         (ROOT / "build64/boot/loader64.bin").read_bytes(),
                         (ROOT / "build64/kernel/kernel64.bin").read_bytes(),
                         (ROOT / "common/font/H04.FNT").read_bytes(),
-                        [f"libclaunch={launcher}", f"libcprobe={probe}", f"libc.txt={data}"])
+                        [f"libclaunch={launcher}", f"libcprobe={probe}", f"libc.txt={data}"],
+                        ext2_root=tree)
         with LibcConsole(str(image), ahci, log) as console:
             console.setup_windows()
             before = len(console.text())

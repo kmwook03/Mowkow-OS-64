@@ -87,6 +87,7 @@ int block64_init(void) { return 0; }
 int fd64_init(void) { return 0; }
 int vfs_fat_mount_root64(void) { return 0; }
 int vfs_tmpfs_mount64(void) { return 0; }
+int vfs_ext2_mount64(void) { return 0; }
 int fd64_open(struct FDHANDLE64 *file, const char *name)
 {
 	assert(strcmp(name, "H04.FNT") == 0);

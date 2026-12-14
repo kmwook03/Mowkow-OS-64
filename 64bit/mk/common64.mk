@@ -17,6 +17,7 @@ COMMON64_C_SRCS = \
 	$(SRC64_DIR)/kernel/console_command64.c \
 	$(SRC64_DIR)/kernel/console_queue64.c \
 	$(SRC64_DIR)/kernel/elf64_loader.c \
+	$(SRC64_DIR)/kernel/ext2_64.c \
 	$(SRC64_DIR)/kernel/fd64.c \
 	$(SRC64_DIR)/kernel/fd64_fat.c \
 	$(SRC64_DIR)/kernel/fd64_dir.c \

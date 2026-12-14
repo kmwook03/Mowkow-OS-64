@@ -5,10 +5,11 @@ This file is the single source of truth for the on-disk layout: the Makefile
 reads it with --make-vars and passes the values into boot64.asm's BPB and into
 the loader's kernel LBA, so the image and the boot sector cannot disagree.
 
-Disk: LBA 0 holds the MBR (mbr64.asm plus one active FAT32 LBA partition,
-type 0x0C); the partition starts at PARTITION_LBA. Its BPB hidden-sector
-field and the boot stages add that start, so every LBA below is relative to
-the partition (64 MiB, 512-byte sectors, 1 sector per cluster):
+Disk: LBA 0 holds the MBR (mbr64.asm, an active FAT32 LBA partition of type
+0x0C at PARTITION_LBA, then an ext2 partition of type 0x83 that mke2fs
+formats). The FAT BPB hidden-sector field and the boot stages add the FAT
+start, so every LBA below is relative to that partition (64 MiB, 512-byte
+sectors, 1 sector per cluster):
 
     LBA 0            boot sector (FAT32 BPB)
     LBA 1            FSInfo
@@ -28,6 +29,7 @@ import os
 import shutil
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -118,7 +120,11 @@ def validate_layout(
 
 validate_layout()
 
-DISK_SECTORS = PARTITION_LBA + TOTAL_SECTORS
+# ext2 follows FAT directly; the kernel mounts it read-only on /mnt.
+EXT2_PARTITION_LBA = PARTITION_LBA + TOTAL_SECTORS
+EXT2_SECTORS = 65536
+EXT2_PARTITION_TYPE = 0x83
+DISK_SECTORS = EXT2_PARTITION_LBA + EXT2_SECTORS
 DATA_LBA = RESERVED_SECTORS + FAT_COUNT * SECTORS_PER_FAT
 CLUSTER_COUNT = (TOTAL_SECTORS - DATA_LBA) // SECTORS_PER_CLUSTER
 KERNEL_MAX_SECTORS = RESERVED_SECTORS - KERNEL_LBA
@@ -146,7 +152,8 @@ LFN_LAST = 0x40
 LFN_UNITS_PER_ENTRY = 13
 NT_LOWER_BASE = 0x08
 NT_LOWER_EXT = 0x10
-TMP_DIRECTORY = "tmp"
+# Empty FAT root directories the kernel mounts tmpfs and ext2 on.
+MOUNT_DIRECTORIES = ("tmp", "mnt")
 
 
 def utf16_name_units(name: str) -> list[int]:
@@ -469,13 +476,43 @@ def mbr_sector(code: bytes) -> bytes:
         raise SystemExit("MBR code looks like a FAT boot sector")
     sector = bytearray(code)
     # CHS fields hold the "use LBA" maximum; the boot code reads by LBA.
-    sector[446:462] = struct.pack("<B3sB3sII", 0x80, b"\xfe\xff\xff", MBR_PARTITION_TYPE,
-                                  b"\xfe\xff\xff", PARTITION_LBA, TOTAL_SECTORS)
+    sector[446:478] = (
+        struct.pack("<B3sB3sII", 0x80, b"\xfe\xff\xff", MBR_PARTITION_TYPE,
+                    b"\xfe\xff\xff", PARTITION_LBA, TOTAL_SECTORS) +
+        struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", EXT2_PARTITION_TYPE,
+                    b"\xfe\xff\xff", EXT2_PARTITION_LBA, EXT2_SECTORS))
     return bytes(sector)
 
 
+def ext2_partition(root: Path | None) -> bytes:
+    """Format the ext2 partition in the kernel's accepted subset.
+
+    `root`, if given, is copied in by mke2fs -d. A fixed time and a cleared
+    UUID keep the bytes reproducible. Requires e2fsprogs.
+    """
+    with tempfile.TemporaryDirectory(prefix="mowkow-ext2-") as temporary:
+        image = Path(temporary) / "ext2.img"
+        with image.open("wb") as stream:
+            stream.truncate(EXT2_SECTORS * SECTOR_SIZE)
+        command = ["mke2fs", "-q", "-t", "ext2", "-b", "4096", "-I", "128", "-r", "1",
+                   "-O", "none,filetype,sparse_super",
+                   "-E", "lazy_itable_init=0,root_owner=0:0,"
+                   "hash_seed=6d6f776b-6f77-3634-8000-000000000001", "-U", "clear",
+                   "-L", "MOWKOW_ROOT", "-F", str(image)]
+        if root is not None:
+            command[-2:-2] = ["-d", str(root)]
+        try:
+            subprocess.run(command, check=True, capture_output=True, timeout=60,
+                           env={**os.environ, "E2FSPROGS_FAKE_TIME": "1767225600"})
+        except FileNotFoundError:
+            raise SystemExit("mke2fs from e2fsprogs is required to build the image")
+        except subprocess.CalledProcessError as error:
+            raise SystemExit("mke2fs failed: " + error.stderr.decode(errors="replace"))
+        return image.read_bytes()
+
+
 def build(image_path: str | Path, mbr: bytes, boot: bytes, loader: bytes, kernel: bytes,
-          h04: bytes, app_specs: list[str]) -> None:
+          h04: bytes, app_specs: list[str], ext2_root: Path | None = None) -> None:
     mbr = mbr_sector(mbr)
     if len(boot) != SECTOR_SIZE:
         raise SystemExit("boot sector must be 512 bytes")
@@ -496,13 +533,15 @@ def build(image_path: str | Path, mbr: bytes, boot: bytes, loader: bytes, kernel
             raise SystemExit(f"bad app spec: {spec}")
         with open(path, "rb") as f:
             files.append((name, f.read()))
-    # The kernel mounts tmpfs on it. A directory costs what an empty file
-    # does (one entry, one cluster), and the name collides like one.
-    root_clusters = validate_files(files + [(TMP_DIRECTORY, b"")])
+    # A directory costs what an empty file does (one entry, one cluster), and
+    # its name collides like one.
+    root_clusters = validate_files(files + [(name, b"") for name in MOUNT_DIRECTORIES])
+    ext2 = ext2_partition(ext2_root)
 
     # No image allocation or mutation until names and total capacity pass.
     vol = Volume()
     vol.image[:SECTOR_SIZE] = mbr
+    vol.image[EXT2_PARTITION_LBA * SECTOR_SIZE:] = ext2
     vol.put_sectors(0, boot)
     vol.put_sectors(BACKUP_BOOT_LBA, boot)
     vol.put_sectors(FSINFO_LBA, fsinfo_sector())
@@ -520,7 +559,8 @@ def build(image_path: str | Path, mbr: bytes, boot: bytes, loader: bytes, kernel
     root += dir_entry(VOLUME_LABEL, 0x08, 0, 0)
     for name, data in files:
         root += vol.add_file(name, data)
-    root += vol.add_directory(TMP_DIRECTORY)
+    for name in MOUNT_DIRECTORIES:
+        root += vol.add_directory(name)
     root = root.ljust(root_clusters * SECTOR_SIZE * SECTORS_PER_CLUSTER, b"\0")
     vol.finish(root_first, root)
 
