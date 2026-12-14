@@ -360,6 +360,17 @@ int main(int argc, char **argv)
 	REQUIRE(truncate("absent", 0) == -1 && errno == ENOENT);
 	REQUIRE(truncate("", 0) == -1 && errno == ENOENT);
 	REQUIRE(truncate("/", 0) == -1 && errno == EISDIR);
+	/* chdir/getcwd: "/" is the only directory paths reach until tmpfs/ext2. */
+	char cwd[8];
+
+	REQUIRE(getcwd(cwd, sizeof(cwd)) == cwd && strcmp(cwd, "/") == 0);
+	REQUIRE(chdir("libc.out") == -1 && errno == ENOTDIR);
+	REQUIRE(chdir("absent") == -1 && errno == ENOENT);
+	REQUIRE(chdir("/./") == 0 && getcwd(cwd, 1) == NULL && errno == ERANGE);
+	fd = open("./libc.out", O_RDONLY);
+	REQUIRE(fd >= 0 && stat("../libc.out", &other) == 0 && close(fd) == 0);
+	REQUIRE(fchdir(0) == -1 && errno == ENOTDIR);
+	REQUIRE(fchdir(99) == -1 && errno == EBADF);
 	/* fsync/fdatasync flush the device for any access mode; streams cannot. */
 	reader = open("libc.out", O_RDONLY);
 	REQUIRE(reader >= 0 && fsync(reader) == 0 && fdatasync(reader) == 0);

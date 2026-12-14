@@ -14,7 +14,7 @@
 /* Process syscall numbers; unimplemented operations return -ENOSYS. */
 /* Paths: up to 4095 bytes plus NUL (ENAMETOOLONG), components of at most
  * 255 bytes, valid UTF-8 (EILSEQ); empty is ENOENT. Relative paths start at
- * "/" (no cwd yet). ".", ".." and repeated slashes resolve component by
+ * the working directory. ".", ".." and repeated slashes resolve component by
  * component; a non-directory prefix or a trailing slash on a file is ENOTDIR.
  * Only the FAT root's entries are reachable (ENOTSUP inside a FAT
  * subdirectory), and FAT bounds each name to 159 bytes and its own charset.
@@ -87,6 +87,14 @@
  * writable OPEN. Every open handle to the file sees the new size.
  */
 #define UNIX64_SYS_TRUNCATE 0x11f
+/* path -> 0: the directory becomes the working directory, inherited by fork
+ * and kept across exec. ENOTDIR for a file. No FCHDIR until directories open.
+ */
+#define UNIX64_SYS_CHDIR 0x120
+/* buffer, size -> length including NUL of the canonical working directory
+ * ("/" first). ERANGE if size is smaller; the buffer is untouched then.
+ */
+#define UNIX64_SYS_GETCWD 0x121
 /* Wire commands are independent of libc's F_* values. GETFD ignores argument;
  * SETFD accepts only FD_CLOEXEC bits. Unsupported commands return EINVAL.
  */

@@ -137,8 +137,17 @@ static void exec_transaction64(void)
 	uint32_t pid = owner->pid, parent = owner->parent_pid;
 	uintptr_t entry = owner->thread.entry_storage.kernel_address;
 
+	cwd_node64.references = 1;
+	owner->cwd = &cwd_node64;
+	memcpy(owner->cwd_path, "/tmp", 5);
 	assert(exec_fixture64(owner) == 0);
 	assert(!owner->files[1].used && !owner->files[1].cloexec);
+	/* CLOEXEC closes descriptors, never the working directory. */
+	assert(owner->cwd == &cwd_node64 && cwd_node64.references == 1);
+	assert(strcmp(owner->cwd_path, "/tmp") == 0);
+	owner->cwd = NULL;
+	owner->cwd_path[0] = '\0';
+	cwd_node64.references = 0;
 	assert(owner->files[0].used && owner->files[2].used);
 	assert(owner->files[2].shared->references == 1);
 	assert(owner->memory != old && old->space != NULL && old->space->state == AS_REAP64);

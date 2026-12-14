@@ -272,6 +272,27 @@ int sys_ftruncate(int fd, size_t size)
 	return unix64_result_errno(call(UNIX64_SYS_FTRUNCATE, fd, size));
 }
 
+int sys_chdir(const char *path)
+{
+	return unix64_result_errno(call(UNIX64_SYS_CHDIR, (uintptr_t) path));
+}
+
+/* mlibc aborts on a missing sysdep. Opening a directory is EISDIR, so no
+ * fd names one yet: a valid fd is ENOTDIR, FSTAT supplies EBADF.
+ */
+int sys_fchdir(int fd)
+{
+	UNIX_STAT64 wire = {};
+	int error = unix64_result_errno(call(UNIX64_SYS_FSTAT, fd, (uintptr_t) &wire));
+	return error ? error : ENOTDIR;
+}
+
+/* The kernel returns the length; libc only wants success. */
+int sys_getcwd(char *buffer, size_t size)
+{
+	return unix64_result_errno(call(UNIX64_SYS_GETCWD, (uintptr_t) buffer, size));
+}
+
 /* Hook added by 0002-path-truncate.patch; 6.3.1 truncate() aborted. */
 int sys_truncate(const char *path, off_t length)
 {

@@ -34,6 +34,15 @@ int vfs_path_begin64(struct VFS_PATH64 *path, const char *text);
  */
 int vfs_path_next64(struct VFS_PATH64 *path, const char **name, size_t *length,
 	int *final);
+/* Lexically resolve `text` against `base`, a canonical absolute directory
+ * ("" means "/"), into `out` (VFS_PATH_MAX64 bytes): "/"-separated names
+ * without ".", ".." or empty components, "" for "/". ".." stops at "/".
+ * Only valid for a path vfs_walk64() already resolved: with no symlinks
+ * and mounts only on covered directories, the text names the same node.
+ * Returns 0, a vfs_path_begin64() error, or ENAMETOOLONG; out may hold a
+ * partial result on failure.
+ */
+int vfs_path_join64(char *out, const char *base, const char *text);
 
 #define VFS_NODE_DIR64 1U
 #define VFS_NODE_FILE64 2U
@@ -62,7 +71,7 @@ struct VFS_NODE_OPS64 {
  * within its mount while referenced; two nodes may name the same object, so
  * compare with vfs_node_same64(), never by pointer. references, mount, type
  * and identity are fixed while referenced except the irq-save count.
- * ponytail: no node cache, so a lookup allocates a fresh node; add one when
+ * NOTE: no node cache, so a lookup allocates a fresh node; add one when
  * unlinked-but-open files need a single shared inode.
  */
 struct VFS_NODE64 {
@@ -116,26 +125,36 @@ int vfs_walk64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text
  */
 int vfs_walk_parent64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text,
 	struct VFS_NODE64 **parent, char *name);
-/* Resolve from "/" and stat the result: 0 or errno, *info only on success.
- * ponytail: "/" doubles as cwd until processes own root/cwd references.
+/* Process-path helpers: absolute paths start at "/", relative ones at cwd,
+ * a borrowed reference or NULL for "/". Before "/" is mounted they are EIO.
  */
-int vfs_stat_path64(const char *text, struct FILE_INFO64 *info);
+/* Resolve and stat: 0 or errno, *info only on success. */
+int vfs_stat_path64(struct VFS_NODE64 *cwd, const char *text, struct FILE_INFO64 *info);
+/* Make the directory `text` names the new working directory. *cwd and
+ * cwd_path (VFS_PATH_MAX64 bytes, "" for "/") are the caller's pair; on
+ * success the old reference is released and cwd_path holds the canonical
+ * text. ENOTDIR for a non-directory, ENAMETOOLONG if that text would not
+ * fit, else walk errors. Failure changes neither.
+ */
+int vfs_chdir64(struct VFS_NODE64 **cwd, char *cwd_path, const char *text);
 /* Boot, after fd64_init(): mount the FAT32 root directory as "/". Entries are
  * reachable only in that root; lookups inside a FAT subdirectory are ENOTSUP.
  * Names longer than FD64_NAME_MAX - 1 bytes are ENAMETOOLONG, other names FAT
  * cannot store EINVAL. Node exhaustion is ENFILE.
  */
 int vfs_fat_mount_root64(void);
-/* UNIX OPEN backend: resolve `text` from "/" and open its FAT file with
+/* UNIX OPEN backend: resolve `text` like the process-path helpers and open
+ * its FAT file with
  * fd64_open_checked()'s flags and errors, which run in one filesystem
  * transaction. A name that does not end in a plain component opens a
  * directory: EISDIR (EEXIST with EXCL), and a missing one with CREATE is
  * EISDIR. Names in a non-FAT-root directory are ENOTSUP. *fh is written
  * only on success. Not mounted yet is EIO.
- * ponytail: the last name is opened by FAT, not through lookup, so a mount
+ * NOTE: the last name is opened by FAT, not through lookup, so a mount
  * covering it is not seen; route opens through nodes once a second mount
  * exists.
  */
-int vfs_fat_open_path64(struct FDHANDLE64 *fh, const char *text, unsigned int flags);
+int vfs_fat_open_path64(struct VFS_NODE64 *cwd, struct FDHANDLE64 *fh, const char *text,
+	unsigned int flags);
 
 #endif

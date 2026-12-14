@@ -346,17 +346,38 @@ int fd64_open_checked(struct FDHANDLE64 *fh, const char *name, unsigned int flag
 	capture_name64(opened_name, name); checked_calls64++;
 	return checked_error64;
 }
+/* vfs_chdir64() has its own host test; this stub models its contract. */
+static struct VFS_NODE64 cwd_node64;
+static int chdir_error64, chdir_calls64;
+void vfs_node_get64(struct VFS_NODE64 *node) { node->references++; }
+void vfs_node_put64(struct VFS_NODE64 *node) { assert(node->references > 0); node->references--; }
+int vfs_chdir64(struct VFS_NODE64 **cwd, char *cwd_path, const char *text)
+{
+	assert(cwd == &process.cwd && cwd_path == process.cwd_path && !irq_off64);
+	capture_name64(opened_name, text);
+	chdir_calls64++;
+	if (chdir_error64) { return chdir_error64; }
+	if (*cwd != NULL) { vfs_node_put64(*cwd); }
+	cwd_node64.references++;
+	*cwd = &cwd_node64;
+	memcpy(cwd_path, "/sub", 5);
+	return 0;
+}
+
 /* UNIX paths reach FAT through the VFS; the bridge contract is unchanged,
  * so these forward to the FAT stubs and count which layer was used.
  */
 static int vfs_opens64, vfs_stats64;
-int vfs_fat_open_path64(struct FDHANDLE64 *fh, const char *path, unsigned int flags)
+int vfs_fat_open_path64(struct VFS_NODE64 *cwd, struct FDHANDLE64 *fh, const char *path,
+	unsigned int flags)
 {
+	assert(cwd == process.cwd);
 	vfs_opens64++;
 	return fd64_open_checked(fh, path, flags);
 }
-int vfs_stat_path64(const char *path, struct FILE_INFO64 *info)
+int vfs_stat_path64(struct VFS_NODE64 *cwd, const char *path, struct FILE_INFO64 *info)
 {
+	assert(cwd == process.cwd);
 	vfs_stats64++;
 	return fd64_stat_checked(NULL, path, info);
 }
@@ -1751,6 +1772,49 @@ static int test_unix_paths_use_vfs64(void)
 	return 0;
 }
 
+static int test_unix_cwd64(void)
+{
+	char *output = (char *) user_buffer + 256;
+
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	chdir_error64 = chdir_calls64 = 0;
+	/* A fresh process reports "/"; a short buffer is ERANGE and untouched. */
+	memset(output, 0xa5, 8);
+	CHECK64((int64_t) call64(UNIX64_SYS_GETCWD, (uintptr_t) output, 1, 0, 0, 0) == -34);
+	CHECK64((int64_t) call64(UNIX64_SYS_GETCWD, (uintptr_t) output, 0, 0, 0, 0) == -34);
+	CHECK64((unsigned char) output[0] == 0xa5);
+	CHECK64(call64(UNIX64_SYS_GETCWD, (uintptr_t) output, 2, 0, 0, 0) == 2);
+	CHECK64(memcmp(output, "/", 2) == 0 && (unsigned char) output[2] == 0xa5);
+	CHECK64((int64_t) call64(UNIX64_SYS_GETCWD, 0, 2, 0, 0, 0) == -14);
+	/* CHDIR snapshots the path and hands the process's pair to the VFS. */
+	CHECK64(call64(UNIX64_SYS_CHDIR, (uintptr_t) user_buffer, 0, 0, 0, 0) == 0);
+	CHECK64(chdir_calls64 == 1 && strcmp(opened_name, "app.txt") == 0 && name_error == 0);
+	CHECK64(process.cwd == &cwd_node64 && cwd_node64.references == 1);
+	CHECK64((int64_t) call64(UNIX64_SYS_GETCWD, (uintptr_t) output, 4, 0, 0, 0) == -34);
+	CHECK64(call64(UNIX64_SYS_GETCWD, (uintptr_t) output, 64, 0, 0, 0) == 5);
+	CHECK64(strcmp(output, "/sub") == 0);
+	chdir_error64 = -20;
+	CHECK64((int64_t) call64(UNIX64_SYS_CHDIR, (uintptr_t) user_buffer, 0, 0, 0, 0) == -20);
+	chdir_error64 = 0;
+	CHECK64((int64_t) call64(UNIX64_SYS_CHDIR, 0, 0, 0, 0, 0) == -14);
+	user_buffer[0] = 0;
+	CHECK64((int64_t) call64(UNIX64_SYS_CHDIR, (uintptr_t) user_buffer, 0, 0, 0, 0) == -2);
+	CHECK64(chdir_calls64 == 2 && process.cwd == &cwd_node64);
+	/* Path calls receive the working directory (the VFS stubs assert it). */
+	struct UNIX_STAT64 wire;
+	int stats = vfs_stats64;
+
+	memcpy(user_buffer, "rel", 4);
+	CHECK64(stat_call64(UNIX64_SYS_STAT, (uintptr_t) user_buffer, &wire) == 0);
+	CHECK64(vfs_stats64 == stats + 1);
+	process_files_close64(&process, 0);
+	CHECK64(process.cwd == NULL && process.cwd_path[0] == 0 && cwd_node64.references == 0);
+	CHECK64(held_mutex64 == NULL && !irq_off64 && abi_error == 0 && pins64 == 0);
+	return 0;
+}
+
 static int test_unix_reservation64(void)
 {
 	reset64();
@@ -1849,6 +1913,7 @@ int main(void)
 	CHECK64(test_unix_ftruncate64() == 0);
 	CHECK64(test_unix_truncate64() == 0);
 	CHECK64(test_unix_paths_use_vfs64() == 0);
+	CHECK64(test_unix_cwd64() == 0);
 	CHECK64(test_unix_fsync64() == 0);
 	CHECK64(test_unix_pio64() == 0);
 	CHECK64(test_unix_stat64() == 0);

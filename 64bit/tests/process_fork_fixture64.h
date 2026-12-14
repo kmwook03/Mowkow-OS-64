@@ -96,6 +96,10 @@ static void fork_transaction64(void)
 	assert(process_fd_close64(parent, 2) == 0);
 	parent->memory->anon_pages[0] = 1;
 	*(uint64_t *) parent->memory->heap_backing = 0x12345678;
+	/* The working directory is shared by reference and copied as text. */
+	cwd_node64.references = 1;
+	parent->cwd = &cwd_node64;
+	memcpy(parent->cwd_path, "/etc", 5);
 	size_t base = live_pages64;
 	unsigned int allocations = alloc_calls64;
 
@@ -108,6 +112,8 @@ static void fork_transaction64(void)
 	assert(child->thread.fork_context.tls == context.tls);
 	assert(child->files[3].shared == parent->files[3].shared);
 	assert(child->files[3].shared->references == 2 && child->files[4].cloexec);
+	assert(child->cwd == &cwd_node64 && cwd_node64.references == 2);
+	assert(strcmp(child->cwd_path, "/etc") == 0);
 	assert(child->files[1].shared == parent->files[1].shared && !child->files[2].used);
 	assert(child->files[1].shared->references == 2 && child->memory->anon_pages[0] == 1);
 	assert(child->memory->heap_backing != parent->memory->heap_backing);
@@ -128,6 +134,7 @@ static void fork_transaction64(void)
 	process64_collect();
 	assert(child->state == PROCESS_ZOMBIE64 && child->fork_task == NULL);
 	assert(live_pages64 == base && parent->files[3].shared->references == 1);
+	assert(cwd_node64.references == 1 && child->cwd == NULL);
 	assert(process64_wait_user64(pid, (void *) 0x401000, 0) == -14);
 	assert(child->state == PROCESS_ZOMBIE64);
 	assert(process64_wait_user64(pid, (void *) parent->memory->heap.base, 0) == pid);
@@ -153,10 +160,12 @@ static void fork_transaction64(void)
 	assert(process64_fork_user64(&context, NULL) == -12);
 	fork_admit_fail64 = 0;
 	assert(live_pages64 == base && parent->files[3].shared->references == 1);
+	assert(cwd_node64.references == 1 && parent->cwd == &cwd_node64);
 	signal_boundaries64(parent);
 	irq_off64 = 1; assert(address_space_activate64(NULL) == 0); irq_off64 = 0;
 	task.process = NULL; parent->thread.task = NULL; parent->state = PROCESS_READY64;
 	assert(process64_discard_prepared(&parent) == 0 && live_pages64 == empty);
+	assert(cwd_node64.references == 0);
 	current_task64 = NULL;
 }
 
