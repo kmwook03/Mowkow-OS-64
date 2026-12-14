@@ -1,6 +1,7 @@
 /* ext2_64.c over a real mke2fs image: ext2_64_host IMAGE CASE.
- * CASE is "valid" or "<step>=<errno>" with step mount, lookup, read or open;
- * test_ext2_64.py builds the image and its corruptions.
+ * CASE is valid, readonly, write, fail=<write number>, or "<step>=<errno>"
+ * with step mount, lookup, read, open, alloc, create or truncate. The image is written back so
+ * test_ext2_64.py can run e2fsck and debugfs on the result.
  */
 #include <assert.h>
 #include <stdint.h>
@@ -24,6 +25,8 @@
 static int irq_depth64, locked64;
 static uint8_t *media64;
 static uint64_t sectors64;
+/* Writes so far, the one to fail (-1: none), and device flushes. */
+static int writes64, fail_write64 = -1, flushes64;
 
 uint64_t platform_irq_save64(void) { return (uint64_t) irq_depth64++; }
 void platform_irq_restore64(uint64_t state) { assert((uint64_t) --irq_depth64 == state); }
@@ -55,6 +58,21 @@ int block64_slice_read(const struct BLOCK64_SLICE *slice, uint64_t lba, uint32_t
 	assert(slice->type == 0x83 && locked64);
 	if (lba >= slice->count || count > slice->count - lba) { return -22; }
 	memcpy(dst, media64 + lba * 512, (size_t) count * 512);
+	return 0;
+}
+int block64_slice_write(const struct BLOCK64_SLICE *slice, uint64_t lba, uint32_t count,
+	const void *src)
+{
+	assert(slice->type == 0x83 && locked64);
+	if (lba >= slice->count || count > slice->count - lba) { return -22; }
+	if (writes64++ == fail_write64) { return -5; }
+	memcpy(media64 + lba * 512, src, (size_t) count * 512);
+	return 0;
+}
+int block64_flush(void)
+{
+	assert(locked64);
+	flushes64++;
 	return 0;
 }
 
@@ -114,18 +132,16 @@ static int valid64(void)
 	uint32_t flags;
 
 	CHECK64(stat_size64("/mnt", &flags) == 4096);
-	CHECK64(flags == (FILE_DIRECTORY64 | FILE_READONLY64 | FILE_VOLUME_READONLY64));
+	CHECK64(flags == FILE_DIRECTORY64);
 	CHECK64(open64(&file, "/mnt/hello.txt", 0) == 0 && file.node != NULL);
 	CHECK64(file.ops->read(&file, buffer, 100) == 6 && memcmp(buffer, "hello\n", 6) == 0);
 	CHECK64(file.ops->read(&file, buffer, 100) == 0 && file.ops->sync(&file) == 0);
-	CHECK64(file.ops->write == NULL && file.ops->truncate == NULL);
 	CHECK64(file.ops->seek(&file, -2, 2) == 4 && file.ops->read(&file, buffer, 9) == 2);
 	CHECK64(file.ops->seek(&file, 100, 0) == 100 && file.ops->read(&file, buffer, 9) == 0);
 	CHECK64(file.ops->seek(&file, -101, 1) == -22);
 	vfs_node_put64(file.node);
 	/* Nested names, ".." inside ext2 and out over the mount. */
-	CHECK64(stat_size64("/mnt/dir/../dir/note.txt", &flags) == 5);
-	CHECK64(flags == (FILE_READONLY64 | FILE_VOLUME_READONLY64));
+	CHECK64(stat_size64("/mnt/dir/../dir/note.txt", &flags) == 5 && flags == 0);
 	CHECK64(vfs_chdir64(&cwd, cwd_path, "/mnt/dir") == 0);
 	CHECK64(strcmp(cwd_path, "/mnt/dir") == 0 && open64(&file, "/mnt/dir/note.txt", 0) == 0);
 	CHECK64(file.ops->read_at(&file, buffer, 9, 1) == 4 && memcmp(buffer, "xt2\n", 4) == 0);
@@ -150,10 +166,7 @@ static int valid64(void)
 	CHECK64(file.ops->read_at(&file, buffer, 4096, 5 << 20) == 4096);
 	for (uint32_t i = 0; i < 4096; i++) { CHECK64(buffer[i] == 0); }
 	vfs_node_put64(file.node);
-	/* Read-only and type errors. */
-	CHECK64(open64(&file, "/mnt/hello.txt", FILE_WRITING64) == -30);
-	CHECK64(open64(&file, "/mnt/hello.txt", FILE_WRITING64 | FILE_TRUNCATE64) == -30);
-	CHECK64(open64(&file, "/mnt/new", FILE_WRITING64 | FILE_CREATE64) == -30);
+	/* Type errors. */
 	CHECK64(open64(&file, "/mnt/hello.txt", FILE_WRITING64 | FILE_CREATE64 |
 		FD64_OPEN_EXCL) == -17);
 	CHECK64(open64(&file, "/mnt/missing", 0) == -2 && open64(&file, "/mnt/dir", 0) == -21);
@@ -177,6 +190,210 @@ static int valid64(void)
 	return 0;
 }
 
+/* A volume not cleanly unmounted mounts read-only and is never written. */
+static int readonly64(void)
+{
+	struct UNIX_FILE64 file;
+	uint32_t flags;
+
+	CHECK64(stat_size64("/mnt", &flags) == 4096);
+	CHECK64(flags == (FILE_DIRECTORY64 | FILE_READONLY64 | FILE_VOLUME_READONLY64));
+	CHECK64(stat_size64("/mnt/hello.txt", &flags) == 6);
+	CHECK64(flags == (FILE_READONLY64 | FILE_VOLUME_READONLY64));
+	CHECK64(open64(&file, "/mnt/hello.txt", FILE_WRITING64) == -30);
+	CHECK64(open64(&file, "/mnt/hello.txt", FILE_WRITING64 | FILE_TRUNCATE64) == -30);
+	CHECK64(open64(&file, "/mnt/new", FILE_WRITING64 | FILE_CREATE64) == -30);
+	CHECK64(open64(&file, "/mnt/hello.txt", FILE_WRITING64 | FILE_CREATE64 |
+		FD64_OPEN_EXCL) == -17);
+	CHECK64(open64(&file, "/mnt/hello.txt", 0) == 0);
+	CHECK64(file.ops->write(&file, "x", 1) == -30 && file.ops->truncate(&file, 0) == -30);
+	CHECK64(file.ops->sync(&file) == 0);
+	vfs_node_put64(file.node);
+	CHECK64(vfs_ext2_shutdown64() == 0 && writes64 == 0 && flushes64 == 0);
+	return 0;
+}
+
+static int read_all64(const char *path, uint8_t *buffer, size_t size, int64_t *length)
+{
+	struct UNIX_FILE64 file;
+
+	CHECK64(open64(&file, path, 0) == 0);
+	*length = file.ops->read(&file, buffer, size);
+	vfs_node_put64(file.node);
+	return 0;
+}
+
+/* Overwrite, extend, create, grow a directory, truncate through partial
+ * indirect blocks, fill the volume and free it again, then shut down clean.
+ * test_ext2_64.py checks the result with e2fsck and debugfs.
+ */
+static int write64(void)
+{
+	static uint8_t buffer[1 << 16], back[1 << 16];
+	struct UNIX_FILE64 file, other;
+	char name[201];
+	int64_t length, result;
+	uint32_t flags;
+
+	CHECK64(writes64 == 1 && flushes64 == 1 && media64[1024 + 58] == 0);
+	/* Overwrite in place, then extend across a block with a hole before. */
+	CHECK64(open64(&file, "/mnt/hello.txt", FILE_WRITING64) == 0);
+	CHECK64(file.ops->write(&file, "HELLO", 5) == 5 && file.offset == 5);
+	CHECK64(file.ops->write_at(&file, "0123456789", 10, 4090) == 10 && file.offset == 5);
+	CHECK64(file.ops->seek(&file, 0, 2) == 4100 && file.ops->sync(&file) == 0);
+	vfs_node_put64(file.node);
+	CHECK64(read_all64("/mnt/hello.txt", back, sizeof(back), &length) == 0 && length == 4100);
+	CHECK64(memcmp(back, "HELLO\n", 6) == 0 && memcmp(back + 4090, "0123456789", 10) == 0);
+	for (int i = 6; i < 4090; i++) { CHECK64(back[i] == 0); }
+	/* Create through single indirect blocks. */
+	for (int i = 0; i < (int) sizeof(buffer); i++) {
+		buffer[i] = (uint8_t) (i * 13 + 1);
+	}
+	CHECK64(open64(&file, "/mnt/dir/new.txt", FILE_WRITING64 | FILE_CREATE64 |
+		FD64_OPEN_EXCL) == 0);
+	CHECK64(open64(&other, "/mnt/dir/new.txt", FILE_WRITING64 | FILE_CREATE64 |
+		FD64_OPEN_EXCL) == -17);
+	CHECK64(file.ops->write(&file, buffer, sizeof(buffer)) == (int64_t) sizeof(buffer));
+	CHECK64(file.ops->write(&file, buffer, 70000 - sizeof(buffer)) ==
+		70000 - (int64_t) sizeof(buffer));
+	vfs_node_put64(file.node);
+	CHECK64(stat_size64("/mnt/dir/new.txt", &flags) == 70000 && flags == 0);
+	CHECK64(read_all64("/mnt/dir/new.txt", back, sizeof(back), &length) == 0);
+	CHECK64(length == (int64_t) sizeof(back) && memcmp(back, buffer, sizeof(back)) == 0);
+	/* 30 entries of 208 bytes overflow the root block (19 fit) into a second. */
+	memset(name, 'n', 200);
+	name[200] = '\0';
+	for (int i = 0; i < 30; i++) {
+		char path[256];
+
+		name[0] = (char) ('A' + i);
+		snprintf(path, sizeof(path), "/mnt/%s", name);
+		CHECK64(open64(&file, path, FILE_WRITING64 | FILE_CREATE64 | FD64_OPEN_EXCL) == 0);
+		CHECK64(file.ops->write(&file, name, 1) == 1);
+		vfs_node_put64(file.node);
+	}
+	CHECK64(stat_size64("/mnt", &flags) == 8192 && stat_size64("/mnt/hello.txt", &flags) == 4100);
+	name[0] = 'A' + 29;
+	{
+		char path[256];
+
+		snprintf(path, sizeof(path), "/mnt/%s", name);
+		CHECK64(stat_size64(path, &flags) == 1);
+	}
+	/* Double indirect, then shrink into the first block and grow again:
+	 * the cut tail reads zeros.
+	 */
+	memset(buffer, 0x11, 8192);
+	CHECK64(open64(&file, "/mnt/deep.bin", FILE_WRITING64 | FILE_CREATE64) == 0);
+	CHECK64(file.ops->write(&file, buffer, 8192) == 8192);
+	/* The data buffer still holds 0x11: a new block must not keep it. */
+	CHECK64(file.ops->write_at(&file, "Z", 1, 5 << 20) == 1);
+	CHECK64(file.ops->seek(&file, 0, 2) == (5 << 20) + 1);
+	CHECK64(file.ops->truncate(&file, (5 << 20) + 8) == 0);
+	CHECK64(file.ops->read_at(&file, back, 8, 5 << 20) == 8);
+	CHECK64(memcmp(back, "Z\0\0\0\0\0\0\0", 8) == 0);
+	CHECK64(file.ops->truncate(&file, 4097) == 0 && file.ops->truncate(&file, 10000) == 0);
+	CHECK64(file.ops->read_at(&file, back, 10000, 0) == 10000);
+	for (int i = 0; i < 10000; i++) { CHECK64(back[i] == (i < 4097 ? 0x11 : 0)); }
+	vfs_node_put64(file.node);
+	/* Partial single and double indirect trims. */
+	CHECK64(open64(&file, "/mnt/big.bin", FILE_WRITING64) == 0);
+	CHECK64(file.ops->truncate(&file, 50000) == 0);
+	CHECK64(file.ops->read_at(&file, back, sizeof(back), 0) == 50000);
+	for (int i = 0; i < 50000; i++) { CHECK64(back[i] == (uint8_t) (i * 7)); }
+	vfs_node_put64(file.node);
+	CHECK64(open64(&file, "/mnt/sparse.bin", FILE_WRITING64) == 0);
+	/* Kept data under the double block's boundary child survives the cut. */
+	CHECK64(file.ops->write_at(&file, "keep", 4, (9 << 19) - 2) == 4);
+	CHECK64(file.ops->truncate(&file, 5 << 20) == 0 && file.ops->truncate(&file, 7 << 20) == 0);
+	CHECK64(file.ops->read_at(&file, back, 4, (9 << 19) - 2) == 4 && memcmp(back, "keep", 4) == 0);
+	CHECK64(file.ops->read_at(&file, back, 8, (6 << 20) - 2) == 8);
+	for (int i = 0; i < 8; i++) { CHECK64(back[i] == 0); }
+	vfs_node_put64(file.node);
+	/* O_TRUNC empties. */
+	CHECK64(open64(&file, "/mnt/dir/note.txt", FILE_WRITING64 | FILE_TRUNCATE64) == 0);
+	vfs_node_put64(file.node);
+	CHECK64(stat_size64("/mnt/dir/note.txt", &flags) == 0);
+	/* Fill the volume: a short write, then ENOSPC; truncation frees it all. */
+	CHECK64(open64(&file, "/mnt/fill.bin", FILE_WRITING64 | FILE_CREATE64) == 0);
+	do {
+		result = file.ops->write(&file, buffer, sizeof(buffer));
+	} while (result == (int64_t) sizeof(buffer));
+	CHECK64(result >= 0 && file.ops->write(&file, buffer, 1) == -28);
+	CHECK64(open64(&other, "/mnt/dir/x", FILE_WRITING64 | FILE_CREATE64) == 0);
+	CHECK64(other.ops->write(&other, "x", 1) == -28);
+	vfs_node_put64(other.node);
+	/* A directory that needs a block it cannot get: the new inode unwinds. */
+	for (int i = 0;; i++) {
+		char path[256];
+
+		name[0] = (char) ('A' + i);
+		snprintf(path, sizeof(path), "/mnt/dir/%s", name);
+		result = open64(&other, path, FILE_WRITING64 | FILE_CREATE64);
+		if (result != 0) {
+			CHECK64(result == -28 && i > 10 && i < 30);
+			break;
+		}
+		vfs_node_put64(other.node);
+	}
+	CHECK64(file.ops->truncate(&file, 0) == 0);
+	CHECK64(file.ops->write(&file, buffer, sizeof(buffer)) == (int64_t) sizeof(buffer));
+	CHECK64(file.ops->truncate(&file, 0) == 0);
+	/* Past the 1 GiB limit. */
+	CHECK64(file.ops->write_at(&file, "x", 1, 1 << 30) == -27);
+	CHECK64(file.ops->truncate(&file, (1LL << 30) + 1) == -27);
+	CHECK64(file.ops->truncate(&file, -1) == -22);
+	/* Shutdown marks the volume clean and seals it. */
+	flushes64 = 0;
+	CHECK64(vfs_ext2_shutdown64() == 0 && flushes64 == 1 && media64[1024 + 58] == 1);
+	CHECK64(file.ops->write(&file, "x", 1) == -30 && file.ops->sync(&file) == 0);
+	CHECK64(open64(&other, "/mnt/y", FILE_WRITING64 | FILE_CREATE64) == -30);
+	CHECK64(stat_size64("/mnt/hello.txt", &flags) == 4100 && (flags & FILE_VOLUME_READONLY64));
+	vfs_node_put64(file.node);
+	CHECK64(vfs_ext2_shutdown64() == 0 && flushes64 == 1);
+	return 0;
+}
+
+/* Fail write number `fail_write64` of an allocating write: the call fails or
+ * comes up short, the volume turns read-only with errors recorded, and
+ * shutdown does not claim it clean.
+ */
+static int fail64(void)
+{
+	static uint8_t buffer[14 * 4096];
+	struct UNIX_FILE64 file;
+	uint32_t flags;
+	int64_t result;
+
+	if (fail_write64 == 0) {
+		/* The mount could not mark the volume dirty: it stays read-only. */
+		CHECK64(open64(&file, "/mnt/hello.txt", FILE_WRITING64) == -30);
+		CHECK64(vfs_ext2_shutdown64() == 0 && media64[1024 + 58] == 1);
+		return 0;
+	}
+	memset(buffer, 0x5a, sizeof(buffer));
+	CHECK64(open64(&file, "/mnt/dir/new.txt", FILE_WRITING64 | FILE_CREATE64) == 0 ||
+		writes64 > fail_write64);
+	if (writes64 <= fail_write64) {
+		result = file.ops->write(&file, buffer, sizeof(buffer));
+		if (writes64 <= fail_write64) {
+			/* Past the scenario's last write: tell the runner to stop. */
+			CHECK64(result == (int64_t) sizeof(buffer));
+			vfs_node_put64(file.node);
+			puts("unreached");
+			return 0;
+		}
+		CHECK64(result == -5 || (result >= 0 && result < (int64_t) sizeof(buffer)));
+		CHECK64(file.ops->write(&file, "x", 1) == -5 && file.ops->sync(&file) == -5);
+		CHECK64(file.ops->truncate(&file, 0) == -5);
+		vfs_node_put64(file.node);
+	}
+	CHECK64(open64(&file, "/mnt/hello.txt", FILE_WRITING64) == -5);
+	CHECK64(stat_size64("/mnt/hello.txt", &flags) == 6 && (flags & FILE_VOLUME_READONLY64));
+	CHECK64(vfs_ext2_shutdown64() == 0 && media64[1024 + 58] == 2);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	FILE *image;
@@ -196,6 +413,8 @@ int main(int argc, char **argv)
 	fclose(image);
 	sectors64 = (uint64_t) bytes / 512;
 	if (strchr(argv[2], '=') != NULL) { expected = atoi(strchr(argv[2], '=') + 1); }
+	/* The mount's own dirty-state write is write 0. */
+	if (strncmp(argv[2], "fail=", 5) == 0) { fail_write64 = expected; }
 
 	if (strncmp(argv[2], "mount=", 6) == 0) {
 		CHECK64(vfs_mount64(&fake_mount64, &fake_root64, NULL) == 0);
@@ -207,6 +426,22 @@ int main(int argc, char **argv)
 		CHECK64(vfs_ext2_mount64() == 0 && vfs_ext2_mount64() == -16);
 		if (strcmp(argv[2], "valid") == 0) {
 			CHECK64(valid64() == 0);
+		} else if (strcmp(argv[2], "readonly") == 0) {
+			CHECK64(readonly64() == 0);
+		} else if (strcmp(argv[2], "write") == 0) {
+			CHECK64(write64() == 0);
+		} else if (strncmp(argv[2], "fail=", 5) == 0) {
+			CHECK64(fail64() == 0);
+		} else if (strncmp(argv[2], "alloc=", 6) == 0) {
+			CHECK64(open64(&file, "/mnt/hello.txt", FILE_WRITING64) == 0);
+			CHECK64(file.ops->write_at(&file, "x", 1, 8192) == expected);
+			vfs_node_put64(file.node);
+		} else if (strncmp(argv[2], "create=", 7) == 0) {
+			CHECK64(open64(&file, "/mnt/c", FILE_WRITING64 | FILE_CREATE64) == expected);
+		} else if (strncmp(argv[2], "truncate=", 9) == 0) {
+			CHECK64(open64(&file, "/mnt/big.bin", FILE_WRITING64) == 0);
+			CHECK64(file.ops->truncate(&file, 0) == expected);
+			vfs_node_put64(file.node);
 		} else if (strncmp(argv[2], "lookup=", 7) == 0) {
 			CHECK64(stat_size64("/mnt/hello.txt", &flags) == expected);
 		} else if (strncmp(argv[2], "open=", 5) == 0) {
@@ -221,6 +456,9 @@ int main(int argc, char **argv)
 		}
 	}
 	CHECK64(irq_depth64 == 0 && !locked64);
+	image = fopen(argv[1], "wb");
+	CHECK64(image != NULL && fwrite(media64, 1, (size_t) bytes, image) == (size_t) bytes);
+	CHECK64(fclose(image) == 0);
 	free(media64);
 	return 0;
 }

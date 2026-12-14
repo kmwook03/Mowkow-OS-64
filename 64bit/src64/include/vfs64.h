@@ -169,10 +169,16 @@ int vfs_fat_mount_root64(void);
  */
 int vfs_tmpfs_mount64(void);
 /* Boot, after vfs_tmpfs_mount64(): mount the first MBR slice of type 0x83
- * read-only as ext2 on the "/mnt" directory. ENODEV without such a slice,
- * EINVAL/ENOTSUP/EIO for a superblock outside the supported format, else
- * walk or vfs_mount64() errors. Opens for writing or creation are EROFS.
+ * as ext2 on the "/mnt" directory. ENODEV without such a slice, EINVAL/
+ * ENOTSUP/EIO for a superblock outside the supported format, EBUSY when
+ * mounted, else walk or vfs_mount64() errors. A cleanly unmounted volume is
+ * marked dirty and mounted read-write; any other stays read-only (EROFS).
  */
 int vfs_ext2_mount64(void);
+/* Task context, at shutdown: mark a read-write ext2 clean, flush, and seal
+ * it read-only. 0, also when it was never writable, or EIO (power must stay
+ * on; the volume is left marked with errors for host fsck).
+ */
+int vfs_ext2_shutdown64(void);
 
 #endif
