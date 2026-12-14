@@ -39,9 +39,10 @@ const char *block64_transport(void);
  * -ENOENT for an empty or rejected entry. Fixed after block64_init().
  */
 int block64_slice(unsigned int index, struct BLOCK64_SLICE *out);
-/* Slice-relative I/O, translated to a device LBA exactly once. count 0 is a
- * no-op success; a NULL buffer or a range past the slice or device is
- * -EINVAL, a transfer failure -EIO.
+/* Task context. Slice-relative I/O, translated to a device LBA exactly once.
+ * count 0 is a no-op success; a NULL buffer or a range past the slice or
+ * device is -EINVAL, a transfer failure -EIO. Transfers and flushes are
+ * serialized by a device mutex taken after any filesystem mutex.
  */
 int block64_slice_read(const struct BLOCK64_SLICE *slice, uint64_t lba, uint32_t count,
 	void *dst);
@@ -55,8 +56,9 @@ uint64_t block64_sector_count(void);
    LBA를 검사하거나 전송하지 않는 성공 no-op이다. */
 int block64_read(uint64_t lba, uint32_t count, void *dst);
 int block64_write(uint64_t lba, uint32_t count, const void *src);
-/* Task context, serialized by the filesystem mutex, after software writeback.
- * Returns 0 or a negative errno; an absent durability hook is an error.
+/* Task context, after the caller's software writeback; serialized with
+ * transfers by the device mutex. Returns 0 or a negative errno; an absent
+ * durability hook is an error.
  */
 int block64_flush(void);
 
