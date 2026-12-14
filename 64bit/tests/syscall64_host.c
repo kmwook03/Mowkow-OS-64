@@ -364,6 +364,22 @@ int vfs_chdir64(struct VFS_NODE64 **cwd, char *cwd_path, const char *text)
 	return 0;
 }
 
+/* vfs_change_path64() is covered by ext2_64_host; this records the call. */
+static unsigned int change_op64;
+static char change_target64[FD64_NAME_MAX];
+static int change_calls64, change_error64;
+int vfs_change_path64(struct VFS_NODE64 *cwd, unsigned int op, const char *text,
+	const char *target)
+{
+	assert(cwd == process.cwd && !irq_off64);
+	capture_name64(opened_name, text);
+	change_target64[0] = '\0';
+	if (target != NULL) { capture_name64(change_target64, target); }
+	change_op64 = op;
+	change_calls64++;
+	return change_error64;
+}
+
 /* UNIX paths reach FAT through the VFS; the bridge contract is unchanged,
  * so these forward to the FAT stubs and count which layer was used.
  */
@@ -1836,6 +1852,50 @@ static int test_unix_cwd64(void)
 	return 0;
 }
 
+static int test_unix_names64(void)
+{
+	char *second = (char *) user_buffer + 256;
+
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	change_calls64 = change_error64 = 0;
+	/* MKDIR and RMDIR drop trailing slashes from the kernel snapshot. */
+	memcpy(user_buffer, "d//", 4);
+	CHECK64(call64(UNIX64_SYS_MKDIR, (uintptr_t) user_buffer, 0777, 0, 0, 0) == 0);
+	CHECK64(change_op64 == VFS_MKDIR64 && strcmp(opened_name, "d") == 0 && name_error == 0);
+	CHECK64(change_target64[0] == '\0' && strcmp((char *) user_buffer, "d//") == 0);
+	CHECK64(call64(UNIX64_SYS_RMDIR, (uintptr_t) user_buffer, 0, 0, 0, 0) == 0);
+	CHECK64(change_op64 == VFS_RMDIR64 && strcmp(opened_name, "d") == 0);
+	memcpy(user_buffer, "//", 3);
+	CHECK64(call64(UNIX64_SYS_RMDIR, (uintptr_t) user_buffer, 0, 0, 0, 0) == 0);
+	CHECK64(strcmp(opened_name, "/") == 0);
+	memcpy(user_buffer, "f/", 3);
+	CHECK64(call64(UNIX64_SYS_UNLINK, (uintptr_t) user_buffer, 0, 0, 0, 0) == 0);
+	CHECK64(change_op64 == VFS_UNLINK64 && strcmp(opened_name, "f/") == 0);
+	/* RENAME and LINK snapshot both paths. */
+	memcpy(second, "g", 2);
+	CHECK64(call64(UNIX64_SYS_RENAME, (uintptr_t) user_buffer, (uintptr_t) second, 0, 0, 0) == 0);
+	CHECK64(change_op64 == VFS_RENAME64 && strcmp(opened_name, "f/") == 0);
+	CHECK64(strcmp(change_target64, "g") == 0 && name_error == 0);
+	CHECK64(call64(UNIX64_SYS_LINK, (uintptr_t) user_buffer, (uintptr_t) second, 0, 0, 0) == 0);
+	CHECK64(change_op64 == VFS_LINK64 && strcmp(change_target64, "g") == 0);
+	change_error64 = -18;
+	CHECK64((int64_t) call64(UNIX64_SYS_LINK, (uintptr_t) user_buffer, (uintptr_t) second,
+		0, 0, 0) == -18);
+	/* Bad or empty paths never reach the VFS. */
+	CHECK64((int64_t) call64(UNIX64_SYS_RENAME, (uintptr_t) user_buffer, 0, 0, 0, 0) == -14);
+	CHECK64((int64_t) call64(UNIX64_SYS_UNLINK, 0, 0, 0, 0, 0) == -14);
+	second[0] = '\0';
+	CHECK64((int64_t) call64(UNIX64_SYS_LINK, (uintptr_t) user_buffer, (uintptr_t) second,
+		0, 0, 0) == -2);
+	user_buffer[0] = 0;
+	CHECK64((int64_t) call64(UNIX64_SYS_MKDIR, (uintptr_t) user_buffer, 0, 0, 0, 0) == -2);
+	CHECK64(change_calls64 == 7);
+	CHECK64(held_mutex64 == NULL && !irq_off64 && abi_error == 0 && pins64 == 0);
+	return 0;
+}
+
 static int test_unix_reservation64(void)
 {
 	reset64();
@@ -1935,6 +1995,7 @@ int main(void)
 	CHECK64(test_unix_truncate64() == 0);
 	CHECK64(test_unix_paths_use_vfs64() == 0);
 	CHECK64(test_unix_cwd64() == 0);
+	CHECK64(test_unix_names64() == 0);
 	CHECK64(test_unix_fsync64() == 0);
 	CHECK64(test_unix_pio64() == 0);
 	CHECK64(test_unix_stat64() == 0);

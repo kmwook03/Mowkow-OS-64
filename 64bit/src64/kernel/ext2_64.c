@@ -37,9 +37,10 @@
 #define EXT2_TYPE_MASK64 0xf000U
 #define EXT2_REGULAR64 0x8000U
 #define EXT2_DIRECTORY64 0x4000U
-/* New files: regular, 0644. Directory entry file type 1 is regular. */
+/* New files are 0644, new directories 0755. */
 #define EXT2_NEW_FILE_MODE64 (EXT2_REGULAR64 | 0644U)
-#define EXT2_ENTRY_REGULAR64 1U
+#define EXT2_NEW_DIR_MODE64 (EXT2_DIRECTORY64 | 0755U)
+#define EXT2_LINK_MAX64 32000U
 /* s_state: cleanly unmounted, or errors seen. 0 means mounted read-write. */
 #define EXT2_STATE_CLEAN64 1U
 #define EXT2_STATE_ERRORS64 2U
@@ -59,15 +60,34 @@ struct EXT2_NODE64 {
 	uint32_t ino;
 };
 
+/* A directory record: its inode (0 when absent), block, offset, and the
+ * offset of the record before it in that block (its own when first).
+ */
+struct EXT2_PLACE64 {
+	uint32_t ino;
+	uint32_t block;
+	uint32_t offset;
+	uint32_t previous;
+};
+
 static int ext2_lookup64(struct VFS_NODE64 *dir, const char *name,
 	struct VFS_NODE64 **out);
 static int ext2_stat64(struct VFS_NODE64 *node, struct FILE_INFO64 *info);
 static int ext2_open64(struct VFS_NODE64 *dir, const char *name, unsigned int flags,
 	struct UNIX_FILE64 *file);
+static int ext2_mkdir64(struct VFS_NODE64 *dir, const char *name);
+static int ext2_remove64(struct VFS_NODE64 *dir, const char *name, int directory);
+static int ext2_link64(struct VFS_NODE64 *node, struct VFS_NODE64 *dir, const char *name);
+static int ext2_rename64(struct VFS_NODE64 *dir, const char *name, struct VFS_NODE64 *to,
+	const char *target);
 static const struct VFS_NODE_OPS64 ext2_ops64 = {
 	.lookup = ext2_lookup64,
 	.stat = ext2_stat64,
 	.open = ext2_open64,
+	.mkdir = ext2_mkdir64,
+	.remove = ext2_remove64,
+	.link = ext2_link64,
+	.rename = ext2_rename64,
 };
 
 static int64_t ext2_read64(struct UNIX_FILE64 *file, void *buffer, size_t size);
@@ -115,6 +135,11 @@ static const uint8_t ext2_zero64[EXT2_BLOCK64];
 
 static struct VFS_MOUNT64 ext2_mount64;
 static struct EXT2_NODE64 ext2_nodes64[EXT2_NODES64];
+/* Files unlinked while a node still named them, freed by reap64() under the
+ * mutex once none does. Each orphan kept past a reap holds its own node
+ * slot, and one operation adds at most one more.
+ */
+static uint32_t ext2_orphans64[EXT2_NODES64 + 1];
 /* Permanently owned here, so its count never reaches zero. */
 static struct EXT2_NODE64 ext2_root64 = {
 	.node = {
@@ -668,19 +693,24 @@ static int record_valid64(const uint8_t *block, uint32_t offset)
 		le32(record) <= ext2_inodes64;
 }
 
-/* Find `name` in directory inode `dir`: inode number or 0. Caller holds the
- * mutex.
+static int dot64(const uint8_t *record)
+{
+	return record[8] == '.' && (record[6] == 1 || (record[6] == 2 && record[9] == '.'));
+}
+
+/* Find `name` in directory inode `dir`, or with NULL any entry but "." and
+ * "..". place->ino is 0 when there is none. Caller holds the mutex.
  */
-static int find_entry64(uint32_t dir, const char *name, uint32_t *ino)
+static int find_entry64(uint32_t dir, const char *name, struct EXT2_PLACE64 *place)
 {
 	struct EXT2_INODE64 inode;
-	size_t length = strlen(name);
+	size_t length = name != NULL ? strlen(name) : 0;
 	int status = read_inode64(dir, &inode);
 
 	if (status != 0) { return status; }
-	*ino = 0;
+	place->ino = 0;
 	for (uint32_t index = 0; index < inode.size / EXT2_BLOCK64; index++) {
-		uint32_t block;
+		uint32_t block, previous = 0;
 
 		status = map_block64(&inode, index, &block);
 		/* A directory has no holes. */
@@ -690,20 +720,58 @@ static int find_entry64(uint32_t dir, const char *name, uint32_t *ino)
 			const uint8_t *record = ext2_data64 + offset;
 
 			if (!record_valid64(ext2_data64, offset)) { return -5; }
-			if (le32(record) != 0 && record[6] == length &&
-				memcmp(record + 8, name, length) == 0) {
-				*ino = le32(record);
+			if (le32(record) != 0 && (name != NULL ? record[6] == length &&
+				memcmp(record + 8, name, length) == 0 : !dot64(record))) {
+				*place = (struct EXT2_PLACE64) {le32(record), block, offset, previous};
 				return 0;
 			}
+			previous = offset;
 		}
 	}
 	return 0;
 }
 
+/* Directory entry file type, when the FILETYPE feature stores one; without
+ * it the byte is the high half of the name length.
+ */
+static uint8_t entry_type64(uint16_t mode)
+{
+	if (!(le32(ext2_super64 + 96) & 2U)) { return 0; }
+	return (mode & EXT2_TYPE_MASK64) == EXT2_DIRECTORY64 ? 2 : 1;
+}
+
+/* Point the record find_entry64() found at `ino`. */
+static int set_entry64(const struct EXT2_PLACE64 *place, uint32_t ino, uint8_t type)
+{
+	int status = read_block64(place->block, ext2_data64);
+
+	if (status != 0) { return status; }
+	put32(ext2_data64 + place->offset, ino);
+	ext2_data64[place->offset + 7] = type;
+	return write_block64(place->block, ext2_data64);
+}
+
+/* Drop the record find_entry64() found: the record before absorbs it, or a
+ * block's first record just loses its inode.
+ */
+static int remove_entry64(const struct EXT2_PLACE64 *place)
+{
+	uint8_t *record = ext2_data64 + place->offset, *before = ext2_data64 + place->previous;
+	int status = read_block64(place->block, ext2_data64);
+
+	if (status != 0) { return status; }
+	if (place->previous == place->offset) {
+		put32(record, 0);
+	} else {
+		put16(before + 4, (uint16_t) (le16(before + 4) + le16(record + 4)));
+	}
+	return write_block64(place->block, ext2_data64);
+}
+
 /* Add `name` -> `ino` to directory `dir` (the caller checked the name is
  * absent): into the first record with room, else into a new last block.
  */
-static int add_entry64(uint32_t dir, const char *name, uint32_t ino)
+static int add_entry64(uint32_t dir, const char *name, uint32_t ino, uint8_t type)
 {
 	struct EXT2_INODE64 inode;
 	uint8_t length = (uint8_t) strlen(name);
@@ -726,7 +794,7 @@ static int add_entry64(uint32_t dir, const char *name, uint32_t ino)
 			put32(entry, ino);
 			put16(entry + 4, (uint16_t) (span - used));
 			entry[6] = length;
-			entry[7] = EXT2_ENTRY_REGULAR64;
+			entry[7] = type;
 			memcpy(entry + 8, name, length);
 			return write_block64(block, ext2_data64);
 		}
@@ -740,7 +808,7 @@ static int add_entry64(uint32_t dir, const char *name, uint32_t ino)
 		put32(ext2_data64, ino);
 		put16(ext2_data64 + 4, EXT2_BLOCK64);
 		ext2_data64[6] = length;
-		ext2_data64[7] = EXT2_ENTRY_REGULAR64;
+		ext2_data64[7] = type;
 		memcpy(ext2_data64 + 8, name, length);
 		status = write_block64(block, ext2_data64);
 		if (status == 0) { status = slot_set64(&inode, parent, slot, block); }
@@ -767,7 +835,9 @@ static int create64(uint32_t dir, const char *name, uint32_t *ino)
 
 	if (status != 0) { return status; }
 	status = write_inode64(&inode, 1);
-	if (status == 0) { status = add_entry64(dir, name, inode.ino); }
+	if (status == 0) {
+		status = add_entry64(dir, name, inode.ino, entry_type64(EXT2_NEW_FILE_MODE64));
+	}
 	if (status != 0) {
 		inode.mode = 0;
 		inode.links = 0;
@@ -775,6 +845,101 @@ static int create64(uint32_t dir, const char *name, uint32_t *ino)
 		return status;
 	}
 	*ino = inode.ino;
+	return 0;
+}
+
+/* Add `delta` to inode `ino`'s link count and store it in *inode. A name
+ * never comes back to an inode that lost its last one (ENOENT).
+ */
+static int relink64(uint32_t ino, int delta, struct EXT2_INODE64 *inode)
+{
+	int status = read_inode64(ino, inode);
+
+	if (status != 0) { return status; }
+	if (delta > 0 && inode->links == 0) { return -2; }
+	if (delta > 0 && inode->links >= EXT2_LINK_MAX64) { return -31; }
+	if (delta < 0 && inode->links == 0) { return -5; }
+	inode->links = (uint16_t) (inode->links + delta);
+	return write_inode64(inode, 0);
+}
+
+/* Directory count in the descriptor of `ino`'s group; e2fsck checks it. */
+static int dirs64(uint32_t ino, int delta)
+{
+	uint32_t group = (ino - 1) / ext2_inodes_per_group64;
+	uint8_t *descriptor;
+	int status = group64(group, &descriptor);
+
+	if (status != 0) { return status; }
+	put16(descriptor + 16, (uint16_t) (le16(descriptor + 16) + delta));
+	return write_block64(1 + group / 128, ext2_meta64);
+}
+
+/* Free an inode with no name and no node left: blocks, the inode, its bit. */
+static int destroy64(struct EXT2_INODE64 *inode)
+{
+	int directory = (inode->mode & EXT2_TYPE_MASK64) == EXT2_DIRECTORY64;
+	int status = truncate_locked64(inode, 0);
+
+	if (status == 0) {
+		inode->mode = 0;
+		inode->links = 0;
+		status = write_inode64(inode, 1);
+	}
+	if (status == 0) { status = free64(1, inode->ino); }
+	return status == 0 && directory ? dirs64(inode->ino, -1) : status;
+}
+
+/* Whether a node names `ino`: an open file, a working directory or a walk. */
+static int busy64(uint32_t ino)
+{
+	int busy = 0;
+	uint64_t irq = platform_irq_save64();
+
+	for (size_t i = 0; i < EXT2_NODES64; i++) {
+		if (ext2_nodes64[i].node.references != 0 && ext2_nodes64[i].ino == ino) { busy = 1; }
+	}
+	platform_irq_restore64(irq);
+	return busy;
+}
+
+/* A file lost a name: free it once it has none and no node names it,
+ * else leave it to reap64().
+ */
+static int drop64(struct EXT2_INODE64 *inode)
+{
+	if (inode->links != 0) { return 0; }
+	if (!busy64(inode->ino)) { return destroy64(inode); }
+	for (size_t i = 0;; i++) {
+		if (ext2_orphans64[i] == 0) {
+			ext2_orphans64[i] = inode->ino;
+			return 0;
+		}
+	}
+}
+
+/* Free the orphans no node names any more, or all of them at shutdown. A
+ * failed volume keeps them for host fsck.
+ */
+static void reap64(int all)
+{
+	for (size_t i = 0; i < EXT2_NODES64 + 1 && writable_status64() == 0; i++) {
+		struct EXT2_INODE64 inode;
+		uint32_t ino = ext2_orphans64[i];
+
+		if (ino == 0 || (!all && busy64(ino))) { continue; }
+		ext2_orphans64[i] = 0;
+		if (read_inode64(ino, &inode) != 0 || destroy64(&inode) != 0) { (void) fail64(); }
+	}
+}
+
+/* Every operation after the mount: take the mutex, then reap, since a node
+ * is released where nothing may sleep.
+ */
+static int lock64(void)
+{
+	if (mutex64_lock(&ext2_mutex64) != 0) { return -5; }
+	reap64(0);
 	return 0;
 }
 
@@ -804,12 +969,12 @@ static struct EXT2_NODE64 *node_for64(uint32_t ino, uint16_t mode)
 static int lookup_locked64(struct VFS_NODE64 *dir, const char *name, struct EXT2_NODE64 **out)
 {
 	struct EXT2_INODE64 inode;
-	uint32_t ino;
-	int status = find_entry64(((struct EXT2_NODE64 *) dir)->ino, name, &ino);
+	struct EXT2_PLACE64 place;
+	int status = find_entry64(((struct EXT2_NODE64 *) dir)->ino, name, &place);
 
-	if (status == 0 && ino == 0) { status = -2; }
-	if (status == 0) { status = read_inode64(ino, &inode); }
-	if (status == 0 && (*out = node_for64(ino, inode.mode)) == NULL) { status = -23; }
+	if (status == 0 && place.ino == 0) { status = -2; }
+	if (status == 0) { status = read_inode64(place.ino, &inode); }
+	if (status == 0 && (*out = node_for64(place.ino, inode.mode)) == NULL) { status = -23; }
 	return status;
 }
 
@@ -819,7 +984,7 @@ static int ext2_lookup64(struct VFS_NODE64 *dir, const char *name,
 	struct EXT2_NODE64 *node;
 	int status;
 
-	if (mutex64_lock(&ext2_mutex64) != 0) { return -5; }
+	if (lock64() != 0) { return -5; }
 	status = lookup_locked64(dir, name, &node);
 	(void) mutex64_unlock(&ext2_mutex64);
 	if (status == 0) { *out = &node->node; }
@@ -831,7 +996,7 @@ static int ext2_stat64(struct VFS_NODE64 *node, struct FILE_INFO64 *info)
 	struct EXT2_INODE64 inode;
 	int status, writable;
 
-	if (mutex64_lock(&ext2_mutex64) != 0) { return -5; }
+	if (lock64() != 0) { return -5; }
 	status = read_inode64(((struct EXT2_NODE64 *) node)->ino, &inode);
 	writable = ext2_writable64;
 	(void) mutex64_unlock(&ext2_mutex64);
@@ -855,7 +1020,7 @@ static int ext2_open64(struct VFS_NODE64 *dir, const char *name, unsigned int fl
 
 	if ((flags & ~15U) || ((flags & 3U) && !(flags & FILE_WRITING64)) ||
 		((flags & FD64_OPEN_EXCL) && !(flags & FILE_CREATE64))) { return -22; }
-	if (mutex64_lock(&ext2_mutex64) != 0) { return -5; }
+	if (lock64() != 0) { return -5; }
 	status = lookup_locked64(dir, name, &node);
 	if (status == -2 && (flags & FILE_CREATE64)) {
 		uint32_t ino;
@@ -882,13 +1047,238 @@ static int ext2_open64(struct VFS_NODE64 *dir, const char *name, unsigned int fl
 	return 0;
 }
 
+static uint32_t ino64(struct VFS_NODE64 *node)
+{
+	return ((struct EXT2_NODE64 *) node)->ino;
+}
+
+/* Whether `inode` may lose its name to rmdir (`directory`) or unlink:
+ * ENOTDIR, EISDIR, ENOTEMPTY, or EBUSY for a directory a node still names.
+ */
+static int removable64(const struct EXT2_INODE64 *inode, int directory)
+{
+	struct EXT2_PLACE64 any;
+	int status;
+
+	if (((inode->mode & EXT2_TYPE_MASK64) == EXT2_DIRECTORY64) != directory) {
+		return directory ? -20 : -21;
+	}
+	if (!directory) { return 0; }
+	status = find_entry64(inode->ino, NULL, &any);
+	if (status == 0 && any.ino != 0) { status = -39; }
+	return status == 0 && busy64(inode->ino) ? -16 : status;
+}
+
+/* EINVAL when directory `dir` is `ino` or lies below it. */
+static int below64(uint32_t dir, uint32_t ino)
+{
+	struct EXT2_PLACE64 up;
+
+	/* Each step climbs a level; a ".." cycle is corruption. */
+	for (uint32_t steps = 0; steps < ext2_inodes64; steps++) {
+		int status;
+
+		if (dir == ino) { return -22; }
+		if (dir == EXT2_ROOT_INO64) { return 0; }
+		status = find_entry64(dir, "..", &up);
+		if (status != 0) { return status; }
+		if (up.ino == 0) { return -5; }
+		dir = up.ino;
+	}
+	return -5;
+}
+
+/* Counts go up before a name appears and down after it is gone, and an
+ * inode is freed only after its last name: a failed write leaves a leak
+ * or, mid-rename, a second name for host fsck to count, never a name on a
+ * free inode. ENOSPC and EMLINK unwind; a failure after the first name
+ * change fails the volume.
+ */
+static int mkdir_locked64(uint32_t parent, const char *name)
+{
+	struct EXT2_INODE64 inode = {
+		.mode = EXT2_NEW_DIR_MODE64,
+		.links = 2,
+		.sectors = EXT2_SECTORS64,
+		.size = EXT2_BLOCK64,
+	};
+	struct EXT2_INODE64 up;
+	struct EXT2_PLACE64 place;
+	uint8_t type = entry_type64(EXT2_NEW_DIR_MODE64);
+	int status = writable_status64();
+
+	if (status == 0) { status = find_entry64(parent, name, &place); }
+	if (status == 0 && place.ino != 0) { status = -17; }
+	if (status == 0) { status = relink64(parent, 1, &up); }
+	if (status != 0) { return status; }
+	status = alloc64(1, &inode.ino);
+	if (status == 0) {
+		status = alloc64(0, &inode.block[0]);
+		if (status != 0) { (void) free64(1, inode.ino); }
+	}
+	if (status == 0) {
+		/* "." and "..", the block's only records. */
+		memset(ext2_data64, 0, EXT2_BLOCK64);
+		put32(ext2_data64, inode.ino);
+		put16(ext2_data64 + 4, 12);
+		ext2_data64[6] = 1;
+		ext2_data64[7] = type;
+		ext2_data64[8] = '.';
+		put32(ext2_data64 + 12, parent);
+		put16(ext2_data64 + 16, EXT2_BLOCK64 - 12);
+		ext2_data64[18] = 2;
+		ext2_data64[19] = type;
+		memcpy(ext2_data64 + 20, "..", 2);
+		status = write_block64(inode.block[0], ext2_data64);
+		if (status == 0) { status = write_inode64(&inode, 1); }
+		if (status == 0) { status = dirs64(inode.ino, 1); }
+		if (status == 0) {
+			status = add_entry64(parent, name, inode.ino, type);
+			if (status != 0) { (void) destroy64(&inode); }
+		}
+	}
+	if (status != 0) { (void) relink64(parent, -1, &up); }
+	return status;
+}
+
+static int remove_locked64(uint32_t parent, const char *name, int directory)
+{
+	struct EXT2_INODE64 inode, up;
+	struct EXT2_PLACE64 place;
+	int status = writable_status64();
+
+	if (status == 0) { status = find_entry64(parent, name, &place); }
+	if (status == 0 && place.ino == 0) { status = -2; }
+	if (status == 0) { status = read_inode64(place.ino, &inode); }
+	if (status == 0) { status = removable64(&inode, directory); }
+	if (status != 0) { return status; }
+	status = remove_entry64(&place);
+	if (status == 0 && directory) {
+		status = relink64(parent, -1, &up);
+		if (status == 0) { status = destroy64(&inode); }
+	} else if (status == 0) {
+		status = relink64(inode.ino, -1, &inode);
+		if (status == 0) { status = drop64(&inode); }
+	}
+	return status != 0 ? fail64() : 0;
+}
+
+static int link_locked64(uint32_t ino, uint32_t parent, const char *name)
+{
+	struct EXT2_INODE64 inode;
+	struct EXT2_PLACE64 place;
+	int status = writable_status64();
+
+	if (status == 0) { status = find_entry64(parent, name, &place); }
+	if (status == 0 && place.ino != 0) { status = -17; }
+	if (status == 0) { status = relink64(ino, 1, &inode); }
+	if (status != 0) { return status; }
+	status = add_entry64(parent, name, ino, entry_type64(inode.mode));
+	if (status != 0) { (void) relink64(ino, -1, &inode); }
+	return status;
+}
+
+/* The new name lands before the old one goes: a crash leaves two names,
+ * never none. A moved directory's ".." and both parents' counts follow.
+ */
+static int rename_locked64(uint32_t from, const char *name, uint32_t into, const char *target)
+{
+	struct EXT2_INODE64 moved, old, up;
+	struct EXT2_PLACE64 source, place;
+	int status = writable_status64(), directory, grow;
+
+	if (status == 0) { status = find_entry64(from, name, &source); }
+	if (status == 0 && source.ino == 0) { status = -2; }
+	if (status == 0) { status = read_inode64(source.ino, &moved); }
+	if (status != 0) { return status; }
+	directory = (moved.mode & EXT2_TYPE_MASK64) == EXT2_DIRECTORY64;
+	grow = directory && from != into;
+	if (grow) { status = below64(into, source.ino); }
+	if (status == 0) { status = find_entry64(into, target, &place); }
+	/* Another name of the same file: nothing to do. */
+	if (status != 0 || place.ino == source.ino) { return status; }
+	if (place.ino != 0) {
+		status = read_inode64(place.ino, &old);
+		if (status == 0) { status = removable64(&old, directory); }
+	}
+	if (status == 0 && grow) { status = relink64(into, 1, &up); }
+	if (status != 0) { return status; }
+	status = place.ino != 0 ? set_entry64(&place, moved.ino, entry_type64(moved.mode)) :
+		add_entry64(into, target, moved.ino, entry_type64(moved.mode));
+	if (status != 0) {
+		if (grow) { (void) relink64(into, -1, &up); }
+		return status;
+	}
+	/* Adding may have split the record before the old name: find it again. */
+	status = find_entry64(from, name, &source);
+	if (status == 0) { status = source.ino == moved.ino ? remove_entry64(&source) : -5; }
+	if (status == 0 && grow) {
+		status = find_entry64(moved.ino, "..", &source);
+		if (status == 0 && source.ino != from) { status = -5; }
+		if (status == 0) { status = set_entry64(&source, into, entry_type64(moved.mode)); }
+		if (status == 0) { status = relink64(from, -1, &up); }
+	}
+	if (status == 0 && place.ino != 0 && directory) {
+		/* The replaced directory's ".." counted in `into`. */
+		status = relink64(into, -1, &up);
+		if (status == 0) { status = destroy64(&old); }
+	} else if (status == 0 && place.ino != 0) {
+		status = relink64(old.ino, -1, &old);
+		if (status == 0) { status = drop64(&old); }
+	}
+	return status != 0 ? fail64() : 0;
+}
+
+static int ext2_mkdir64(struct VFS_NODE64 *dir, const char *name)
+{
+	int status = lock64();
+
+	if (status != 0) { return status; }
+	status = mkdir_locked64(ino64(dir), name);
+	(void) mutex64_unlock(&ext2_mutex64);
+	return status;
+}
+
+static int ext2_remove64(struct VFS_NODE64 *dir, const char *name, int directory)
+{
+	int status = lock64();
+
+	if (status != 0) { return status; }
+	status = remove_locked64(ino64(dir), name, directory);
+	(void) mutex64_unlock(&ext2_mutex64);
+	return status;
+}
+
+static int ext2_link64(struct VFS_NODE64 *node, struct VFS_NODE64 *dir, const char *name)
+{
+	int status;
+
+	if (node->type == VFS_NODE_DIR64) { return -1; }
+	status = lock64();
+	if (status != 0) { return status; }
+	status = link_locked64(ino64(node), ino64(dir), name);
+	(void) mutex64_unlock(&ext2_mutex64);
+	return status;
+}
+
+static int ext2_rename64(struct VFS_NODE64 *dir, const char *name, struct VFS_NODE64 *to,
+	const char *target)
+{
+	int status = lock64();
+
+	if (status != 0) { return status; }
+	status = rename_locked64(ino64(dir), name, ino64(to), target);
+	(void) mutex64_unlock(&ext2_mutex64);
+	return status;
+}
+
 static int64_t read_file64(struct UNIX_FILE64 *file, void *buffer, size_t size,
 	int64_t offset)
 {
 	struct EXT2_INODE64 inode;
 	int64_t result;
 
-	if (mutex64_lock(&ext2_mutex64) != 0) { return -5; }
+	if (lock64() != 0) { return -5; }
 	result = read_inode64(((struct EXT2_NODE64 *) file->node)->ino, &inode);
 	if (result == 0) { result = read_data64(&inode, buffer, size, (uint64_t) offset); }
 	(void) mutex64_unlock(&ext2_mutex64);
@@ -911,7 +1301,7 @@ static int64_t write_file64(struct UNIX_FILE64 *file, const void *buffer, size_t
 	if ((uint64_t) offset >= EXT2_FILE_MAX64 || size > EXT2_FILE_MAX64 - (uint64_t) offset) {
 		return -27;
 	}
-	if (mutex64_lock(&ext2_mutex64) != 0) { return -5; }
+	if (lock64() != 0) { return -5; }
 	result = writable_status64();
 	if (result == 0) { result = read_inode64(((struct EXT2_NODE64 *) file->node)->ino, &inode); }
 	if (result == 0) {
@@ -981,7 +1371,7 @@ static int ext2_truncate64(struct UNIX_FILE64 *file, int64_t size)
 
 	if (size < 0) { return -22; }
 	if ((uint64_t) size > EXT2_FILE_MAX64) { return -27; }
-	if (mutex64_lock(&ext2_mutex64) != 0) { return -5; }
+	if (lock64() != 0) { return -5; }
 	status = writable_status64();
 	if (status == 0) { status = read_inode64(((struct EXT2_NODE64 *) file->node)->ino, &inode); }
 	if (status == 0) { status = truncate_locked64(&inode, (uint64_t) size); }
@@ -997,7 +1387,7 @@ static int ext2_sync64(struct UNIX_FILE64 *file)
 	int status;
 
 	(void) file;
-	if (mutex64_lock(&ext2_mutex64) != 0) { return -5; }
+	if (lock64() != 0) { return -5; }
 	status = writable_status64();
 	if (status == 0) { status = block64_flush(); }
 	(void) mutex64_unlock(&ext2_mutex64);
@@ -1083,6 +1473,8 @@ int vfs_ext2_shutdown64(void)
 	int status;
 
 	if (mutex64_lock(&ext2_mutex64) != 0) { return -5; }
+	/* A file still open loses its data now; the seal refuses its writes. */
+	reap64(1);
 	status = writable_status64();
 	if (status == 0) {
 		put16(ext2_super64 + 58, EXT2_STATE_CLEAN64);

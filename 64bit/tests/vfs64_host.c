@@ -53,7 +53,10 @@ static struct VFS_NODE64 *root_a64, *root_b64;
 static int fake_lookup64(struct VFS_NODE64 *dir, const char *name,
 	struct VFS_NODE64 **out);
 static void fake_release64(struct VFS_NODE64 *node);
-static const struct VFS_NODE_OPS64 fake_ops64 = {fake_lookup64, NULL, fake_release64, NULL};
+static const struct VFS_NODE_OPS64 fake_ops64 = {
+	.lookup = fake_lookup64,
+	.release = fake_release64,
+};
 
 static struct VFS_NODE64 *make64(struct VFS_MOUNT64 *mount, const struct FAKE_ENTRY64 *entry)
 {

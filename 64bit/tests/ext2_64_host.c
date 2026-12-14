@@ -1,6 +1,7 @@
 /* ext2_64.c over a real mke2fs image: ext2_64_host IMAGE CASE.
- * CASE is valid, readonly, write, fail=<write number>, or "<step>=<errno>"
- * with step mount, lookup, read, open, alloc, create or truncate. The image is written back so
+ * CASE is valid, readonly, write, names, fail=<write number>,
+ * namefail=<write number>, or "<step>=<errno>" with step mount, lookup,
+ * read, open, alloc, create or truncate. The image is written back so
  * test_ext2_64.py can run e2fsck and debugfs on the result.
  */
 #include <assert.h>
@@ -354,6 +355,192 @@ static int write64(void)
 	return 0;
 }
 
+static int op64(unsigned int op, const char *path, const char *target)
+{
+	return vfs_change_path64(NULL, op, path, target);
+}
+
+static uint32_t free_count64(int inodes)
+{
+	const uint8_t *count = media64 + 1024 + (inodes ? 16 : 12);
+
+	return (uint32_t) count[0] | (uint32_t) count[1] << 8 | (uint32_t) count[2] << 16 |
+		(uint32_t) count[3] << 24;
+}
+
+/* mkdir, link, unlink and rmdir, rename of files and directories, files
+ * unlinked or replaced while open, then shutdown. test_ext2_64.py checks
+ * the tree with e2fsck and debugfs.
+ */
+static int names64(void)
+{
+	static uint8_t buffer[1 << 16];
+	struct UNIX_FILE64 file, other;
+	struct VFS_NODE64 *cwd = NULL;
+	struct FILE_INFO64 info, parent;
+	char cwd_path[VFS_PATH_MAX64] = "";
+	uint32_t flags, inodes, blocks;
+	int64_t length, result;
+
+	CHECK64(op64(VFS_MKDIR64, "/mnt/a", NULL) == 0 && op64(VFS_MKDIR64, "/mnt/a/b", NULL) == 0);
+	CHECK64(stat_size64("/mnt/a/b", &flags) == 4096 && flags == FILE_DIRECTORY64);
+	CHECK64(vfs_stat_path64(NULL, "/mnt/a/b/../..", &info) == 0);
+	CHECK64(info.identity64 == (1ULL << 62 | 2));
+	CHECK64(op64(VFS_MKDIR64, "/mnt/a", NULL) == -17);
+	CHECK64(op64(VFS_MKDIR64, "/mnt/hello.txt", NULL) == -17);
+	CHECK64(op64(VFS_MKDIR64, "/mnt/missing/x", NULL) == -2);
+	CHECK64(op64(VFS_MKDIR64, "/mnt/.", NULL) == -17 && op64(VFS_MKDIR64, "/x", NULL) == -95);
+	/* A second name for a file, never a directory, on the same mount. */
+	CHECK64(op64(VFS_LINK64, "/mnt/hello.txt", "/mnt/a/h") == 0);
+	CHECK64(op64(VFS_LINK64, "/mnt/hello.txt", "/mnt/a/h") == -17);
+	CHECK64(op64(VFS_LINK64, "/mnt/hello.txt", "/mnt/a/") == -17);
+	CHECK64(op64(VFS_LINK64, "/mnt/a", "/mnt/a2") == -1);
+	CHECK64(op64(VFS_LINK64, "/mnt/hello.txt", "/x") == -18);
+	CHECK64(op64(VFS_LINK64, "/mnt/big.bin", "/mnt/big2") == 0);
+	/* The data stays under the other name. */
+	CHECK64(op64(VFS_UNLINK64, "/mnt/hello.txt", NULL) == 0);
+	CHECK64(stat_size64("/mnt/hello.txt", &flags) == -2);
+	CHECK64(read_all64("/mnt/a/h", buffer, sizeof(buffer), &length) == 0 && length == 6);
+	CHECK64(memcmp(buffer, "hello\n", 6) == 0);
+	CHECK64(op64(VFS_UNLINK64, "/mnt/hello.txt", NULL) == -2);
+	CHECK64(op64(VFS_UNLINK64, "/mnt/a", NULL) == -21 && op64(VFS_UNLINK64, "/mnt/", NULL) == -21);
+	CHECK64(op64(VFS_RMDIR64, "/mnt/a/h", NULL) == -20 && op64(VFS_RMDIR64, "/mnt/a", NULL) == -39);
+	CHECK64(op64(VFS_RMDIR64, "/mnt/a/b/.", NULL) == -22);
+	/* A symlink waits for VFS support; the fake "/" has no name operations. */
+	CHECK64(op64(VFS_UNLINK64, "/mnt/link", NULL) == -95 && op64(VFS_UNLINK64, "/mnt", NULL) == -95);
+	/* A working directory is busy. */
+	CHECK64(vfs_chdir64(&cwd, cwd_path, "/mnt/a/b") == 0);
+	CHECK64(op64(VFS_RMDIR64, "/mnt/a/b", NULL) == -16);
+	vfs_node_put64(cwd);
+	CHECK64(op64(VFS_RMDIR64, "/mnt/a/b", NULL) == 0 && stat_size64("/mnt/a/b", &flags) == -2);
+	/* Files across directories and over a file; a second name of the same
+	 * file is left alone.
+	 */
+	CHECK64(op64(VFS_RENAME64, "/mnt/a/h", "/mnt/dir/h2") == 0);
+	CHECK64(stat_size64("/mnt/a/h", &flags) == -2 && stat_size64("/mnt/dir/h2", &flags) == 6);
+	CHECK64(op64(VFS_RENAME64, "/mnt/dir/h2", "/mnt/dir/note.txt") == 0);
+	CHECK64(op64(VFS_RENAME64, "/mnt/dir/note.txt", "/mnt/dir/note.txt") == 0);
+	CHECK64(op64(VFS_RENAME64, "/mnt/big.bin", "/mnt/big2") == 0);
+	CHECK64(stat_size64("/mnt/big.bin", &flags) == 70000);
+	CHECK64(read_all64("/mnt/dir/note.txt", buffer, sizeof(buffer), &length) == 0);
+	CHECK64(length == 6 && memcmp(buffer, "hello\n", 6) == 0);
+	CHECK64(op64(VFS_RENAME64, "/mnt/missing", "/mnt/z") == -2);
+	CHECK64(op64(VFS_RENAME64, "/mnt/a", "/x") == -18 && op64(VFS_RENAME64, "/mnt/a", "/mnt/") == -22);
+	/* Directories: across parents (".." follows), into themselves, over
+	 * files and over empty and full directories.
+	 */
+	CHECK64(op64(VFS_MKDIR64, "/mnt/a/d", NULL) == 0 && op64(VFS_MKDIR64, "/mnt/e", NULL) == 0);
+	CHECK64(op64(VFS_RENAME64, "/mnt/a/d", "/mnt/e/d") == 0);
+	CHECK64(vfs_stat_path64(NULL, "/mnt/e/d/..", &info) == 0);
+	CHECK64(vfs_stat_path64(NULL, "/mnt/e", &parent) == 0 && info.identity64 == parent.identity64);
+	CHECK64(op64(VFS_RENAME64, "/mnt/e", "/mnt/e/d/x") == -22);
+	CHECK64(op64(VFS_RENAME64, "/mnt/e", "/mnt/e/x") == -22);
+	CHECK64(op64(VFS_RENAME64, "/mnt/dir/note.txt", "/mnt/e") == -21);
+	CHECK64(op64(VFS_RENAME64, "/mnt/e", "/mnt/dir/note.txt") == -20);
+	CHECK64(op64(VFS_RENAME64, "/mnt/a", "/mnt/e") == -39);
+	CHECK64(op64(VFS_MKDIR64, "/mnt/f", NULL) == 0 && op64(VFS_RENAME64, "/mnt/e", "/mnt/f") == 0);
+	CHECK64(stat_size64("/mnt/e", &flags) == -2 && stat_size64("/mnt/f/d", &flags) == 4096);
+	CHECK64(op64(VFS_RENAME64, "/mnt/f/d", "/mnt/a") == 0);
+	CHECK64(vfs_stat_path64(NULL, "/mnt/a/..", &info) == 0 && info.identity64 == (1ULL << 62 | 2));
+	/* The new name splits the record before the old one: x1's slack, left
+	 * by x2, takes y, and x3 must merge into y, not x1.
+	 */
+	CHECK64(op64(VFS_MKDIR64, "/mnt/t", NULL) == 0);
+	for (int i = 1; i <= 3; i++) {
+		char path[16];
+
+		snprintf(path, sizeof(path), "/mnt/t/x%d", i);
+		CHECK64(open64(&file, path, FILE_WRITING64 | FILE_CREATE64) == 0);
+		vfs_node_put64(file.node);
+	}
+	CHECK64(op64(VFS_UNLINK64, "/mnt/t/x2", NULL) == 0);
+	CHECK64(op64(VFS_RENAME64, "/mnt/t/x3", "/mnt/t/y") == 0);
+	CHECK64(stat_size64("/mnt/t/y", &flags) == 0 && stat_size64("/mnt/t/x3", &flags) == -2);
+	CHECK64(op64(VFS_UNLINK64, "/mnt/t/x1", NULL) == 0 && op64(VFS_UNLINK64, "/mnt/t/y", NULL) == 0);
+	CHECK64(op64(VFS_RMDIR64, "/mnt/t", NULL) == 0);
+	/* An open file outlives its name; the next operation after the last
+	 * close frees it.
+	 */
+	inodes = free_count64(1);
+	blocks = free_count64(0);
+	memset(buffer, 0x33, 3 * 4096);
+	CHECK64(open64(&file, "/mnt/tmp.bin", FILE_WRITING64 | FILE_CREATE64) == 0);
+	CHECK64(file.ops->write(&file, buffer, 3 * 4096) == 3 * 4096);
+	CHECK64(op64(VFS_UNLINK64, "/mnt/tmp.bin", NULL) == 0 && stat_size64("/mnt/tmp.bin", &flags) == -2);
+	CHECK64(file.ops->write(&file, "!", 1) == 1 && file.ops->read_at(&file, buffer, 2, 3 * 4096 - 1) == 2);
+	CHECK64(memcmp(buffer, "3!", 2) == 0 && free_count64(1) == inodes - 1);
+	vfs_node_put64(file.node);
+	CHECK64(free_count64(1) == inodes - 1 && stat_size64("/mnt", &flags) > 0);
+	CHECK64(free_count64(1) == inodes && free_count64(0) == blocks);
+	/* Replaced while open, and still open at shutdown. */
+	CHECK64(open64(&file, "/mnt/o1", FILE_WRITING64 | FILE_CREATE64) == 0);
+	CHECK64(file.ops->write(&file, "new", 3) == 3);
+	vfs_node_put64(file.node);
+	CHECK64(open64(&other, "/mnt/o2", FILE_WRITING64 | FILE_CREATE64) == 0);
+	CHECK64(other.ops->write(&other, "old", 3) == 3);
+	CHECK64(op64(VFS_RENAME64, "/mnt/o1", "/mnt/o2") == 0);
+	CHECK64(other.ops->read_at(&other, buffer, 3, 0) == 3 && memcmp(buffer, "old", 3) == 0);
+	vfs_node_put64(other.node);
+	CHECK64(open64(&other, "/mnt/s.bin", FILE_WRITING64 | FILE_CREATE64) == 0);
+	CHECK64(other.ops->write(&other, "s", 1) == 1 && op64(VFS_UNLINK64, "/mnt/s.bin", NULL) == 0);
+	/* A full volume: mkdir unwinds its inode and parent count. */
+	inodes = free_count64(1);
+	CHECK64(open64(&file, "/mnt/fill.bin", FILE_WRITING64 | FILE_CREATE64) == 0);
+	do {
+		result = file.ops->write(&file, buffer, sizeof(buffer));
+	} while (result == (int64_t) sizeof(buffer));
+	CHECK64(op64(VFS_MKDIR64, "/mnt/full", NULL) == -28 && free_count64(1) == inodes - 1);
+	/* Links until /mnt/dir needs a block: the last one unwinds its count. */
+	{
+		char path[256];
+		int count;
+
+		memset(path, 'L', sizeof(path) - 1);
+		path[sizeof(path) - 1] = '\0';
+		memcpy(path, "/mnt/dir/", 9);
+		for (count = 0; count < 40; count++) {
+			path[9] = (char) ('A' + count);
+			result = op64(VFS_LINK64, "/mnt/big.bin", path);
+			if (result != 0) { break; }
+		}
+		CHECK64(result == -28 && count > 10 && count < 40);
+		while (count-- > 0) {
+			path[9] = (char) ('A' + count);
+			CHECK64(op64(VFS_UNLINK64, path, NULL) == 0);
+		}
+	}
+	vfs_node_put64(file.node);
+	CHECK64(op64(VFS_UNLINK64, "/mnt/fill.bin", NULL) == 0 && free_count64(1) == inodes);
+	CHECK64(vfs_ext2_shutdown64() == 0 && media64[1024 + 58] == 1);
+	CHECK64(op64(VFS_MKDIR64, "/mnt/g", NULL) == -30 && op64(VFS_UNLINK64, "/mnt/f", NULL) == -30);
+	vfs_node_put64(other.node);
+	return 0;
+}
+
+/* Fail write number `fail_write64` of a run of name operations: the
+ * operation fails with EIO and so does every later one.
+ */
+static int namefail64(void)
+{
+	int result = op64(VFS_MKDIR64, "/mnt/a", NULL);
+
+	if (result == 0) { result = op64(VFS_MKDIR64, "/mnt/b", NULL); }
+	if (result == 0) { result = op64(VFS_LINK64, "/mnt/hello.txt", "/mnt/a/h"); }
+	if (result == 0) { result = op64(VFS_RENAME64, "/mnt/a", "/mnt/dir/a"); }
+	if (result == 0) { result = op64(VFS_RENAME64, "/mnt/dir/note.txt", "/mnt/dir/a/h"); }
+	if (result == 0) { result = op64(VFS_RENAME64, "/mnt/dir/a", "/mnt/b"); }
+	if (result == 0) { result = op64(VFS_UNLINK64, "/mnt/b/h", NULL); }
+	if (result == 0) { result = op64(VFS_RMDIR64, "/mnt/b", NULL); }
+	if (writes64 <= fail_write64) {
+		CHECK64(result == 0);
+		puts("unreached");
+		return 0;
+	}
+	CHECK64(result == -5 && op64(VFS_MKDIR64, "/mnt/z", NULL) == -5);
+	CHECK64(vfs_ext2_shutdown64() == 0 && media64[1024 + 58] == 2);
+	return 0;
+}
+
 /* Fail write number `fail_write64` of an allocating write: the call fails or
  * comes up short, the volume turns read-only with errors recorded, and
  * shutdown does not claim it clean.
@@ -414,7 +601,9 @@ int main(int argc, char **argv)
 	sectors64 = (uint64_t) bytes / 512;
 	if (strchr(argv[2], '=') != NULL) { expected = atoi(strchr(argv[2], '=') + 1); }
 	/* The mount's own dirty-state write is write 0. */
-	if (strncmp(argv[2], "fail=", 5) == 0) { fail_write64 = expected; }
+	if (strncmp(argv[2], "fail=", 5) == 0 || strncmp(argv[2], "namefail=", 9) == 0) {
+		fail_write64 = expected;
+	}
 
 	if (strncmp(argv[2], "mount=", 6) == 0) {
 		CHECK64(vfs_mount64(&fake_mount64, &fake_root64, NULL) == 0);
@@ -430,8 +619,12 @@ int main(int argc, char **argv)
 			CHECK64(readonly64() == 0);
 		} else if (strcmp(argv[2], "write") == 0) {
 			CHECK64(write64() == 0);
+		} else if (strcmp(argv[2], "names") == 0) {
+			CHECK64(names64() == 0);
 		} else if (strncmp(argv[2], "fail=", 5) == 0) {
 			CHECK64(fail64() == 0);
+		} else if (strncmp(argv[2], "namefail=", 9) == 0) {
+			CHECK64(namefail64() == 0);
 		} else if (strncmp(argv[2], "alloc=", 6) == 0) {
 			CHECK64(open64(&file, "/mnt/hello.txt", FILE_WRITING64) == 0);
 			CHECK64(file.ops->write_at(&file, "x", 1, 8192) == expected);

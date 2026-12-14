@@ -299,6 +299,37 @@ int sys_truncate(const char *path, off_t length)
 	return unix64_result_errno(call(UNIX64_SYS_TRUNCATE, (uintptr_t) path, length));
 }
 
+/* No directory fds yet: only AT_FDCWD names a directory. mode is ignored. */
+int sys_unlinkat(int fd, const char *path, int flags)
+{
+	if (fd != AT_FDCWD) { return ENOTDIR; }
+	if (flags & ~AT_REMOVEDIR) { return EINVAL; }
+	return unix64_result_errno(call(flags ? UNIX64_SYS_RMDIR : UNIX64_SYS_UNLINK,
+		(uintptr_t) path));
+}
+
+int sys_rmdir(const char *path)
+{
+	return unix64_result_errno(call(UNIX64_SYS_RMDIR, (uintptr_t) path));
+}
+
+int sys_mkdir(const char *path, mode_t)
+{
+	return unix64_result_errno(call(UNIX64_SYS_MKDIR, (uintptr_t) path));
+}
+
+int sys_rename(const char *path, const char *new_path)
+{
+	return unix64_result_errno(call(UNIX64_SYS_RENAME, (uintptr_t) path,
+		(uintptr_t) new_path));
+}
+
+int sys_link(const char *old_path, const char *new_path)
+{
+	return unix64_result_errno(call(UNIX64_SYS_LINK, (uintptr_t) old_path,
+		(uintptr_t) new_path));
+}
+
 int sys_fsync(int fd) { return unix64_result_errno(call(UNIX64_SYS_FSYNC, fd)); }
 /* FAT metadata is tiny; data-only sync would save nothing. */
 int sys_fdatasync(int fd) { return sys_fsync(fd); }

@@ -67,6 +67,16 @@ struct UNIX_FILE64;
  * existing directory is EISDIR (EEXIST with EXCL). On success it may replace
  * file->ops and store a node reference in file->node that the OFD releases;
  * failure leaves the OFD unchanged. Missing open is ENOTSUP.
+ * The name operations change one directory, or two of the same mount, in one
+ * backend transaction; names follow lookup's rules and missing ones are
+ * ENOTSUP. mkdir makes an empty directory (EEXIST). remove drops a name:
+ * rmdir with `directory` (ENOTDIR, ENOTEMPTY, EBUSY while a node names the
+ * directory), else unlink (EISDIR); a file a node still names keeps its
+ * data until the last one goes. link names the file `node` in `dir` (EPERM
+ * for a directory, EEXIST, EMLINK). rename moves `name` to `target` in `to`,
+ * replacing a file, or an empty directory with a directory: ENOTDIR, EISDIR,
+ * ENOTEMPTY, EBUSY, EINVAL for a directory into itself or below; a second
+ * name of the same file is left alone.
  */
 struct VFS_NODE_OPS64 {
 	int (*lookup)(struct VFS_NODE64 *dir, const char *name, struct VFS_NODE64 **out);
@@ -74,6 +84,11 @@ struct VFS_NODE_OPS64 {
 	void (*release)(struct VFS_NODE64 *node);
 	int (*open)(struct VFS_NODE64 *dir, const char *name, unsigned int flags,
 		struct UNIX_FILE64 *file);
+	int (*mkdir)(struct VFS_NODE64 *dir, const char *name);
+	int (*remove)(struct VFS_NODE64 *dir, const char *name, int directory);
+	int (*link)(struct VFS_NODE64 *node, struct VFS_NODE64 *dir, const char *name);
+	int (*rename)(struct VFS_NODE64 *dir, const char *name, struct VFS_NODE64 *to,
+		const char *target);
 };
 
 /* A referenced handle to one backend object. `identity` is unique and stable
@@ -156,6 +171,21 @@ int vfs_chdir64(struct VFS_NODE64 **cwd, char *cwd_path, const char *text);
  */
 int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char *text,
 	unsigned int flags);
+#define VFS_UNLINK64 0U
+#define VFS_RMDIR64 1U
+#define VFS_MKDIR64 2U
+#define VFS_RENAME64 3U
+#define VFS_LINK64 4U
+/* UNIX name changes, resolved like the process-path helpers: UNLINK, RMDIR
+ * and MKDIR name `text`; RENAME moves `text` to `target`, LINK names the
+ * file `text` as `target`, both on one mount (EXDEV). A path without a plain
+ * last name ("/", ".", "..", a trailing slash) is EISDIR for UNLINK, EEXIST
+ * for MKDIR and a LINK target, else EINVAL. Then the backend's errors.
+ * NOTE: the backend sees names, not mounts; refuse covered directories here
+ * once a mount can sit inside a writable backend.
+ */
+int vfs_change_path64(struct VFS_NODE64 *cwd, unsigned int op, const char *text,
+	const char *target);
 /* Boot, after fd64_init(): mount the FAT32 root directory as "/". Entries are
  * reachable only in that root; lookups inside a FAT subdirectory are ENOTSUP
  * (".." of a root entry is the root). Names longer than FD64_NAME_MAX - 1
