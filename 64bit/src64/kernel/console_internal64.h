@@ -17,6 +17,7 @@
 #define CONSOLE64_KEY_BUF 64
 #define CONSOLE64_MAX 4
 #define CONSOLE64_HANGUP_TICKS 100
+#define CONSOLE64_NUMBERS 16
 /* Preserve the parser recursion budget of the existing console task. */
 #define CONSOLE64_STACK_SIZE (256 * 1024)
 
@@ -28,6 +29,24 @@
  */
 enum CONSOLE_SLOT_STATE64 {
 	CONSOLE64_FREE, CONSOLE64_RESERVED, CONSOLE64_LIVE, CONSOLE64_CLOSING
+};
+
+/* Output state of a UNIX program, owned by the terminal's output owner. */
+struct CONSOLE_TERM64 {
+	/* Bytes of a character whose end has not been written yet. */
+	char text[4];
+	int length;
+	/* Escape sequence so far: `last` indexes the number being read, `mark` is
+	 * a private or intermediate byte, 0 for none.
+	 */
+	int state;
+	char mark;
+	uint16_t numbers[CONSOLE64_NUMBERS];
+	uint32_t last;
+	int reverse;
+	uint16_t saved_x, saved_y;
+	uint8_t saved_fg, saved_bg;
+	int saved_reverse;
 };
 
 struct CONSOLE64 {
@@ -112,9 +131,7 @@ struct CONSOLE64 {
 	struct TTY64 *tty;
 	int hangup;
 	uint64_t hangup_start;
-	/* Bytes of a character whose end has not been written yet. */
-	char term_text[4];
-	int term_length;
+	struct CONSOLE_TERM64 term;
 	/* Preedit drawn over the terminal, and what it covers. */
 	int overlay_drawn;
 	uint16_t overlay_x, overlay_y;
@@ -146,7 +163,15 @@ void console_cursor_wait64(struct CONSOLE64 *con, int waiting);
 void console_cursor_activity64(struct CONSOLE64 *con);
 void console_cursor_tick64(struct CONSOLE64 *con, uint64_t ticks);
 void console_cursor_detach64(struct CONSOLE64 *con);
-/* The serial copy of the text on screen. */
+/* Fill cells with the background; what lies outside the console is cut off. */
+void console_clear_cells64(struct CONSOLE64 *con, uint32_t row, uint32_t col,
+	uint32_t rows, uint32_t cols);
+/* A byte that a UNIX program writes, and the state it starts and ends with.
+ * The caller owns the terminal's output; `tty` receives reports.
+ */
+void console_escape_put64(struct CONSOLE64 *con, struct TTY64 *tty, char byte);
+void console_escape_reset64(struct CONSOLE64 *con);
+/* The serial copy of the text on screen, without escape sequences. */
 void console_serial64(char c);
 void console_toggle_language64(struct CONSOLE64 *con);
 /* line aliases the editor buffer; callees must snapshot it before readline. */

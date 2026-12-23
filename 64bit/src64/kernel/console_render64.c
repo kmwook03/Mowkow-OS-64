@@ -672,10 +672,9 @@ static void console64_move_unleased64(uint32_t row, uint32_t col)
 	console_cursor_activity64(con);
 }
 
-static void console64_clear_cells_unleased64(uint32_t row, uint32_t col,
+static void console_clear_cells_unleased64(struct CONSOLE64 *con, uint32_t row, uint32_t col,
 	uint32_t rows, uint32_t cols)
 {
-	struct CONSOLE64 *con = console_self64();
 	uint32_t max_col;
 	uint32_t max_row;
 
@@ -784,13 +783,17 @@ void console64_move(uint32_t row, uint32_t col)
 	console_render_end64(con);
 }
 
+void console_clear_cells64(struct CONSOLE64 *con, uint32_t row, uint32_t col,
+	uint32_t rows, uint32_t cols)
+{
+	if (!console_render_begin64(con)) { return; }
+	console_clear_cells_unleased64(con, row, col, rows, cols);
+	console_render_end64(con);
+}
+
 void console64_clear_cells(uint32_t row, uint32_t col, uint32_t rows, uint32_t cols)
 {
-	struct CONSOLE64 *con = console_self64();
-
-	if (!console_render_begin64(con)) { return; }
-	console64_clear_cells_unleased64(row, col, rows, cols);
-	console_render_end64(con);
+	console_clear_cells64(console_self64(), row, col, rows, cols);
 }
 
 void console64_flush(void)

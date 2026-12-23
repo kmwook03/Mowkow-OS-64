@@ -90,6 +90,24 @@ class TtyConsole(ProcessConsole):
         self.press(["ctrl-c"])
         self.passed(before, "jobs")
 
+    def red(self) -> int:
+        """Pixels of pure red on the display."""
+        with tempfile.NamedTemporaryFile(suffix=".ppm") as picture:
+            self._qmp({"execute": "screendump", "arguments": {"filename": picture.name}})
+            pixels = Path(picture.name).read_bytes().split(b"\n", 3)[3]
+        return sum(pixels[i:i + 3] == b"\xff\0\0" for i in range(0, len(pixels), 3))
+
+    def screen(self) -> None:
+        self.red()
+        before = self.start("escape", "tty: SCREEN\n")
+        if self.red() != 20 * 8 * 16:
+            raise AssertionError(f"{self.red()} red pixels")
+        self.press(["x"])
+        if "\033" in self.passed(before, "screen"):
+            raise AssertionError("escape sequence on the serial copy")
+        # The prompt comes back in its own colors.
+        self._ready_input()
+
     def size(self) -> None:
         before = self.start("size", "tty: SIZE\n")
         self.press(["f12"])
@@ -126,6 +144,8 @@ def run(ahci: bool, log: str) -> None:
             console.jobs()
             console.interrupt_line()
             print("SIGTTIN, Ctrl-Z, Ctrl-C and foreground groups: PASS", flush=True)
+            console.screen()
+            print("cursor report, colors and erasing: PASS", flush=True)
             console.size()
             print("F12, window size and SIGWINCH: PASS", flush=True)
             console.press(["f12"])
