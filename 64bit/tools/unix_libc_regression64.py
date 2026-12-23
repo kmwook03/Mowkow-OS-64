@@ -23,6 +23,17 @@ class LibcConsole(ProcessConsole):
                ("libc: FAIL", "__ensure(", "종료 코드: 127")):
             raise AssertionError(f"libc probe failed; see {self.log_path}")
 
+# Most lines are bad; "tail" is what follows the first 511 bytes of a long one.
+PASSWD = ("root:x:0:0:root:/home:/bin/sh\nshort:x:5\n:x:5:0::/:/bin/sh\n\n"
+          "blank:x::0::/:/bin/sh\nwrapped:x:4294967296:0::/:/bin/sh\n"
+          "minus:x:-1:0::/:/bin/sh\nmany:x:5:5:a:b:c:d\n" +
+          "#" * 511 + "tail:x:0:0::/:/bin/sh\n" +
+          "long:x:1003:1003:" + "g" * 3000 + ":/:/bin/sh\n"
+          "highest:x:4294967294:4294967294::/:\n"
+          "last:x:1004:1004:The Last:/home/last:/bin/zsh")
+GROUP = ("root:x:0:\nbare:x:9\nteam:x:2000:last,,other,\n" +
+         "".join(f"g{gid}:x:{gid}:many\n" for gid in range(100, 116)) + "end:x:3000:last")
+
 
 def build_probe(folder: Path, architecture: str,
                 sysroot: Path) -> tuple[Path, Path, Path]:
@@ -71,7 +82,8 @@ def run_threads(console: LibcConsole) -> None:
     console.type("libclaunch threads")
     console._send(["ret"])
     for part in ("lifetimes", "mutexes", "conditions", "semaphores", "readers", "keys",
-                 "processes", "cancellation", "memory", "streams", "PASS"):
+                 "processes", "cancellation", "memory", "streams",
+                 "accounts", "PASS"):
         console.wait_seen(before, f"libc: PTHREAD {part}\n", 60)
     console.wait_seen(before, "종료 코드: 0\n", 20)
     # The thread that ran out of stack, in a child.
@@ -99,6 +111,9 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str, part: str) ->
         shutil.copy(threads, tree / "bin" / "pthreadprobe")
         (tree / "hello.txt").write_bytes(b"hello\n")
         (tree / "dir" / "note.txt").write_bytes(b"ext2\n")
+        (tree / "etc").mkdir()
+        (tree / "etc/passwd").write_text(PASSWD)
+        (tree / "etc/group").write_text(GROUP)
         image = folder / "disk.img"
         mkfat32_64.build(image, (ROOT / "build64/boot/mbr64.bin").read_bytes(),
                         (ROOT / "build64/boot/boot64.bin").read_bytes(),

@@ -7,6 +7,7 @@
 #include <setjmp.h>
 #include <poll.h>
 #include <pty.h>
+#include <pwd.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -417,6 +418,76 @@ static void users64(void)
 	REQUIRE(ended64(child) == 43);
 	REQUIRE(kill(other, SIGKILL) == 0 && kill(root, SIGKILL) == 0);
 	REQUIRE(ended64(other) == -SIGKILL && ended64(root) == -SIGKILL);
+}
+
+/* The user and group files that the runner made, bad lines and all. */
+static void accounts64(void)
+{
+	static char room[8192];
+	const gid_t before = 77;
+	struct passwd user, *found;
+	struct group group, *team;
+	gid_t list[NGROUPS_MAX];
+	int count = NGROUPS_MAX, entries = 0;
+
+	found = getpwuid(0);
+	REQUIRE(found != NULL && strcmp(found->pw_name, "root") == 0 && found->pw_gid == 0);
+	REQUIRE(strcmp(found->pw_shell, "/bin/sh") == 0);
+	/* No bad line counts, least of all as root. */
+	setpwent();
+	while ((found = getpwent()) != NULL) { entries++; }
+	endpwent();
+	REQUIRE(entries == 5);
+	errno = 0;
+	REQUIRE(getpwnam("blank") == NULL && getpwnam("wrapped") == NULL && errno == 0);
+	REQUIRE(getpwnam("tail") == NULL && getpwuid(5) == NULL && getpwuid(-1) == NULL);
+	found = getpwuid(4294967294U);
+	REQUIRE(found != NULL && strcmp(found->pw_name, "highest") == 0 && found->pw_shell[0] == 0);
+	/* The last line lacks its newline. */
+	found = getpwnam("last");
+	REQUIRE(found != NULL && found->pw_uid == 1004 && strcmp(found->pw_shell, "/bin/zsh") == 0);
+	REQUIRE(getpwnam_r("last", &user, room, sizeof(room), &found) == 0 && found == &user);
+	REQUIRE(strcmp(user.pw_gecos, "The Last") == 0 && strcmp(user.pw_dir, "/home/last") == 0);
+	REQUIRE(user.pw_gecos >= room && user.pw_gecos < room + sizeof(room));
+	/* "last", "x", "The Last", "/home/last" and "/bin/zsh" exactly. */
+	memset(room, '#', sizeof(room));
+	REQUIRE(getpwuid_r(1004, &user, room, 35, &found) == ERANGE && found == NULL);
+	REQUIRE(room[0] == '#' && getpwuid_r(1004, &user, room, 36, &found) == 0 && found == &user);
+	REQUIRE(room[36] == '#' && strcmp(user.pw_name, "last") == 0);
+	REQUIRE(getpwnam_r("nobody", &user, room, sizeof(room), &found) == 0 && found == NULL);
+	REQUIRE(getpwnam_r("long", &user, room, sizeof(room), &found) == 0 && found == &user);
+	REQUIRE(strlen(user.pw_gecos) == 3000);
+
+	team = getgrnam("team");
+	REQUIRE(team != NULL && team->gr_gid == 2000 && strcmp(team->gr_mem[0], "last") == 0);
+	REQUIRE(strcmp(team->gr_mem[1], "other") == 0 && team->gr_mem[2] == NULL);
+	/* At every alignment: three pointers, "last", "other", "team" and "x". */
+	for (size_t i = 0; i < 8; i++) {
+		size_t need = -(uintptr_t) (room + i) % 8 + 42;
+
+		REQUIRE(getgrnam_r("team", &group, room + i, need - 1, &team) == ERANGE && team == NULL);
+		REQUIRE(getgrgid_r(2000, &group, room + i, need, &team) == 0 && team == &group);
+		REQUIRE((uintptr_t) group.gr_mem % 8 == 0 && strcmp(group.gr_mem[1], "other") == 0);
+		REQUIRE(strcmp(group.gr_name, "team") == 0 && strcmp(group.gr_passwd, "x") == 0);
+	}
+	REQUIRE(getgrgid_r(9, &group, room, sizeof(room), &team) == 0 && team == NULL);
+	errno = 0;
+	REQUIRE(getgrnam("bare") == NULL && errno == 0 && getgrgid(0)->gr_mem[0] == NULL);
+
+	REQUIRE(getgrouplist("last", 3000, list, &count) == 2 && count == 2);
+	REQUIRE(list[0] == 3000 && list[1] == 2000);
+	pid_t child = fork();
+	REQUIRE(child >= 0);
+	if (child == 0) {
+		REQUIRE(initgroups("last", 1004) == 0 && getgroups(NGROUPS_MAX, list) == 3);
+		REQUIRE(list[0] == 1004 && list[1] == 2000 && list[2] == 3000);
+		/* Too many groups change none. */
+		REQUIRE(setgroups(1, &before) == 0 && initgroups("many", 1) == -1 && errno == E2BIG);
+		REQUIRE(getgroups(NGROUPS_MAX, list) == 1 && list[0] == before);
+		REQUIRE(setuid(1004) == 0 && initgroups("last", 1004) == -1 && errno == EPERM);
+		_exit(24);
+	}
+	REQUIRE(ended64(child) == 24);
 }
 
 static int mode_is64(const char *path, mode_t mode, uid_t uid, gid_t gid)
@@ -1032,6 +1103,7 @@ int main(int argc, char **argv)
 	clocks64();
 	maps64();
 	users64();
+	accounts64();
 	files64();
 	waits64();
 	fork_probe64();
