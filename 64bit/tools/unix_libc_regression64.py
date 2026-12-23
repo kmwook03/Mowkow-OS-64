@@ -71,7 +71,7 @@ def run_threads(console: LibcConsole) -> None:
     console.type("libclaunch threads")
     console._send(["ret"])
     for part in ("lifetimes", "mutexes", "conditions", "semaphores", "readers", "keys",
-                 "processes", "cancellation", "memory", "PASS"):
+                 "processes", "cancellation", "memory", "streams", "PASS"):
         console.wait_seen(before, f"libc: PTHREAD {part}\n", 60)
     console.wait_seen(before, "종료 코드: 0\n", 20)
     # The thread that ran out of stack, in a child.
