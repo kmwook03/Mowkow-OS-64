@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -66,7 +67,9 @@ class FaultConsole(ShutdownConsole):
             {"driver": "raw", "node-name": "disk", "file": node}]}})
 
 
-def build_image(folder: Path, probe: str = "unix_ext2_probe64.c") -> Path:
+def build_image(folder: Path, probe: str = "unix_ext2_probe64.c",
+                shell_files: dict[str, bytes] | None = None) -> Path:
+    """With `shell_files`, also the system's own programs and those files."""
     programs = []
     for architecture, compiler, flag in (
             ("aarch64", "aarch64-none-elf-gcc", "-mgeneral-regs-only"),
@@ -90,6 +93,12 @@ def build_image(folder: Path, probe: str = "unix_ext2_probe64.c") -> Path:
     tree = folder / "tree"
     tree.mkdir()
     (tree / "seed").write_bytes(b"old seed, replaced by rename\n")
+    if shell_files is not None:
+        shutil.copytree(ROOT / "build64/rootfs", tree, dirs_exist_ok=True)
+        programs.append(f"sh={ROOT / 'build64/app/sh/sh.elf'}")
+        for name, data in shell_files.items():
+            (tree / name).parent.mkdir(exist_ok=True)
+            (tree / name).write_bytes(data)
     image = folder / "disk.img"
     boot = [(ROOT / "build64" / name).read_bytes() for name in (
         "boot/mbr64.bin", "boot/boot64.bin", "boot/loader64.bin", "kernel/kernel64.bin")]

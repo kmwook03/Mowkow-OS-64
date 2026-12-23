@@ -60,7 +60,8 @@ JAMO_KEYS = {
 }
 SHIFTED = {"(": "shift-9", ")": "shift-0", "+": "shift-equal", "*": "shift-8",
            "?": "shift-slash", "!": "shift-1", "_": "shift-minus",
-           '"': "shift-apostrophe", "<": "shift-comma", ">": "shift-dot"}
+           '"': "shift-apostrophe", "<": "shift-comma", ">": "shift-dot",
+           "|": "shift-backslash", "&": "shift-7", "$": "shift-4", "%": "shift-5"}
 PLAIN = {" ": "spc", ".": "dot", ",": "comma", "-": "minus", "/": "slash",
          "'": "apostrophe", "=": "equal", ";": "semicolon"}
 
