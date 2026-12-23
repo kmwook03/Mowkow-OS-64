@@ -266,6 +266,10 @@ class Fat32LayoutTest(unittest.TestCase):
             (source / "bin").mkdir()
             (source / "bin" / "tool").write_bytes(b"x")
             (source / "dir" / "note.txt").write_bytes(b"ext2\n")
+            (source / "home" / "me").mkdir(parents=True)
+            (source / "etc").mkdir()
+            (source / "etc" / "passwd").write_text(
+                "bad:x:7\nyou:x:8:8::/dir:\nme:x:1000:1001::/home/me:/bin/sh\n")
             image = Path(directory) / "ext2.img"
             # The first build reads the files, whose access times must not matter.
             time.sleep(1.1)
@@ -282,8 +286,12 @@ class Fat32LayoutTest(unittest.TestCase):
             # The standard tree is there, root-owned, beside a supplied /bin.
             names = subprocess.run(["debugfs", "-R", "ls -p /", str(image)],
                                    capture_output=True, text=True, check=True).stdout
-            for name in ("boot", "dev", "etc", "home", "tmp", "usr"):
+            for name in ("boot", "dev", "tmp", "usr"):
                 self.assertRegex(names, rf"/\d+/040755/0/0/{name}/")
+            self.assertRegex(names, r"/\d+/040\d+/0/0/dir/")
+            homes = subprocess.run(["debugfs", "-R", "ls -p /home", str(image)],
+                                   capture_output=True, text=True, check=True).stdout
+            self.assertRegex(homes, r"/\d+/040\d+/1000/1001/me/")
             self.assertRegex(names, r"/\d+/040\d+/0/0/bin/")
             self.assertEqual(subprocess.run(["debugfs", "-R", "cat /bin/tool", str(image)],
                                             capture_output=True, check=True).stdout, b"x")
