@@ -133,7 +133,7 @@ static void emit64(struct TTY64 *tty, const char *bytes, size_t size)
 		if (bytes[i] == '\n' && newlines) { out[length++] = '\r'; }
 		out[length++] = bytes[i];
 	}
-	if (tty->leased != NULL) { console64_tty_write(tty->leased, out, length); }
+	if (tty->leased != NULL) { console64_tty_write(tty->leased, tty, out, length); }
 }
 
 static void echo64(struct TTY64 *tty, uint8_t byte)

@@ -26,9 +26,10 @@ void console64_tty_key(struct CONSOLE64 *con, struct TTY64 *tty, uint16_t key)
 {
 	(void) con; (void) tty; (void) key;
 }
-void console64_tty_write(struct CONSOLE64 *con, const char *bytes, size_t size)
+void console64_tty_write(struct CONSOLE64 *con, struct TTY64 *tty, const char *bytes,
+	size_t size)
 {
-	(void) con; (void) bytes; (void) size;
+	(void) con; (void) tty; (void) bytes; (void) size;
 }
 
 #endif

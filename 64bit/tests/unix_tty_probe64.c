@@ -150,6 +150,34 @@ static void size64(void)
 	pass64("size");
 }
 
+/* A full screen program: finds the screen's size with the cursor, paints one
+ * red row of 20 cells for the tool to look at, and waits for a key.
+ */
+static void screen64(void)
+{
+	struct UNIX_WINSIZE64 size;
+	uint32_t values[2] = {0};
+	size_t length = 0, which = 0;
+
+	raw64();
+	message64("\033[2J\033[999;999H\033[6n");
+	do {
+		EXPECT64(call64(UNIX64_SYS_READ, 0, (uintptr_t) &data64[length], 1, 0), 1);
+	} while (data64[length++] != 'R' && length < sizeof(data64));
+	EXPECT64(data64[0] == 27 && data64[1] == '[', 1);
+	for (size_t i = 2; i < length - 1; i++) {
+		if (data64[i] == ';') { which = 1; }
+		else { values[which] = values[which] * 10 + (uint32_t) (data64[i] - '0'); }
+	}
+	EXPECT64(control64(UNIX64_TTY_GETSIZE, (uintptr_t) &size), 0);
+	EXPECT64(values[0] == size.rows && values[1] == size.columns, 1);
+	message64("\033[?25l\033[3;5H\033[41m\033[31;7m--------------------\033[27m"
+		"\033[3;5H                    \033[m\033[Htty: SCREEN\n");
+	(void) read64();
+	message64("\033[31;44m\033[2J");
+	pass64("screen");
+}
+
 /* Told of the hangup, it still has time to leave a file behind. */
 static void hangup64(void)
 {
@@ -176,6 +204,7 @@ void exec_probe_entry64(uintptr_t stack, char **unused)
 	case 'r': keys64(); break;
 	case 'j': jobs64(); break;
 	case 's': size64(); break;
+	case 'e': screen64(); break;
 	case 'h': hangup64(); break;
 	case 'c':
 		EXPECT64(call64(UNIX64_SYS_OPEN, (uintptr_t) "/hangup.out", 0, 0, 0), 3);

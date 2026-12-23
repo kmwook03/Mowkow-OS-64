@@ -7,6 +7,7 @@
 
 #include "../src64/kernel/tty64.c"
 #include "../src64/kernel/console_tty64.c"
+#include "../src64/kernel/console_escape64.c"
 
 #define COLUMNS64 40
 #define ROWS64 8
@@ -16,6 +17,8 @@ static struct PROCESS64 process64 = {.pid = 7, .sid = 7, .pgid = 7};
 static uint64_t now64;
 static int irq64, leases64, shown64, hidden64, sent64[8], sends64, background64;
 static char screen64[ROWS64][COLUMNS64 * 4 + 1];
+/* Colors of each cell, foreground in the high digit. */
+static uint8_t colors_seen64[ROWS64][COLUMNS64];
 static void (*sleeper64)(void);
 static const void *sleeping64;
 
@@ -106,13 +109,31 @@ void console_put_char64(struct CONSOLE64 *con, const char *text, int length)
 	assert(utf8_decode64(text, (size_t) length, &unicode, &used) == 0 || length == 1);
 	screen64[con->cursor_y / 16][column] = length == 1 ? text[0] : 'H';
 	if (utf8_wide64(unicode)) { screen64[con->cursor_y / 16][column + 1] = '_'; }
+	colors_seen64[con->cursor_y / 16][column] = (uint8_t) (con->color_fg << 4 | con->color_bg);
 	con->cursor_x += utf8_wide64(unicode) ? 16 : 8;
+	assert(con->cursor_x <= con->width);
 }
 void console_newline64(struct CONSOLE64 *con)
 {
 	con->cursor_x = 0;
 	con->cursor_y += 16;
 	assert(con->cursor_y < ROWS64 * 16);
+}
+
+void console_clear_screen64(struct CONSOLE64 *con)
+{
+	memset(screen64, 0, sizeof(screen64));
+	con->cursor_x = con->cursor_y = 0;
+}
+void console_clear_cells64(struct CONSOLE64 *con, uint32_t row, uint32_t col,
+	uint32_t rows, uint32_t cols)
+{
+	for (uint32_t y = row; y < ROWS64 && y - row < rows; y++) {
+		for (uint32_t x = col; x < COLUMNS64 && x - col < cols; x++) {
+			screen64[y][x] = '.';
+			colors_seen64[y][x] = con->color_bg;
+		}
+	}
 }
 
 static void clear64(void)
@@ -402,6 +423,126 @@ static void hangul64(void)
 	assert(con64.tty->count == 0);
 }
 
+static void put64(const char *text)
+{
+	assert(file64.ops->write(&file64, text, strlen(text)) == (int64_t) strlen(text));
+}
+
+static int at64(int row, int column)
+{
+	return con64.cursor_y == row * 16 && con64.cursor_x == column * 8;
+}
+
+/* Rows 0 to 2 full of x, and the cursor in the middle one. */
+static void fill64(void)
+{
+	clear64();
+	for (int i = 0; i < 3 * COLUMNS64; i++) { put64("x"); }
+	put64("\033[2;3H");
+}
+
+static void escapes64(void)
+{
+	clear64();
+	put64("\033[4;11Hab\033[A\033[2Bc\033[3Dd\033[2;Ce");
+	assert(screen64[3][10] == 'a' && screen64[3][11] == 'b' && screen64[4][12] == 'c');
+	assert(screen64[4][10] == 'd' && screen64[4][13] == 'e');
+	/* Every move stops at the edge; a missing or zero number is one. */
+	put64("\033[99B\033[65537C");
+	assert(at64(ROWS64 - 1, COLUMNS64 - 1));
+	put64("\033[99A\033[99D\033[B\033[0C");
+	assert(at64(1, 1));
+	put64("\033[5G\033[3d");
+	assert(at64(2, 4));
+	put64("\033[;7f");
+	assert(at64(0, 6));
+	put64("\033[H\ta\033[1;39H\t");
+	assert(screen64[0][8] == 'a' && at64(0, COLUMNS64 - 1));
+	/* A full row wraps with the next character only. */
+	put64("yz");
+	assert(screen64[0][COLUMNS64 - 1] == 'y' && screen64[1][0] == 'z' && at64(1, 1));
+	put64("\033[1;40Hy\033[D");
+	assert(at64(0, COLUMNS64 - 2));
+	put64("\033[1;40H가");
+	assert(screen64[1][0] == 'H' && at64(1, 2));
+
+	fill64();
+	put64("\033[K");
+	assert(screen64[1][1] == 'x' && screen64[1][2] == '.' && screen64[1][39] == '.');
+	assert(screen64[0][39] == 'x' && screen64[2][0] == 'x' && at64(1, 2));
+	fill64();
+	put64("\033[1K");
+	assert(screen64[1][0] == '.' && screen64[1][2] == '.' && screen64[1][3] == 'x');
+	fill64();
+	put64("\033[2K");
+	assert(strspn(screen64[1], ".") == 40 && screen64[0][0] == 'x' && screen64[2][0] == 'x');
+	fill64();
+	put64("\033[J");
+	assert(screen64[0][39] == 'x' && screen64[1][1] == 'x' && screen64[1][2] == '.');
+	assert(screen64[2][0] == '.' && screen64[7][39] == '.');
+	fill64();
+	put64("\033[1J");
+	assert(screen64[0][0] == '.' && screen64[1][2] == '.' && screen64[1][3] == 'x');
+	assert(screen64[2][0] == 'x');
+	fill64();
+	put64("\033[44m\033[2J\033[0m");
+	assert(screen64[0][0] == '.' && screen64[2][39] == '.' && colors_seen64[1][1] == 4);
+	assert(at64(1, 2));
+
+	/* Colors, and reverse only for text. */
+	clear64();
+	put64("\033[31;42ma\033[7mb\033[K\033[27mc\033[39md\033[49me\033[90;104mf\033[mg");
+	put64("\033[33;38;5;31mh\033[36;48;2;31;32;35mi\033[1;91;100mj\033[0;7mk\033[ml");
+	assert(memcmp(colors_seen64[0], "\x12\x21\x12\x72\x70\xf4\x70\x30\x60\x1f\x07\x70", 12) == 0);
+	assert(colors_seen64[0][12] == 2);
+	/* Reverse stays off the row that a wrap scrolls in. */
+	put64("\033[1;40H\033[7mab\033[m");
+	assert(colors_seen64[0][39] == 0x07 && colors_seen64[1][0] == 0x07);
+
+	/* Saved position and colors, and a full reset. */
+	put64("\033[3;4H\033[31;7m\0337\033[H\033[0m\0338s");
+	assert(screen64[2][3] == 's' && colors_seen64[2][3] == 0x01);
+	con64.height = 2 * 16;
+	put64("\0338");
+	assert(at64(1, 3));
+	con64.height = ROWS64 * 16;
+	put64("\033[?25l");
+	assert(!con64.caret_wanted);
+	put64("\033[?25h");
+	assert(con64.caret_wanted);
+	put64("\033[?25l\033cr");
+	assert(con64.caret_wanted && screen64[0][0] == 'r' && colors_seen64[0][0] == 0x70);
+	assert(screen64[2][3] == 0);
+
+	/* Split anywhere, unknown ones vanish, and text goes on after them. */
+	clear64();
+	for (const char *text = "\033[3;2H가\033]0;제목\a\033]x\033\\\033(c\033[?1049h\033[>c\033[4 q"
+		"\033=\033[1;2;3;4;5;6;7;8;9;1;2;3;4;5;6;7;31m\033[5\030a\033[2\r;7Hb"; *text != '\0'; text++) {
+		char one[2] = {*text, '\0'};
+
+		put64(one);
+	}
+	assert(screen64[2][1] == 'H' && screen64[2][3] == 'a' && screen64[1][6] == 'b');
+	assert(colors_seen64[2][3] == 0x70 && screen64[0][0] == 0);
+	put64("\033[3\xea\xb0\x80\xe0\033[H\xffz");
+	assert(screen64[1][7] == 'H' && screen64[0][1] == 'z');
+
+	/* Reports are typed in, visibly if there is echo, also over a preedit. */
+	mode64(UNIX64_ECHO | UNIX64_ICANON, 0, 1, 0);
+	put64("\033[5;12H\033[6n\033[5n");
+	expect64(32, "\033[5;12R\033[0n");
+	mode64(0, UNIX64_ECHO, 1, 0);
+	con64.composing.state = 1;
+	clear64();
+	put64("\033[6nabc");
+	assert(strcmp(screen64[0], "^[[1;1Rabc") == 0 && con64.overlay_drawn);
+	hangul64_init(&con64.composing);
+	console_overlay_hide64(&con64);
+	expect64(32, "\033[1;1R");
+	mode64(0, UNIX64_ICANON, 1, 0);
+	put64("\033[31;7m");
+}
+
 static void hangup64(void)
 {
 	struct TTY64 *tty = con64.tty;
@@ -412,6 +553,7 @@ static void hangup64(void)
 	con64.hangup = 1;
 	console64_tty_detach(&con64);
 	assert(con64.tty == NULL && con64.close_requested && !con64.caret_wanted);
+	assert(con64.color_fg == 7 && con64.color_bg == 0 && !con64.term.reverse);
 	assert(sends64 == 4 && sent64[0] == 701 && sent64[1] == 718);
 	assert(sent64[2] == 901 && sent64[3] == 918);
 	assert(read64(8) == 0 && file64.ops->write(&file64, "a", 1) == -5);
@@ -450,6 +592,7 @@ int main(void)
 	output64();
 	jobs64();
 	hangul64();
+	escapes64();
 	hangup64();
 	assert(irq64 == 0 && leases64 == 0);
 	puts("tty line discipline, jobs, keys and preedit: PASS");

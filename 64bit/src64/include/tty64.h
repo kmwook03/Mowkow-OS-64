@@ -74,6 +74,7 @@ int console64_tty_lease(struct CONSOLE64 *con);
 void console64_tty_release(struct CONSOLE64 *con);
 int console64_tty_next_key(struct CONSOLE64 *con, uint16_t *key);
 void console64_tty_key(struct CONSOLE64 *con, struct TTY64 *tty, uint16_t key);
-void console64_tty_write(struct CONSOLE64 *con, const char *bytes, size_t size);
+void console64_tty_write(struct CONSOLE64 *con, struct TTY64 *tty, const char *bytes,
+	size_t size);
 
 #endif

@@ -19,7 +19,7 @@ void console64_tty_attach(struct CONSOLE64 *con, struct TTY64 *tty)
 	tty->console = con;
 	tty64_resize(tty, con->height / CONSOLE64_FONT_H, con->width / CONSOLE64_FONT_W);
 	con->tty = tty;
-	con->term_length = 0;
+	console_escape_reset64(con);
 	hangul64_init(&con->composing);
 	platform_irq_restore64(irq);
 	console_cursor_wait64(con, 1);
@@ -43,6 +43,7 @@ void console64_tty_detach(struct CONSOLE64 *con)
 	platform_irq_restore64(irq);
 	console_cursor_wait64(con, 0);
 	console_overlay_hide64(con);
+	console_escape_reset64(con);
 	hangul64_init(&con->composing);
 }
 
@@ -154,51 +155,12 @@ void console64_tty_key(struct CONSOLE64 *con, struct TTY64 *tty, uint16_t key)
 	tty64_input(tty, bytes, length);
 }
 
-/* A character may arrive in pieces: a pipe or a write can end anywhere. */
-static void flush_text64(struct CONSOLE64 *con)
+void console64_tty_write(struct CONSOLE64 *con, struct TTY64 *tty, const char *bytes, size_t size)
 {
-	if (con->term_length != 0) { console_put_char64(con, con->term_text, con->term_length); }
-	con->term_length = 0;
-}
-
-static void put_byte64(struct CONSOLE64 *con, char byte)
-{
-	uint8_t value = (uint8_t) byte;
-	uint8_t lead = (uint8_t) con->term_text[0];
-	uint16_t column = con->cursor_x;
-
-	if (con->term_length != 0 && (value & 0xc0) != 0x80) { flush_text64(con); }
-	if (value >= 0x80) {
-		con->term_text[con->term_length++] = byte;
-		lead = (uint8_t) con->term_text[0];
-		if (con->term_length >= (lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1)) {
-			flush_text64(con);
-		}
-		return;
+	for (size_t i = 0; i < size; i++) {
+		/* Echo of a report may have drawn it again. */
+		console_overlay_hide64(con);
+		console_escape_put64(con, tty, bytes[i]);
 	}
-	switch (byte) {
-	case '\r': con->cursor_x = 0; break;
-	case '\n':
-		console_newline64(con);
-		con->cursor_x = column;
-		break;
-	case '\b':
-		if (column >= CONSOLE64_FONT_W) { con->cursor_x = column - CONSOLE64_FONT_W; }
-		console_serial64(byte);
-		break;
-	case '\t':
-		column = (uint16_t) ((column / (8 * CONSOLE64_FONT_W) + 1) * 8 * CONSOLE64_FONT_W);
-		con->cursor_x = column < con->width ? column : (uint16_t) (con->width - CONSOLE64_FONT_W);
-		console_serial64(byte);
-		break;
-	default:
-		if (value >= 0x20 && value != 0x7f) { console_put_char64(con, &byte, 1); }
-	}
-}
-
-void console64_tty_write(struct CONSOLE64 *con, const char *bytes, size_t size)
-{
-	console_overlay_hide64(con);
-	for (size_t i = 0; i < size; i++) { put_byte64(con, bytes[i]); }
 	show_preedit64(con);
 }
