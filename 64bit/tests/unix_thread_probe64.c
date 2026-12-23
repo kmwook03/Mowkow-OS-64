@@ -57,6 +57,8 @@ static void entry64(uintptr_t argument)
 	struct WORKER64 *worker = (struct WORKER64 *) argument;
 
 	EXPECT64(self64() == worker, 1);
+	/* The creator may store the same value only after this thread has run. */
+	worker->tid = call64(UNIX64_SYS_THREAD_ID, 0, 0, 0, 0);
 	worker->body(worker);
 	(void) call64(UNIX64_SYS_THREAD_EXIT, (uintptr_t) &worker->done, 0, 0, 0);
 	__builtin_trap();
@@ -121,7 +123,7 @@ static void count64(struct WORKER64 *worker)
 #ifdef __SSE2__
 	EXPECT64(value == worker->index + 0.5, 1);
 #endif
-	EXPECT64(call64(UNIX64_SYS_THREAD_ID, 0, 0, 0, 0), worker->tid);
+	worker->result = call64(UNIX64_SYS_THREAD_ID, 0, 0, 0, 0);
 }
 
 /* Each round every thread sleeps until the one before it has gone: a single
@@ -151,6 +153,7 @@ static void hold64(struct WORKER64 *worker)
 static void run64(void)
 {
 	uintptr_t stack = (uintptr_t) stacks64[1], self = (uintptr_t) &workers64[0];
+	int64_t tids[8];
 
 	EXPECT64(call64(UNIX64_SYS_THREAD_CREATE, (uintptr_t) entry64, stack + 8, self, 0), -22);
 	EXPECT64(call64(UNIX64_SYS_THREAD_CREATE, (uintptr_t) entry64, stack, self + 8, 0), -22);
@@ -158,8 +161,11 @@ static void run64(void)
 	EXPECT64(call64(UNIX64_SYS_THREAD_CREATE, (uintptr_t) entry64, 16, self, 0), -14);
 	EXPECT64(call64(UNIX64_SYS_THREAD_ID, 0, 0, 0, 0), call64(UNIX64_SYS_GETPID, 0, 0, 0, 0));
 
-	for (int i = 0; i < 8; i++) { EXPECT64(start64(i, count64) > 0, 1); }
-	for (int i = 0; i < 8; i++) { join64(i); }
+	for (int i = 0; i < 8; i++) { EXPECT64((tids[i] = start64(i, count64)) > 0, 1); }
+	for (int i = 0; i < 8; i++) {
+		join64(i);
+		EXPECT64(workers64[i].result, tids[i]);
+	}
 	EXPECT64(counter64, 8 * 20000);
 	for (int i = 0; i < 4; i++) { EXPECT64(start64(i, ring64) > 0, 1); }
 	for (int i = 0; i < 4; i++) { join64(i); }
