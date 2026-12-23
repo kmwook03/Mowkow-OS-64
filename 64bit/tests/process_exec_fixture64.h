@@ -100,7 +100,16 @@ static void exec_transaction64(void)
 		assert(exec_fixture64(owner) == -8 && owner->memory == old);
 		assert(live_pages64 == baseline);
 	}
+	/* Open, stat and read failures release the file and keep the program. */
 	unix_fixture64();
+	exec_open_error64 = -2; assert(exec_fixture64(owner) == -2);
+	exec_open_error64 = -21; assert(exec_fixture64(owner) == -13);
+	exec_open_error64 = 0;
+	exec_stat_error64 = -5; assert(exec_fixture64(owner) == -5);
+	exec_stat_error64 = 0;
+	exec_short_read64 = 1; assert(exec_fixture64(owner) == -5);
+	exec_short_read64 = 0;
+	assert(live_pages64 == baseline && owner->memory == old);
 	assert(process64_execve_user64(NULL, NULL, NULL) == -14);
 	assert(process64_execve_user64((void *) old->heap.base, (void *) UINTPTR_MAX, NULL) == -14);
 	uint64_t *vector = (void *) (old->heap_storage.kernel_address + 0x1000);
@@ -114,6 +123,14 @@ static void exec_transaction64(void)
 	memset((void *) (old->heap_storage.kernel_address + 0x3000), 'a', 65536);
 	assert(process64_execve_user64((void *) old->heap.base,
 		(void *) (old->heap.base + 0x1000), NULL) == -7);
+	/* Paths reach the VFS whole, up to PATH_MAX. */
+	((char *) old->heap_storage.kernel_address)[0x3000 + VFS_PATH_MAX64] = '\0';
+	assert(process64_execve_user64((void *) (old->heap.base + 0x3000), NULL, NULL) == -36);
+	((char *) old->heap_storage.kernel_address)[0x3000 + VFS_PATH_MAX64 - 1] = '\0';
+	exec_open_error64 = -2;
+	assert(process64_execve_user64((void *) (old->heap.base + 0x3000), NULL, NULL) == -2);
+	assert(exec_path_length64 == VFS_PATH_MAX64 - 1);
+	exec_open_error64 = 0;
 	assert(live_pages64 == baseline && owner->memory == old);
 	assert(address_space_pin64(old->space) == 0);
 	assert(exec_fixture64(owner) == -16 && owner->memory == old);
@@ -140,7 +157,7 @@ static void exec_transaction64(void)
 	cwd_node64.references = 1;
 	owner->cwd = &cwd_node64;
 	memcpy(owner->cwd_path, "/tmp", 5);
-	assert(exec_fixture64(owner) == 0);
+	assert(exec_fixture64(owner) == 0 && exec_node64.references == 0);
 	assert(!owner->files[1].used && !owner->files[1].cloexec);
 	/* CLOEXEC closes descriptors, never the working directory. */
 	assert(owner->cwd == &cwd_node64 && cwd_node64.references == 1);

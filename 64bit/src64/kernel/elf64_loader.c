@@ -1,6 +1,7 @@
 #include <elf64_loader.h>
 #include <fd64.h>
 #include <memory64.h>
+#include <process_file64.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <uapi/unix64.h>
@@ -333,24 +334,18 @@ static int unix_metadata64(const uint8_t *bytes, size_t file_size, struct PROCES
 	return -8;
 }
 
-int elf64_prepare_image_abi(const char *path, struct PROCESS_IMAGE64 *image, uint32_t expected_abi)
+/* Exactly one of `fat` and `file` is the source, open at offset 0. */
+static int prepare_image64(struct FDHANDLE64 *fat, struct UNIX_FILE64 *file, size_t size,
+	struct PROCESS_IMAGE64 *image, uint32_t expected_abi)
 {
-	struct FDHANDLE64 file;
 	const struct ELF64_EHDR *header;
 	const struct ELF64_PHDR *segments;
 	const uint8_t *bytes;
 	uintptr_t low, high, base, end, snapshot_size;
-	size_t size;
+	int64_t count;
 	uint32_t abi;
 	int status;
 
-	if (path == NULL || image == NULL || expected_abi > UNIX64_ABI_VERSION ||
-		image->space == NULL ||
-		image->image_storage.size != 0 || image->elf_snapshot.size != 0 ||
-		image->image.size != 0) { return -22; }
-	status = fd64_open_checked(&file, path, 0);
-	if (status != 0) { return status; }
-	size = file.info.size;
 	if (size < sizeof(*header)) { return expected_abi == UNIX64_ABI_VERSION ? -8 : -4; }
 	if (align_up_checked64(size, USER_PAGE_SIZE64, &snapshot_size) != 0) {
 		return expected_abi == UNIX64_ABI_VERSION ? -8 : -4;
@@ -358,7 +353,9 @@ int elf64_prepare_image_abi(const char *path, struct PROCESS_IMAGE64 *image, uin
 	status = user_backing_alloc64(&image->elf_snapshot, snapshot_size);
 	if (status != 0) { return status; }
 	bytes = (const uint8_t *) image->elf_snapshot.kernel_address;
-	if (fd64_read_checked(&file, (void *) bytes, size) != (int64_t) size) {
+	count = file != NULL ? file->ops->read(file, (void *) bytes, size) :
+		fd64_read_checked(fat, (void *) bytes, size);
+	if (count != (int64_t) size) {
 		return expected_abi == UNIX64_ABI_VERSION ? -5 : -3;
 	}
 	header = (const struct ELF64_EHDR *) bytes;
@@ -407,8 +404,30 @@ int elf64_prepare_image_abi(const char *path, struct PROCESS_IMAGE64 *image, uin
 	return 0;
 }
 
+static int empty_image64(const struct PROCESS_IMAGE64 *image)
+{
+	return image != NULL && image->space != NULL && image->image_storage.size == 0 &&
+		image->elf_snapshot.size == 0 && image->image.size == 0;
+}
+
 int elf64_prepare_image(const char *path, struct PROCESS64 *process)
 {
-	if (process == NULL || process->memory == NULL) { return -22; }
-	return elf64_prepare_image_abi(path, process->memory, UNIX64_ABI_LEGACY);
+	struct FDHANDLE64 file;
+	int status;
+
+	if (path == NULL || process == NULL || !empty_image64(process->memory)) { return -22; }
+	status = fd64_open_checked(&file, path, 0);
+	if (status != 0) { return status; }
+	return prepare_image64(&file, NULL, file.info.size, process->memory, UNIX64_ABI_LEGACY);
+}
+
+int elf64_prepare_unix64(struct UNIX_FILE64 *file, struct PROCESS_IMAGE64 *image)
+{
+	struct FILE_INFO64 info;
+	int status;
+
+	if (file == NULL || !empty_image64(image)) { return -22; }
+	status = file->ops->stat(file, &info);
+	if (status != 0) { return status; }
+	return prepare_image64(NULL, file, info.size64, image, UNIX64_ABI_VERSION);
 }

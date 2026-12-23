@@ -87,9 +87,15 @@ int process_file_open64(struct PROCESS64 *process, const char *name,
  */
 int process_file_open_path64(struct PROCESS64 *process, const char *path,
 	unsigned int flags, unsigned int mode, int cloexec, int *newfd);
-/* UNIX TRUNCATE: open `path` for writing through a private OFD, as
- * process_file_open_path64() would, resize it with the truncate callback
- * and close it. Uses no descriptor slot. Returns 0 or errno.
+/* Open `path` as process_file_open_path64() would, but into the caller's
+ * storage instead of a pool OFD and descriptor. No other task can reach it, so
+ * its callbacks run without the OFD mutex. On success the caller must close it.
+ */
+int process_file_open_private64(struct PROCESS64 *process, struct UNIX_FILE64 *file,
+	const char *path, unsigned int flags);
+void process_file_close_private64(struct UNIX_FILE64 *file);
+/* UNIX TRUNCATE: open `path` for writing through a private OFD, resize it
+ * with the truncate callback and close it. Returns 0 or errno.
  */
 int process_file_truncate_path64(struct PROCESS64 *process, const char *path,
 	int64_t size);

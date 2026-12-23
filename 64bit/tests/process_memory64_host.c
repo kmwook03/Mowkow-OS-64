@@ -272,25 +272,53 @@ int fd64_open_checked(struct FDHANDLE64 *file, const char *name, unsigned int fl
 	return 0;
 }
 
-/* Working-directory references are counted on a fixture node. */
-static struct VFS_NODE64 cwd_node64;
+/* Working-directory and exec-file references are counted on fixture nodes. */
+static struct VFS_NODE64 cwd_node64, exec_node64;
 void vfs_node_get64(struct VFS_NODE64 *node)
 {
-	assert(node == &cwd_node64);
+	assert(node == &cwd_node64 || node == &exec_node64);
 	node->references++;
 }
 void vfs_node_put64(struct VFS_NODE64 *node)
 {
-	assert(node == &cwd_node64 && node->references > 0);
+	assert((node == &cwd_node64 || node == &exec_node64) && node->references > 0);
 	node->references--;
 }
+
+static int exec_open_error64, exec_stat_error64, exec_short_read64;
+static size_t exec_path_length64;
+
+static int exec_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info)
+{
+	assert(file->node == &exec_node64 && exec_node64.references == 1);
+	*info = (struct FILE_INFO64) {.size64 = sizeof(elf_bytes64)};
+	return exec_stat_error64;
+}
+
+static int64_t exec_read64(struct UNIX_FILE64 *file, void *buffer, size_t size)
+{
+	assert(file->node == &exec_node64 && exec_node64.references == 1);
+	assert(size == sizeof(elf_bytes64) && !irq_off64);
+	memcpy(buffer, elf_bytes64, size);
+	return (int64_t) size - exec_short_read64;
+}
+
+static const struct PROCESS_FILE_OPS64 exec_ops64 = {
+	.read = exec_read64, .stat = exec_stat64,
+};
 
 int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char *path,
 	unsigned int flags)
 {
-	(void) cwd; (void) file; (void) path; (void) flags;
-	assert(!"process lifecycle fixture must not open UNIX paths");
-	return -95;
+	/* Only exec opens here: read-only, from the process's own directory. */
+	assert(flags == 0 && !irq_off64 && file->flags == PROCESS_FILE_READ64);
+	assert(cwd == process64_current()->cwd && exec_node64.references == 0);
+	exec_path_length64 = strlen(path);
+	if (exec_open_error64 != 0) { return exec_open_error64; }
+	file->ops = &exec_ops64;
+	file->node = &exec_node64;
+	vfs_node_get64(file->node);
+	return 0;
 }
 
 int64_t fd64_seek_checked(struct FDHANDLE64 *file, int64_t offset, int whence)

@@ -197,6 +197,9 @@ int main(int argc, char **argv)
 	REQUIRE(argc == 3 && constructor_ran);
 	identifier = atoi(argv[1]); round = atoi(argv[2]);
 	REQUIRE(identifier == 1 || identifier == 2);
+	/* Round 0 was started from ext2 and keeps its caller's directory. */
+	REQUIRE(getcwd(buffer, sizeof(buffer)) == buffer);
+	REQUIRE(strcmp(buffer, round == 0 ? "/mnt/dir" : "/") == 0 && chdir("/") == 0);
 	if (round < 2) {
 		REQUIRE(read(3, buffer, sizeof(buffer)) == 6 && memcmp(buffer, "input\n", 6) == 0);
 		REQUIRE(read(4, buffer, sizeof(buffer)) == -1 && errno == EBADF);
@@ -418,6 +421,9 @@ int main(int argc, char **argv)
 	REQUIRE(rename(name, target) == 0 && stat(name, &other) == -1 && errno == ENOENT);
 	REQUIRE(stat(target, &other) == 0 && S_ISDIR(other.st_mode));
 	REQUIRE(rmdir("/mnt/dir") == -1 && errno == ENOTEMPTY);
+	/* A mounted-on directory is busy, whatever its own filesystem allows. */
+	REQUIRE(rmdir("/mnt") == -1 && errno == EBUSY);
+	REQUIRE(rename("/mnt", "/other") == -1 && errno == EBUSY);
 	REQUIRE(snprintf(name, sizeof(name), "/mnt/l%d-%d", identifier, round) > 0);
 	REQUIRE(link(temporary, name) == 0 && link(target, "/mnt/x") == -1 && errno == EPERM);
 	REQUIRE(link(temporary, "/tmp/x") == -1 && errno == EXDEV);
@@ -450,7 +456,11 @@ int main(int argc, char **argv)
 		REQUIRE(execve("libc.txt", args, env) == -1 && errno == ENOEXEC);
 		REQUIRE(lseek(3, 0, SEEK_CUR) == 5 && lseek(4, 0, SEEK_CUR) == 0);
 		REQUIRE(initialized == (unsigned int) identifier && zeroed == (unsigned int) pid);
-		execve("libcprobe", args, env);
+		REQUIRE(execve("/mnt/dir", args, env) == -1 && errno == EACCES);
+		REQUIRE(execve("/mnt/hello.txt", args, env) == -1 && errno == ENOEXEC);
+		/* One round runs from ext2 by a relative path, the other from FAT. */
+		if (round == 1) { REQUIRE(chdir("/mnt/dir") == 0); }
+		execve(round == 1 ? "../bin/libcprobe" : "/libcprobe", args, env);
 		REQUIRE(0);
 	}
 	fork_probe64();

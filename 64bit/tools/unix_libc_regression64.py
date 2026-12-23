@@ -73,6 +73,8 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str) -> None:
         data.write_bytes(b"libc-input\n")
         tree = folder / "ext2"
         (tree / "dir").mkdir(parents=True)
+        (tree / "bin").mkdir()
+        shutil.copyfile(probe, tree / "bin" / "libcprobe")
         (tree / "hello.txt").write_bytes(b"hello\n")
         (tree / "dir" / "note.txt").write_bytes(b"ext2\n")
         image = folder / "disk.img"
