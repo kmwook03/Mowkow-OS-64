@@ -1,0 +1,21 @@
+--- a/options/posix/generic/sys-mman.cpp
++++ b/options/posix/generic/sys-mman.cpp
+@@ -106,7 +106,8 @@ namespace {
+ 			errno = ENAMETOOLONG;
+ 			return nullptr;
+ 		}
+-		memcpy(buf, "/dev/shm/", 9);
++		// Objects are files of the tmpfs.
++		memcpy(buf, "/tmp/shm.", 9);
+ 		memcpy(buf + 9, name, p - name + 1);
+ 		return buf;
+ 	}
+@@ -118,7 +119,7 @@ int shm_open(const char *name, int flags, mode_t mode) {
+ 	if(!(name = shm_mapname(name, buf)))
+ 		return -1;
+ 	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cs);
+-	int fd = open(name, flags | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, mode);
++	int fd = open(name, flags | O_NOFOLLOW | O_CLOEXEC, mode);
+ 	pthread_setcancelstate(cs, nullptr);
+ 	return fd;
+ }

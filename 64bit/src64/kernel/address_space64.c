@@ -12,6 +12,8 @@ struct USER_VMA64 {
 	size_t offset;
 	unsigned int permissions;
 	int shared;
+	/* Never to be made writable. */
+	int read_only;
 	uint64_t born;
 	struct USER_BACKING64 *backing;
 };
@@ -592,7 +594,8 @@ int address_space_clone64(struct ADDRESS_SPACE64 *source, struct ADDRESS_SPACE64
 		}
 		status = window_span64(vma->address, vma->size) ?
 			address_space_place64(child, vma->address, backing, vma->offset, vma->size,
-				vma->permissions, USER_MAP_FIXED64 | (vma->shared ? USER_MAP_SHARED64 : 0), NULL) :
+				vma->permissions, USER_MAP_FIXED64 | (vma->shared ? USER_MAP_SHARED64 : 0) |
+				(vma->read_only ? USER_MAP_READ_ONLY64 : 0), NULL) :
 			address_space_map_backing64(child, vma->address, backing,
 				vma->offset, vma->size, vma->permissions);
 	}
@@ -828,6 +831,7 @@ int address_space_place64(struct ADDRESS_SPACE64 *space, uintptr_t address,
 	*vma = (struct USER_VMA64) {
 		.address = address, .physical = backing->physical + offset, .size = size,
 		.offset = offset, .permissions = permissions, .shared = shared,
+		.read_only = (flags & USER_MAP_READ_ONLY64) != 0,
 		.born = ++space->serial, .backing = backing
 	};
 	entries_set64(space, vma);
@@ -855,6 +859,25 @@ int address_space_unmap64(struct ADDRESS_SPACE64 *space, uintptr_t address, size
 	return status;
 }
 
+int address_space_shared64(struct ADDRESS_SPACE64 *space, uintptr_t address,
+	struct USER_BACKING64 **backing, size_t *offset, size_t *size)
+{
+	uint64_t irq = platform_irq_save64();
+	int status = -12;
+
+	for (unsigned int i = 0; i < space->vma_count; i++) {
+		const struct USER_VMA64 *vma = &space->vmas[i];
+
+		if (address < vma->address || address - vma->address >= vma->size) { continue; }
+		*backing = vma->shared ? vma->backing : NULL;
+		*offset = vma->offset + address - vma->address;
+		*size = vma->size - (address - vma->address);
+		status = 0;
+	}
+	platform_irq_restore64(irq);
+	return status;
+}
+
 int address_space_protect64(struct ADDRESS_SPACE64 *space, uintptr_t address,
 	size_t size, unsigned int permissions)
 {
@@ -871,6 +894,7 @@ int address_space_protect64(struct ADDRESS_SPACE64 *space, uintptr_t address,
 		if (from >= to) { continue; }
 		covered += to - from;
 		if (!permissions_valid64(permissions, vma->shared)) { return -22; }
+		if (vma->read_only && (permissions & USER_WRITE64)) { return -13; }
 		if (permissions & USER_EXEC64) {
 			int status = user_backing_sync_code64(vma->backing,
 				vma->offset + from - vma->address, to - from);

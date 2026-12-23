@@ -3,6 +3,7 @@
 #include <pci64.h>
 #include <string.h>
 #include "../src64/kernel/process64.c"
+void file_map_reclaim64(void) { }
 
 #define CHECK64(condition) do { if (!(condition)) return __LINE__; } while (0)
 #define TEST_HBA_GHC 0x04U

@@ -7,6 +7,7 @@
 #include <pty.h>
 #include <signal.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/select.h>
 #include <time.h>
 #include <termios.h>
@@ -275,6 +276,69 @@ static void clocks64(void)
 		for (;;) { (void) pause(); }
 	}
 	REQUIRE(waitpid(child, &status, 0) == child && WTERMSIG(status) == SIGALRM);
+}
+
+#define SHARED_RW64(fd, offset) \
+	mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset)
+
+/* Shared memory between processes, without a name and then without a
+ * descriptor; and a file through its mappings and calls at once.
+ */
+static void maps64(void)
+{
+	char name[32], byte = 0;
+	int fd, status;
+
+	REQUIRE(snprintf(name, sizeof(name), "/probe-%d", getpid()) > 0);
+	fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+	REQUIRE(fd >= 0 && fcntl(fd, F_GETFD) == FD_CLOEXEC);
+	REQUIRE(shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600) == -1 && errno == EEXIST);
+	REQUIRE(SHARED_RW64(fd, 0) == MAP_FAILED && errno == ENXIO);
+	REQUIRE(ftruncate(fd, 8192) == 0);
+	char *shared = SHARED_RW64(fd, 4096);
+	REQUIRE(shared != MAP_FAILED && shared[0] == 0);
+	REQUIRE(shm_unlink(name) == 0 && shm_unlink(name) == -1 && errno == ENOENT);
+	REQUIRE(shm_open(name, O_RDWR, 0) == -1 && errno == ENOENT);
+	pid_t child = fork();
+	REQUIRE(child >= 0);
+	if (child == 0) {
+		while (((volatile char *) shared)[0] != 'p') { usleep(1000); }
+		shared[1] = 'c';
+		_exit(pread(fd, &byte, 1, 4096) == 1 && byte == 'p' ? 9 : 1);
+	}
+	shared[0] = 'p';
+	REQUIRE(waitpid(child, &status, 0) == child && WEXITSTATUS(status) == 9);
+	REQUIRE(shared[1] == 'c' && pwrite(fd, "w", 1, 4098) == 1 && shared[2] == 'w');
+	REQUIRE(close(fd) == 0 && shared[0] == 'p' && munmap(shared, 4096) == 0);
+
+	/* The same on tmpfs and, in the working directory, on the boot volume. */
+	for (int i = 0; i < 2; i++) {
+		REQUIRE(snprintf(name, sizeof(name), "%sMAP%d.TXT", i ? "" : "/tmp/", getpid()) > 0);
+		fd = open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+		REQUIRE(fd >= 0 && write(fd, "hello world", 11) == 11);
+		shared = SHARED_RW64(fd, 0);
+		char *copy = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+		REQUIRE(shared != MAP_FAILED && copy != MAP_FAILED && shared[11] == 0);
+		shared[0] = 'J'; copy[1] = 'x';
+		REQUIRE(pread(fd, &byte, 1, 0) == 1 && byte == 'J');
+		REQUIRE(pread(fd, &byte, 1, 1) == 1 && byte == 'e' && copy[0] == 'h');
+		REQUIRE(lseek(fd, 6, SEEK_SET) == 6 && write(fd, "W", 1) == 1 && shared[6] == 'W');
+		REQUIRE(msync(shared, 4096, MS_SYNC) == 0 && msync(shared, 4096, 0) == -1);
+		REQUIRE(errno == EINVAL && msync(shared, 1 << 20, MS_ASYNC) == -1 && errno == ENOMEM);
+		int other = open(name, O_WRONLY | O_TRUNC);
+		REQUIRE(other >= 0 && shared[0] == 0 && close(other) == 0);
+		REQUIRE(ftruncate(fd, 5) == 0);
+		shared[4] = '!'; shared[5] = '?';
+		REQUIRE(close(fd) == 0 && munmap(shared, 4096) == 0 && munmap(copy, 4096) == 0);
+		fd = open(name, O_RDONLY);
+		char text[8] = {0};
+		REQUIRE(fd >= 0 && read(fd, text, 8) == 5 && memcmp(text, "\0\0\0\0!", 5) == 0);
+		REQUIRE(SHARED_RW64(fd, 0) == MAP_FAILED && errno == EACCES);
+		copy = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+		REQUIRE(copy != MAP_FAILED && copy[4] == '!');
+		REQUIRE(mprotect(copy, 4096, PROT_READ | PROT_WRITE) == -1 && errno == EACCES);
+		REQUIRE(munmap(copy, 4096) == 0 && close(fd) == 0);
+	}
 }
 
 static void waits64(void)
@@ -715,7 +779,7 @@ int main(int argc, char **argv)
 	REQUIRE(link(temporary, name) == 0 && link(target, "/x") == -1 && errno == EPERM);
 	REQUIRE(link(temporary, "/tmp/x") == -1 && errno == EXDEV);
 	REQUIRE(rename(temporary, "/boot/x") == -1 && errno == EXDEV);
-	REQUIRE(unlink("/tmp/x") == -1 && errno == ENOTSUP);
+	REQUIRE(unlink("/tmp/x") == -1 && errno == ENOENT);
 	REQUIRE(snprintf(name, sizeof(name), "%s/gone", target) > 0);
 	fd = open(name, O_RDWR | O_CREAT | O_EXCL, 0644);
 	REQUIRE(fd >= 0 && write(fd, "gone", 4) == 4 && unlink(name) == 0);
@@ -756,6 +820,7 @@ int main(int argc, char **argv)
 	terminal64();
 	pseudo64();
 	clocks64();
+	maps64();
 	waits64();
 	fork_probe64();
 	REQUIRE(atexit(finished) == 0);

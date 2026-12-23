@@ -34,6 +34,7 @@ void platform_halt64(void)
 	longjmp(stopped64, 1);
 }
 
+void file_map_flush64(void) { assert(irq64 == 0 && ext2_calls64 == 0); }
 int vfs_ext2_shutdown64(void)
 {
 	assert(irq64 == 0 && power_calls64 == 0 && sync_calls64 == 0);

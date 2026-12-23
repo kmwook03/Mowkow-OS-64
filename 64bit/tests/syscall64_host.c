@@ -264,9 +264,9 @@ int64_t process64_thread_user64(const void *frame, const void *fp, uintptr_t ent
 	return signal_call64(entry, stack, 10);
 }
 int64_t unix_mmap64(struct PROCESS64 *owner, uint64_t address, uint64_t size,
-	uint64_t protection, uint64_t flags)
+	uint64_t protection, uint64_t flags, uint64_t fd, uint64_t offset)
 {
-	assert(owner == &process && protection == 33 && flags == 44);
+	assert(owner == &process && protection == 33 && flags == 44 && fd == 55 && offset == 0x12345678);
 	return signal_call64(address, size, 11);
 }
 int unix_munmap64(struct PROCESS64 *owner, uint64_t address, uint64_t size)
@@ -280,6 +280,30 @@ int unix_mprotect64(struct PROCESS64 *owner, uint64_t address, uint64_t size,
 	assert(owner == &process && protection == 33);
 	return (int) signal_call64(address, size, 13);
 }
+int unix_msync64(struct PROCESS64 *owner, uint64_t address, uint64_t size, uint64_t flags)
+{
+	assert(owner == &process && flags == 33);
+	return (int) signal_call64(address, size, 15);
+}
+/* No file is mapped here. */
+struct FILE_MAP64;
+int file_map_regular64(const struct UNIX_FILE64 *file) { (void) file; return 0; }
+int file_map_lock64(void) { return 0; }
+void file_map_unlock64(void) { }
+int file_map_find64(const struct UNIX_FILE64 *file, struct FILE_MAP64 **map)
+{
+	(void) file; *map = NULL; return 0;
+}
+void file_map_read64(const struct FILE_MAP64 *map, void *buffer, size_t size, uint64_t offset)
+{
+	(void) map; (void) buffer; (void) size; (void) offset;
+}
+void file_map_write64(struct FILE_MAP64 *map, const void *buffer, size_t size, uint64_t offset)
+{
+	(void) map; (void) buffer; (void) size; (void) offset;
+}
+void file_map_resize64(struct FILE_MAP64 *map, uint64_t size) { (void) map; (void) size; }
+int file_map_sync64(struct FILE_MAP64 *map) { (void) map; return 0; }
 static uintptr_t thread_flag64;
 void process64_thread_exit64(uintptr_t flag) { thread_flag64 = flag; }
 int64_t job64_setpgid(int64_t pid, int64_t pgid)
@@ -2094,14 +2118,14 @@ static int test_unix_signals64(void)
 		{UNIX64_SYS_GETSID, {11, 0, 7}}, {UNIX64_SYS_THREAD_KILL, {11, 22, 8}},
 		{UNIX64_SYS_SIGPENDING, {0, 0, 9}}, {UNIX64_SYS_MMAP, {11, 22, 11}},
 		{UNIX64_SYS_MUNMAP, {11, 22, 12}}, {UNIX64_SYS_MPROTECT, {11, 22, 13}},
-		{UNIX64_SYS_ITIMER, {11, 22, 14}},
+		{UNIX64_SYS_ITIMER, {11, 22, 14}}, {UNIX64_SYS_MSYNC, {11, 22, 15}},
 	};
 
 	reset64();
 	process.state = PROCESS_RUNNING64;
 	process.memory->abi = UNIX64_ABI_VERSION;
 	for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
-		CHECK64(call64(calls[i].number, 11, 22, 33, 44, 0) == 5);
+		CHECK64(call64(calls[i].number, 11, 22, 33, 44, 55) == 5);
 		CHECK64(memcmp(signal_args64, calls[i].expected, sizeof(signal_args64)) == 0);
 	}
 	interrupted64[0] = 0;

@@ -84,9 +84,11 @@ int address_space_backing64(size_t size, struct USER_BACKING64 **result);
 int address_space_reclaim64(void);
 #define USER_MAP_SHARED64 1U
 #define USER_MAP_FIXED64 2U
+#define USER_MAP_READ_ONLY64 4U
 /* Permissions may be 0: reserved, inaccessible. FIXED replaces what is at
  * `address`, otherwise that is a hint and *result the place. Shared mappings
- * survive clone and are never executable. -ENOMEM: no room, 256 mappings, or
+ * survive clone and are never executable. READ_ONLY ones refuse to be made
+ * writable, -EACCES. -ENOMEM: no room, 256 mappings, or
  * more than 64 MiB of backing in this space.
  */
 int address_space_place64(struct ADDRESS_SPACE64 *space, uintptr_t address,
@@ -94,6 +96,11 @@ int address_space_place64(struct ADDRESS_SPACE64 *space, uintptr_t address,
 	unsigned int permissions, unsigned int flags, uintptr_t *result);
 /* Holes are fine. The backing goes with its last mapping: reclaim. */
 int address_space_unmap64(struct ADDRESS_SPACE64 *space, uintptr_t address, size_t size);
+/* What is mapped at `address`: its backing if that is shared, else NULL, with
+ * the offset there and the bytes that follow. -ENOMEM: nothing.
+ */
+int address_space_shared64(struct ADDRESS_SPACE64 *space, uintptr_t address,
+	struct USER_BACKING64 **backing, size_t *offset, size_t *size);
 /* -ENOMEM if part of the range is not mapped. */
 int address_space_protect64(struct ADDRESS_SPACE64 *space, uintptr_t address,
 	size_t size, unsigned int permissions);

@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "../src64/kernel/process64.c"
+void file_map_reclaim64(void) { }
 #include "../src64/kernel/gui64.c"
 
 #define CHECK64(condition) do { \

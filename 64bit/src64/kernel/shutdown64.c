@@ -1,6 +1,7 @@
 #include <arch/platform64.h>
 #include <console64.h>
 #include <fd64.h>
+#include <file_map64.h>
 #include <shutdown64.h>
 #include <vfs64.h>
 
@@ -24,6 +25,7 @@ void shutdown64(struct CONSOLE64 *con)
 	/* Do not disable scheduling while another task may own a storage mutex.
 	 * ext2 is marked clean before FAT seals; both share the device flush.
 	 */
+	file_map_flush64();
 	status = vfs_ext2_shutdown64();
 	if (status == 0) {
 		status = fd64_shutdown();

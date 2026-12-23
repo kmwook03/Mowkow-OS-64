@@ -14,14 +14,14 @@
 /* FILE_INFO64 carries a 32-bit size. */
 #define TMPFS_SIZE_MAX64 ((uint64_t) UINT32_MAX)
 
-/* A slot is in use while its node is referenced; the name holds one
+/* The name holds one
  * reference, lookups and OFDs the rest. `data` has `capacity` bytes and stays
  * zero past `size`, so growing over a hole reads back zeros.
- * NOTE: no unlink yet, so a file lives until reboot; unlink drops the name
- * reference and a release callback frees the data.
+ * An unlinked file has no name and goes with its last reference.
  */
 struct TMPFS_FILE64 {
 	struct VFS_NODE64 node;
+	int used;
 	char name[VFS_NAME_MAX64 + 1];
 	uint8_t *data;
 	size_t size;
@@ -33,10 +33,14 @@ static int tmpfs_lookup64(struct VFS_NODE64 *dir, const char *name,
 static int tmpfs_stat64(struct VFS_NODE64 *node, struct FILE_INFO64 *info);
 static int tmpfs_open64(struct VFS_NODE64 *dir, const char *name, unsigned int flags,
 	struct UNIX_FILE64 *file);
+static int tmpfs_remove64(struct VFS_NODE64 *dir, const char *name, int directory);
+static void tmpfs_release64(struct VFS_NODE64 *node);
 static const struct VFS_NODE_OPS64 tmpfs_ops64 = {
 	.lookup = tmpfs_lookup64,
 	.stat = tmpfs_stat64,
 	.open = tmpfs_open64,
+	.remove = tmpfs_remove64,
+	.release = tmpfs_release64,
 };
 
 static int64_t tmpfs_read64(struct UNIX_FILE64 *file, void *buffer, size_t size);
@@ -79,7 +83,7 @@ static struct TMPFS_FILE64 *find64(const char *name)
 	for (size_t i = 0; i < TMPFS_FILES64; i++) {
 		struct TMPFS_FILE64 *file = &tmpfs_files64[i];
 
-		if (file->node.references != 0 && strcmp(file->name, name) == 0) { return file; }
+		if (file->used && strcmp(file->name, name) == 0) { return file; }
 	}
 	return NULL;
 }
@@ -151,6 +155,33 @@ static int tmpfs_stat64(struct VFS_NODE64 *node, struct FILE_INFO64 *info)
 	return 0;
 }
 
+static int tmpfs_remove64(struct VFS_NODE64 *dir, const char *name, int directory)
+{
+	struct TMPFS_FILE64 *file;
+
+	(void) dir;
+	if (mutex64_lock(&tmpfs_mutex64) != 0) { return -5; }
+	file = find64(name);
+	if (file != NULL && !directory) { file->name[0] = '\0'; }
+	(void) mutex64_unlock(&tmpfs_mutex64);
+	if (file == NULL || directory) { return file == NULL ? -2 : -20; }
+	vfs_node_put64(&file->node);
+	return 0;
+}
+
+/* Nobody else can reach the file; the slot is free only at the end. */
+static void tmpfs_release64(struct VFS_NODE64 *node)
+{
+	struct TMPFS_FILE64 *file = (struct TMPFS_FILE64 *) node;
+
+	if (file->data != NULL) {
+		(void) memman64_free_4k(&memman64, (uintptr_t) file->data, file->capacity);
+	}
+	file->data = NULL;
+	file->size = file->capacity = 0;
+	file->used = 0;
+}
+
 static int tmpfs_open64(struct VFS_NODE64 *dir, const char *name, unsigned int flags,
 	struct UNIX_FILE64 *ofd)
 {
@@ -170,8 +201,9 @@ static int tmpfs_open64(struct VFS_NODE64 *dir, const char *name, unsigned int f
 		/* No inodes left is ENOSPC, as on a full disk. */
 		status = -28;
 		for (size_t i = 0; i < TMPFS_FILES64 && file == NULL; i++) {
-			if (tmpfs_files64[i].node.references != 0) { continue; }
+			if (tmpfs_files64[i].used) { continue; }
 			file = &tmpfs_files64[i];
+			file->used = 1;
 			file->node = (struct VFS_NODE64) {
 				1, VFS_NODE_FILE64, TMPFS_ROOT_IDENTITY64 + 1 + i,
 				&tmpfs_mount64, &tmpfs_ops64,

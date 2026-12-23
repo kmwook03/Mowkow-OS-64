@@ -24,6 +24,9 @@ uint64_t unix_ticks64(void) { return now64; }
 #include "../src64/kernel/signal64.c"
 #include "../src64/kernel/user_access64.c"
 #include "../src64/kernel/unix_mmap64.c"
+#define transfer64 map_transfer64
+#include "../src64/kernel/file_map64.c"
+#undef transfer64
 #include "../src64/kernel/process_exec64.c"
 #ifdef TEST_AS_AARCH64
 #include "../src64/arch/aarch64/user_signal64.c"
@@ -493,7 +496,7 @@ static void channels64(void)
 {
 	struct PROCESS64 *process = NULL;
 	struct TASK64 task = {0}, *saved = current_task64;
-	int token;
+	int token = 0;
 
 	assert(process64_wait_on64(&token) == -22);
 	assert(process64_reserve_child(NULL, &process) == 0);

@@ -31,7 +31,7 @@ PYTHONDONTWRITEBYTECODE=1 make test64-unix-libc-ahci \
 이 선택적 외부 libc 빌드를 자동 실행하지 않는다. libc probe도 disposable image에만
 설치한다. AArch64 probe는 cross-link만 검사하며 Pi 5 실행 결과를 뜻하지 않는다.
 
-여섯 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
+일곱 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
 오류 판정을 고친다. `0001-bare-metal-fast-types.patch`는 `__mowkow__`에서
 bare-metal GCC의 fast integer types와 libc 정의를 맞춘다.
 `0002-path-truncate.patch`는 6.3.1에서 abort하던 `truncate()`를 weak
@@ -41,7 +41,8 @@ bare-metal GCC의 fast integer types와 libc 정의를 맞춘다.
 join·detach 뒤의 스택·TCB 회수, 스레드 생성 실패의 EAGAIN, 마지막 스레드의 `exit(0)`,
 시간 제한 mutex·semaphore, 유실되던 동시 `sem_post`, 남의 mutex를 풀던 unlock, 프로세스
 전체의 atfork 목록, 자기 스레드로 가는 `raise()`, 메모리 부족 때의 NULL을 다룬다. `0006-cancellation.patch`는
-futex 대기를 취소 지점으로 만들고 stdio가 잠금을 쥔 채 취소되지 않게 한다. 버전·패치를 임의로
+futex 대기를 취소 지점으로 만들고 stdio가 잠금을 쥔 채 취소되지 않게 한다. `0007-shared-memory.patch`는 shm 객체를
+tmpfs에 둔다. 버전·패치를 임의로
 갱신하거나 최신 mlibc sysdeps 인터페이스를 이 6.3.1 포트에 섞지 않는다.
 
 지원 범위는 단일 실행 흐름의 startup/exit, TLS/errno, allocation, console stdio,
@@ -65,7 +66,10 @@ SIGCANCEL을 내부 signal 32로 받으며, `mowkow_cancel_syscall64`의 구간 
 detach된 스레드의 메모리는 다음 `pthread_create()`가 회수한다. robust·PI·pshared 동기화
 객체는 init이 ENOTSUP(semaphore는 ENOSYS)이다. 여러 스레드인 프로세스에서 fork한 자식은
 다른 스레드가 쥔 libc 잠금을 물려받을 수 있어 exec 전까지 async-signal-safe 함수만
-써야 한다. mmap은 익명 매핑만 있고 파일 매핑은 ENODEV다. 내부 signal 32의
+써야 한다. mmap은 익명과 일반 파일의
+PRIVATE·SHARED를 지원한다. 파일 끝을 넘는 페이지는 ENXIO, PRIVATE는 즉시 복사이고, SHARED는
+read·write와 일치하며 msync·fsync와 마지막 unmap·exec·종료 때 파일에 기록된다. 매핑된 뒤 커진
+부분은 기존 매핑이 모두 풀려야 매핑할 수 있다(ENOMEM). shm_open의 객체는 `/tmp/shm.이름`이다. 내부 signal 32의
 등록·전달·커널 snapshot 복귀는 raw UAPI로 검증하며 libc cancellation과 구분한다.
 stdio는 창마다 하나인 터미널의 OFD다. posix_openpt·grantpt·unlockpt·ptsname·openpty·
 forkpty·login_tty로 가상 터미널을 만든다. 터미널을 열어도 세션의 제어 터미널이

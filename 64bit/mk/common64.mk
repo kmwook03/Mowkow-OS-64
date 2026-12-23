@@ -43,6 +43,7 @@ COMMON64_C_SRCS = \
 	$(SRC64_DIR)/kernel/unix_bridge64.c \
 	$(SRC64_DIR)/kernel/unix_wait64.c \
 	$(SRC64_DIR)/kernel/unix_mmap64.c \
+	$(SRC64_DIR)/kernel/file_map64.c \
 	$(SRC64_DIR)/kernel/user_access64.c \
 	$(SRC64_DIR)/kernel/vfs64.c \
 	$(SRC64_DIR)/kernel/vfs_fat64.c \
