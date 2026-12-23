@@ -101,18 +101,18 @@ static void jobs64(void)
 	/* Dropped when ignored, unless blocked: then its action may change. */
 	signal64_send(first, UNIX64_SIGCHLD);
 	assert(first->signals.pending == 0);
-	first->signals.blocked = BITS64(CHLD) | BITS64(TERM);
+	first->thread.signals.blocked = BITS64(CHLD) | BITS64(TERM);
 	signal64_send(first, UNIX64_SIGCHLD);
 	signal64_send(first, UNIX64_SIGTERM);
 	assert(first->signals.pending == (BITS64(CHLD) | BITS64(TERM)));
-	assert(!process64_signal_pending64(first));
-	first->signals.pending = first->signals.blocked = 0;
+	assert(!process64_signal_pending64(&first->thread));
+	first->signals.pending = first->thread.signals.blocked = 0;
 
 	/* Terminal stop: reported once, ended by SIGCONT, reported once. */
 	task.process = first;
 	first->thread.task = &task;
 	signal64_send(first, UNIX64_SIGTSTP);
-	assert(process64_signal_pending64(first));
+	assert(process64_signal_pending64(&first->thread));
 	stop_sleep64 = continue64;
 	irq_off64 = 1;
 	assert(process64_native_return64(&frame, NULL) == 0 && !first->exited);
@@ -191,7 +191,7 @@ static int deliver64(struct NATIVE_FRAME64 *frame, unsigned char *fp)
 /* `process` is current, exec'd, and has its address space installed. */
 static void signal_delivery64(struct PROCESS64 *process)
 {
-	struct PROCESS64_SIGNALS *signals = &process->signals;
+	struct THREAD64_SIGNALS *signals = &process->thread.signals;
 	const uintptr_t top = process->memory->stack.base + process->memory->stack.size;
 	const uint64_t user = process->memory->heap.base;
 	struct UNIX_SIGACTION64 *wire = (void *) process->memory->heap_backing;
@@ -216,7 +216,7 @@ static void signal_delivery64(struct PROCESS64 *process)
 	assert(signal64_action(UNIX64_SIGINT, (void *) user, NULL) == -14);
 	*wire = (struct UNIX_SIGACTION64) {.handler = 0x401100};
 	assert(signal64_action(UNIX64_SIGINT, (void *) user, NULL) == -14);
-	assert(signals->actions[UNIX64_SIGINT - 1].handler == UNIX64_SIG_DFL);
+	assert(process->signals.actions[UNIX64_SIGINT - 1].handler == UNIX64_SIG_DFL);
 	act64(process, UNIX64_SIGINT, 0x401100, ~0U, UNIX64_SA_RESTART);
 	assert(signal64_action(UNIX64_SIGINT, NULL, (void *) user) == 0);
 	assert(wire->handler == 0x401100 && wire->flags == UNIX64_SA_RESTART);
@@ -232,11 +232,11 @@ static void signal_delivery64(struct PROCESS64 *process)
 	for (int again = 0; again < 2; again++) {
 		act64(process, UNIX64_SIGINT, 0x401100, 0, again ? UNIX64_SA_RESTART : 0);
 		signal64_send(process, UNIX64_SIGINT);
-		signal64_interrupted(process, UNIX64_SYS_READ, 7);
+		signal64_interrupted(UNIX64_SYS_READ, 7);
 		frame = start; frame.FRAME_RESULT64 = (uint64_t) -4;
 		assert(deliver64(&frame, fp) == 0 && frame.FRAME_ARG64 == UNIX64_SIGINT);
 		assert(signals->depth == 1 && signals->blocked == BITS64(INT));
-		assert(frame.FRAME_SP64 < top && signals->pending == 0);
+		assert(frame.FRAME_SP64 < top && process->signals.pending == 0);
 #ifndef TEST_AS_AARCH64
 		assert(!(frame.rflags & 0x400));
 #endif
@@ -251,10 +251,10 @@ static void signal_delivery64(struct PROCESS64 *process)
 #endif
 	}
 	/* Without a handler the call never ended; a timed wait still fails. */
-	signal64_interrupted(process, UNIX64_SYS_WAITPID, 9);
+	signal64_interrupted(UNIX64_SYS_WAITPID, 9);
 	frame = start;
 	assert(deliver64(&frame, fp) == 0 && frame.FRAME_PC64 == 0x401100 - SYSCALL_SIZE64);
-	signal64_interrupted(process, UNIX64_SYS_FUTEX_WAIT, 9);
+	signal64_interrupted(UNIX64_SYS_FUTEX_WAIT, 9);
 	frame = start;
 	assert(deliver64(&frame, fp) == 0 && frame.FRAME_PC64 == 0x401100);
 
@@ -267,13 +267,13 @@ static void signal_delivery64(struct PROCESS64 *process)
 	signal64_send(process, UNIX64_SIGUSR1);
 	frame = start;
 	assert(deliver64(&frame, fp) == 0 && signals->depth == 2);
-	assert(signals->pending == BITS64(TERM) && frame.FRAME_ARG64 == UNIX64_SIGUSR1);
+	assert(process->signals.pending == BITS64(TERM) && frame.FRAME_ARG64 == UNIX64_SIGUSR1);
 	assert(signals->blocked == (BITS64(HUP) | BITS64(TERM)));
-	assert(signals->actions[0].handler == UNIX64_SIG_DFL);
+	assert(process->signals.actions[0].handler == UNIX64_SIG_DFL);
 	/* longjmp out of both: the stack is above them, so they are gone. */
 	assert(signal64_mask(UNIX64_SIG_SETMASK, 0) != 0);
 	frame = start;
-	assert(deliver64(&frame, fp) == 0 && signals->depth == 1 && signals->pending == 0);
+	assert(deliver64(&frame, fp) == 0 && signals->depth == 1 && process->signals.pending == 0);
 	/* Exactly at the return address the handler is still returning. */
 	frame.FRAME_SP64 = signals->frames[0].return_sp;
 	assert(deliver64(&frame, fp) == 0 && signals->depth == 1);
@@ -285,18 +285,18 @@ static void signal_delivery64(struct PROCESS64 *process)
 		signal64_send(process, UNIX64_SIGUSR1);
 		assert(deliver64(&frame, fp) == 0);
 	}
-	assert(signals->depth == SIGNAL_FRAMES64 && signals->pending == BITS64(USR1));
-	assert(!process64_signal_pending64(process));
+	assert(signals->depth == SIGNAL_FRAMES64 && process->signals.pending == BITS64(USR1));
+	assert(!process64_signal_pending64(&process->thread));
 	assert(process64_signal_user64(UNIX64_SYS_SIGNAL_RAISE, &frame, fp) == -16);
-	signals->depth = 0; signals->pending = 0;
+	signals->depth = 0; process->signals.pending = 0;
 
 	/* SIGSUSPEND's mask lasts until the handler that ends it returns. */
 	act64(process, UNIX64_SIGTERM, 0x401100, 0, UNIX64_SA_RESTART);
 	signals->blocked = BITS64(TERM);
 	signal64_send(process, UNIX64_SIGTERM);
-	assert(!process64_signal_pending64(process));
+	assert(!process64_signal_pending64(&process->thread));
 	assert(signal64_suspend(BITS64(INT)) == -4 && signals->blocked == BITS64(INT));
-	signal64_interrupted(process, UNIX64_SYS_SIGSUSPEND, BITS64(INT));
+	signal64_interrupted(UNIX64_SYS_SIGSUSPEND, BITS64(INT));
 	frame = start;
 	assert(deliver64(&frame, fp) == 0 && signals->blocked == (BITS64(INT) | BITS64(TERM)));
 	frame.FRAME_SP64 = signals->frames[0].return_sp;
@@ -305,7 +305,7 @@ static void signal_delivery64(struct PROCESS64 *process)
 	/* POLL's mask likewise, and it is not restarted after a handler... */
 	signal64_send(process, UNIX64_SIGTERM);
 	signal64_mask_begin64(0);
-	signal64_interrupted(process, UNIX64_SYS_POLL, 0);
+	signal64_interrupted(UNIX64_SYS_POLL, 0);
 	signals->poll_again = 1;
 	frame = start; frame.FRAME_RESULT64 = (uint64_t) -4;
 	assert(deliver64(&frame, fp) == 0 && signals->depth == 1 && !signals->poll_again);
@@ -315,7 +315,7 @@ static void signal_delivery64(struct PROCESS64 *process)
 	assert(frame.FRAME_RESULT64 == (uint64_t) -4);
 	/* ...but goes on, with its own start, when none ran. */
 	signal64_mask_begin64(0);
-	signal64_interrupted(process, UNIX64_SYS_POLL, 0);
+	signal64_interrupted(UNIX64_SYS_POLL, 0);
 	frame = start;
 	assert(deliver64(&frame, fp) == 0 && signals->poll_again && !signals->suspended);
 	assert(signals->blocked == BITS64(TERM) && frame.FRAME_PC64 != start.FRAME_PC64);
@@ -343,17 +343,20 @@ static void signal_delivery64(struct PROCESS64 *process)
 	frame = start;
 	assert(deliver64(&frame, fp) == 1 && process->wait_status == 9);
 	assert(process->exit_status == 137);
-	process->exited = 0; signals->pending = 0;
+	process->exited = 0; process->signals.pending = 0;
 
 	/* exec keeps masks and ignored signals, never handlers. */
 	act64(process, UNIX64_SIGINT, UNIX64_SIG_IGN, 0, 0);
 	signals->blocked = BITS64(USR1);
 	signal64_send(process, UNIX64_SIGUSR1);
+	/* Nor a call cut short, which would restart in the new program. */
+	signals->restart_number = UNIX64_SYS_READ; signals->poll_again = 1;
 	signal64_exec(process);
-	assert(signals->actions[UNIX64_SIGINT - 1].handler == UNIX64_SIG_IGN);
-	assert(signals->actions[UNIX64_SIGTERM - 1].handler == UNIX64_SIG_DFL);
-	assert(signals->ignored == (DEFAULT_IGNORED64 | BITS64(INT)));
-	assert(signals->blocked == BITS64(USR1) && signals->pending == BITS64(USR1));
+	assert(signals->restart_number == 0 && !signals->poll_again);
+	assert(process->signals.actions[UNIX64_SIGINT - 1].handler == UNIX64_SIG_IGN);
+	assert(process->signals.actions[UNIX64_SIGTERM - 1].handler == UNIX64_SIG_DFL);
+	assert(process->signals.ignored == (DEFAULT_IGNORED64 | BITS64(INT)));
+	assert(signals->blocked == BITS64(USR1) && process->signals.pending == BITS64(USR1));
 	signal64_init(process);
 	process->started = 0; capture_native64 = 0;
 }

@@ -25,7 +25,7 @@ static void signal_boundaries64(struct PROCESS64 *parent)
 	parent->started = 1;
 	wake_fail64 = 1;
 	assert(process64_signal_send64(parent->pid) == 0);
-	assert(process64_signal_pending64(parent));
+	assert(process64_signal_pending64(&parent->thread));
 	int wakes = waiter_wakes64;
 
 	wake_fail64 = 0; process64_wake_tick64();
@@ -42,27 +42,27 @@ static void signal_boundaries64(struct PROCESS64 *parent)
 #else
 	frame.cs = 0x33;
 #endif
-	assert(process64_native_return64(&frame, fp) == 0 && parent->signals.depth == 1);
+	assert(process64_native_return64(&frame, fp) == 0 && parent->thread.signals.depth == 1);
 	assert(!parent->signals.pending);
 	assert(process64_signal_user64(UNIX64_SYS_SIGNAL_RAISE, &frame, fp) == -16);
 	assert(process64_signal_send64(parent->pid) == 0);
-	assert(!process64_signal_pending64(parent));
+	assert(!process64_signal_pending64(&parent->thread));
 #ifdef TEST_AS_AARCH64
 	frame.sp_el0 -= 16;
 #else
 	frame.rsp -= 16;
 #endif
 	assert(process64_signal_user64(UNIX64_SYS_SIGNAL_RETURN, &frame, fp) == -22);
-	assert(parent->signals.depth == 1);
+	assert(parent->thread.signals.depth == 1);
 #ifdef TEST_AS_AARCH64
-	frame.sp_el0 = parent->signals.frames[0].return_sp;
+	frame.sp_el0 = parent->thread.signals.frames[0].return_sp;
 	frame.q[3] = 0; frame.fpcr = 0;
 #else
-	frame.rsp = parent->signals.frames[0].return_sp;
+	frame.rsp = parent->thread.signals.frames[0].return_sp;
 	memset(fp, 0, sizeof(fp)); frame.r15 = 0;
 #endif
 	assert(process64_signal_user64(UNIX64_SYS_SIGNAL_RETURN, &frame, fp) == 0);
-	assert(parent->signals.depth == 0 && process64_signal_pending64(parent));
+	assert(parent->thread.signals.depth == 0 && process64_signal_pending64(&parent->thread));
 	assert(tls_pointer64 == 0x12345000);
 #ifdef TEST_AS_AARCH64
 	assert(frame.x[0] == 0x7788 && frame.q[3] == 0x9988 && frame.fpcr == 0x400000);
@@ -74,7 +74,7 @@ static void signal_boundaries64(struct PROCESS64 *parent)
 	frame.rsp = parent->memory->stack.base;
 #endif
 	assert(process64_signal_user64(UNIX64_SYS_SIGNAL_RAISE, &frame, fp) == -14);
-	assert(parent->signals.depth == 0);
+	assert(parent->thread.signals.depth == 0);
 	assert(process64_signal_set64(0, 0) == 0 && !parent->signals.pending);
 	parent->started = 0; capture_native64 = 0;
 }
@@ -131,10 +131,10 @@ static void fork_transaction64(void)
 	child->reap_pending = 1;
 	free_fail64 = (int) free_calls64; free_persistent64 = 1;
 	process64_collect();
-	assert(child->state == PROCESS_REAP64 && child->fork_task != NULL);
+	assert(child->state == PROCESS_REAP64 && child->thread.runner != NULL);
 	free_fail64 = -1; free_persistent64 = 0;
 	process64_collect();
-	assert(child->state == PROCESS_ZOMBIE64 && child->fork_task == NULL);
+	assert(child->state == PROCESS_ZOMBIE64 && child->thread.runner == NULL);
 	assert(live_pages64 == base && parent->files[3].shared->references == 1);
 	assert(cwd_node64.references == 1 && child->cwd == NULL);
 	assert(process64_wait_user64(pid, (void *) 0x401000, 0) == -14);

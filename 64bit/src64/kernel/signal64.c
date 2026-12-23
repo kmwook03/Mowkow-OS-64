@@ -1,6 +1,6 @@
 /* POSIX signals, process groups and sessions.
  *
- * A signal is acted on only on the way back to user mode, where the process
+ * A signal is acted on only on the way back to user mode, where the thread
  * holds no kernel lock or buffer: process64_native_return64(). Until then it
  * is a pending bit that interrupts process64_wait_on64() and its relatives.
  */
@@ -47,24 +47,39 @@ static struct PROCESS64 *find64(uint32_t pid)
 }
 
 /* With every frame in use only what needs no handler gets through. */
-static uint32_t deliverable64(const struct PROCESS64 *process)
+static uint32_t deliverable64(const struct PROCESS_THREAD64 *thread)
 {
-	const struct PROCESS64_SIGNALS *signals = &process->signals;
-	uint32_t ready = signals->pending & ~signals->blocked;
+	const struct THREAD64_SIGNALS *signals = &thread->signals;
+	uint32_t ready = (thread->process->signals.pending | signals->pending) & ~signals->blocked;
 
 	return signals->depth == SIGNAL_FRAMES64 ? ready & UNSTOPPABLE64 : ready;
 }
 
-int process64_signal_pending64(const struct PROCESS64 *process)
+int process64_signal_pending64(const struct PROCESS_THREAD64 *thread)
 {
-	return process != NULL && deliverable64(process) != 0;
+	return deliverable64(thread) != 0;
+}
+
+/* Forget pending signals, sent to the process or to one of its threads. */
+static void discard64(struct PROCESS64 *process, uint32_t set)
+{
+	uint64_t irq = platform_irq_save64();
+
+	process->signals.pending &= ~set;
+	for (size_t i = 0; i < THREAD64_SLOTS; i++) {
+		struct PROCESS_THREAD64 *thread = process64_thread_slot64(i);
+
+		if (thread != NULL && thread->process == process) { thread->signals.pending &= ~set; }
+	}
+	platform_irq_restore64(irq);
 }
 
 /* Default-ignored signals and SIG_IGN; discards what is pending of them. */
-static void update_ignored64(struct PROCESS64_SIGNALS *signals)
+static void update_ignored64(struct PROCESS64 *process)
 {
+	struct PROCESS64_SIGNALS *signals = &process->signals;
 	uint32_t ignored = 0;
-	uint64_t irq;
+	uint64_t irq = platform_irq_save64();
 
 	for (unsigned int number = 1; number <= SIGNAL_COUNT64; number++) {
 		uintptr_t handler = signals->actions[number - 1].handler;
@@ -72,9 +87,8 @@ static void update_ignored64(struct PROCESS64_SIGNALS *signals)
 		if (handler == UNIX64_SIG_IGN || (handler == UNIX64_SIG_DFL &&
 			(SIGNAL_BIT64(number) & DEFAULT_IGNORED64))) { ignored |= SIGNAL_BIT64(number); }
 	}
-	irq = platform_irq_save64();
 	signals->ignored = ignored;
-	signals->pending &= ~ignored;
+	discard64(process, ignored);
 	platform_irq_restore64(irq);
 }
 
@@ -86,26 +100,33 @@ void signal64_init(struct PROCESS64 *process)
 
 void signal64_fork(const struct PROCESS64 *parent, struct PROCESS64 *child)
 {
+	uint64_t irq = platform_irq_save64();
+
 	child->signals = parent->signals;
-	child->signals.pending = 0;
+	child->thread.signals = process64_current_thread()->signals;
+	child->signals.pending = child->thread.signals.pending = 0;
+	platform_irq_restore64(irq);
 }
 
 void signal64_exec(struct PROCESS64 *process)
 {
-	struct PROCESS64_SIGNALS *signals = &process->signals;
+	struct THREAD64_SIGNALS *signals = &process->thread.signals;
 
 	for (unsigned int i = 0; i < SIGNAL_COUNT64; i++) {
-		uintptr_t handler = signals->actions[i].handler;
+		uintptr_t handler = process->signals.actions[i].handler;
 
-		signals->actions[i] = (struct SIGNAL_ACTION64) {
+		process->signals.actions[i] = (struct SIGNAL_ACTION64) {
 			.handler = handler == UNIX64_SIG_IGN ? UNIX64_SIG_IGN : UNIX64_SIG_DFL
 		};
 	}
 	signals->depth = 0;
 	signals->suspended = 0;
-	signals->pending &= ~SIGNAL_BIT64(INTERNAL_SIGNAL64);
+	/* Another thread's exec cut this one's call short; that is not to restart. */
+	signals->poll_again = 0;
+	signals->restart_number = 0;
+	discard64(process, SIGNAL_BIT64(INTERNAL_SIGNAL64));
 	signals->blocked &= ~SIGNAL_BIT64(INTERNAL_SIGNAL64);
-	update_ignored64(signals);
+	update_ignored64(process);
 }
 
 void signal64_notify_parent(const struct PROCESS64 *child, int job)
@@ -115,38 +136,60 @@ void signal64_notify_parent(const struct PROCESS64 *child, int job)
 
 	if (parent != NULL && !(job && (parent->signals.actions[UNIX64_SIGCHLD - 1].flags &
 		UNIX64_SA_NOCLDSTOP))) { signal64_send(parent, UNIX64_SIGCHLD); }
-	if (parent != NULL && parent->waiter != NULL) {
-		(void) task_run64(parent->waiter, -1, 0);
-	}
+	if (parent != NULL) { process64_wake_parent64(parent); }
 	platform_irq_restore64(irq);
 }
 
-void signal64_send(struct PROCESS64 *process, unsigned int number)
+/* `only` is the one thread that may take it, or NULL for any. */
+static void send64(struct PROCESS64 *process, struct PROCESS_THREAD64 *only,
+	unsigned int number)
 {
 	uint64_t irq = platform_irq_save64();
-	struct PROCESS64_SIGNALS *signals = &process->signals;
 	uint32_t bit = SIGNAL_BIT64(number);
+	int ignored, woken = 0;
 
 	if (!alive64(process) || !unix64(process)) { goto out; }
 	/* Continuing happens at once, even if SIGCONT is blocked or ignored. */
-	if (number == UNIX64_SIGCONT) { signals->pending &= ~STOPS64; }
-	if (bit & STOPS64) { signals->pending &= ~BIT64(CONT); }
+	if (number == UNIX64_SIGCONT) { discard64(process, STOPS64); }
+	if (bit & STOPS64) { discard64(process, BIT64(CONT)); }
 	if (process->stopped && (number == UNIX64_SIGCONT || number == UNIX64_SIGKILL)) {
 		process->stopped = 0;
 		if (number == UNIX64_SIGCONT) {
 			process->job_status = UNIX64_WAIT_CONTINUED_STATUS;
 			signal64_notify_parent(process, 1);
 		}
-		if (process->thread.task != NULL) { (void) task_run64(process->thread.task, -1, 0); }
+		woken = 1;
 	}
 	/* A blocked signal waits: its action may change before it is let in. */
-	if ((signals->ignored & bit) && !(signals->blocked & bit)) { goto out; }
-	signals->pending |= bit;
-	if ((deliverable64(process) & bit) && process->thread.task != NULL) {
-		(void) task_run64(process->thread.task, -1, 0);
+	ignored = (process->signals.ignored & bit) != 0;
+	for (size_t i = 0; i < THREAD64_SLOTS && ignored; i++) {
+		struct PROCESS_THREAD64 *thread = process64_thread_slot64(i);
+
+		if (thread != NULL && thread->process == process && !thread->exited &&
+			(only == NULL || only == thread) && (thread->signals.blocked & bit)) { ignored = 0; }
+	}
+	if (!ignored) { *(only != NULL ? &only->signals.pending : &process->signals.pending) |= bit; }
+	/* One thread is enough for a signal, but all of them stopped. */
+	for (size_t i = 0; i < THREAD64_SLOTS; i++) {
+		struct PROCESS_THREAD64 *thread = process64_thread_slot64(i);
+
+		if (thread == NULL || thread->process != process || thread->task == NULL ||
+			thread->exited || (!woken && !(deliverable64(thread) & bit))) { continue; }
+		(void) task_run64(thread->task, -1, 0);
+		if (!woken) { break; }
 	}
 out:
 	platform_irq_restore64(irq);
+}
+
+void signal64_send(struct PROCESS64 *process, unsigned int number)
+{
+	send64(process, NULL, number);
+}
+
+void signal64_send_thread(struct PROCESS_THREAD64 *thread, unsigned int number)
+{
+	send64(thread->process, thread, number);
 }
 
 int signal64_send_group(uint32_t pgid, unsigned int number)
@@ -186,7 +229,7 @@ int signal64_background(const struct PROCESS64 *process, unsigned int number)
 {
 	uint32_t bit = SIGNAL_BIT64(number);
 
-	if ((process->signals.blocked | process->signals.ignored) & bit) {
+	if ((process64_current_thread()->signals.blocked | process->signals.ignored) & bit) {
 		return number == UNIX64_SIGTTOU ? 0 : -5;
 	}
 	/* The stop would be void, and trying again would never end. */
@@ -215,11 +258,11 @@ void signal64_orphans(const struct PROCESS64 *leaver)
 int signal64_fault(int status, unsigned int number)
 {
 	struct PROCESS64 *process = process64_current();
-	struct PROCESS64_SIGNALS *signals = &process->signals;
+	struct THREAD64_SIGNALS *signals = &process64_current_thread()->signals;
 	uint32_t bit = SIGNAL_BIT64(number);
 
 	/* A blocked or ignored fault would only repeat. */
-	if (unix64(process) && caught64(&signals->actions[number - 1]) &&
+	if (unix64(process) && caught64(&process->signals.actions[number - 1]) &&
 		!(signals->blocked & bit) && signals->depth < SIGNAL_FRAMES64) {
 		uint64_t irq = platform_irq_save64();
 
@@ -231,23 +274,25 @@ int signal64_fault(int status, unsigned int number)
 	return 1;
 }
 
-void signal64_interrupted(struct PROCESS64 *process, uint64_t number, uint64_t argument)
+void signal64_interrupted(uint64_t number, uint64_t argument)
 {
+	struct THREAD64_SIGNALS *signals = &process64_current_thread()->signals;
+
 	/* A background TTY_CONTROL is stopped by SIGTTOU before it does anything.
 	 * FUTEX_WAIT would start its timeout over, so it reports EINTR. */
 	if (number == UNIX64_SYS_READ || number == UNIX64_SYS_WRITE ||
 		number == UNIX64_SYS_WAITPID || number == UNIX64_SYS_SIGSUSPEND ||
 		number == UNIX64_SYS_TTY_CONTROL || number == UNIX64_SYS_POLL) {
-		process->signals.restart_number = number;
-		process->signals.restart_argument = argument;
+		signals->restart_number = number;
+		signals->restart_argument = argument;
 	}
 }
 
-static int enter64(struct PROCESS64 *process, unsigned int number, void *frame, void *fp,
-	int zero_result)
+static int enter64(struct PROCESS_THREAD64 *thread, unsigned int number, void *frame,
+	void *fp, int zero_result)
 {
-	struct PROCESS64_SIGNALS *signals = &process->signals;
-	struct SIGNAL_ACTION64 *action = &signals->actions[number - 1];
+	struct THREAD64_SIGNALS *signals = &thread->signals;
+	struct SIGNAL_ACTION64 *action = &thread->process->signals.actions[number - 1];
 	struct SIGNAL_FRAME64 *saved = &signals->frames[signals->depth];
 	int status = platform_user_signal_enter64(&saved->context, frame, fp, number,
 		action->handler, action->restorer, &saved->return_sp, zero_result);
@@ -261,15 +306,33 @@ static int enter64(struct PROCESS64 *process, unsigned int number, void *frame, 
 	if (!(action->flags & UNIX64_SA_NODEFER)) { signals->blocked |= SIGNAL_BIT64(number); }
 	if (action->flags & UNIX64_SA_RESETHAND) {
 		*action = (struct SIGNAL_ACTION64) {0};
-		update_ignored64(signals);
+		update_ignored64(thread->process);
 	}
 	return 0;
 }
 
-/* Sleep where the process holds nothing until SIGCONT, SIGKILL or a close. */
-static void stop64(struct PROCESS64 *process, unsigned int number)
+/* Sleep where the thread holds nothing while its process is stopped: until
+ * SIGCONT, SIGKILL, a close or the end of the process.
+ */
+static void stay_stopped64(struct PROCESS_THREAD64 *thread)
 {
 	struct TASK64 *task = task_now64();
+	uint64_t irq = platform_irq_save64();
+
+	while (thread->process->stopped && !process64_ending64(thread) &&
+		!console64_close_requested(thread->process->console)) {
+		if (task_sleep_prepare64(task) != 0 || task_sleep_commit64(task) != 0) { break; }
+	}
+	thread->process->stopped = 0;
+	platform_irq_restore64(irq);
+}
+
+/* The other threads follow as they come to user mode; one that sleeps in a
+ * call may finish it first.
+ */
+static void stop64(struct PROCESS_THREAD64 *thread, unsigned int number)
+{
+	struct PROCESS64 *process = thread->process;
 	uint64_t irq = platform_irq_save64();
 
 	/* A terminal stop needs somebody who could continue the group. */
@@ -278,18 +341,16 @@ static void stop64(struct PROCESS64 *process, unsigned int number)
 		process->job_status = (int) (number << 8 | 0x7f);
 		signal64_notify_parent(process, 1);
 	}
-	while (process->stopped && !console64_close_requested(process->console)) {
-		if (task_sleep_prepare64(task) != 0 || task_sleep_commit64(task) != 0) { break; }
-	}
-	process->stopped = 0;
 	platform_irq_restore64(irq);
+	stay_stopped64(thread);
 }
 
 int process64_native_return64(void *frame, void *fp)
 {
 	struct PROCESS64 *process = process64_current();
+	struct PROCESS_THREAD64 *thread = process64_current_thread();
 	int user = platform_user_mode64(frame);
-	struct PROCESS64_SIGNALS *signals;
+	struct THREAD64_SIGNALS *signals;
 	uint64_t restart;
 
 	if (process64_return_to_user64(user)) { return 1; }
@@ -297,7 +358,7 @@ int process64_native_return64(void *frame, void *fp)
 	 * finish their original continuation.
 	 */
 	if (!user || !unix64(process)) { return 0; }
-	signals = &process->signals;
+	signals = &thread->signals;
 	restart = signals->restart_number;
 	signals->restart_number = 0;
 	while (signals->depth > 0 &&
@@ -305,23 +366,30 @@ int process64_native_return64(void *frame, void *fp)
 		signals->depth--;
 	}
 	for (;;) {
-		uint32_t ready = deliverable64(process);
+		uint32_t ready = deliverable64(thread);
 		unsigned int number = ready & BIT64(KILL) ? UNIX64_SIGKILL :
 			(unsigned int) __builtin_ctz(ready | 1U << 31) + 1;
-		struct SIGNAL_ACTION64 *action = &signals->actions[number - 1];
+		struct SIGNAL_ACTION64 *action = &process->signals.actions[number - 1];
 		uint64_t irq;
 
+		/* Another thread took the stop. */
+		if (process->stopped) {
+			stay_stopped64(thread);
+			if (process64_return_to_user64(1)) { return 1; }
+			continue;
+		}
 		if (ready == 0) { break; }
 		irq = platform_irq_save64();
-		signals->pending &= ~SIGNAL_BIT64(number);
+		*(signals->pending & SIGNAL_BIT64(number) ? &signals->pending :
+			&process->signals.pending) &= ~SIGNAL_BIT64(number);
 		platform_irq_restore64(irq);
-		if (signals->ignored & SIGNAL_BIT64(number)) { continue; }
+		if (process->signals.ignored & SIGNAL_BIT64(number)) { continue; }
 		if (!caught64(action)) {
 			if (!(SIGNAL_BIT64(number) & STOPS64)) {
 				process64_terminate_current(128 + (int) number, number);
 				return 1;
 			}
-			stop64(process, number);
+			stop64(thread, number);
 			if (process64_return_to_user64(1)) { return 1; }
 			continue;
 		}
@@ -331,7 +399,7 @@ int process64_native_return64(void *frame, void *fp)
 			platform_user_restart64(frame, restart, signals->restart_argument);
 		}
 		restart = 0;
-		if (enter64(process, number, frame, fp, 0) != 0) {
+		if (enter64(thread, number, frame, fp, 0) != 0) {
 			process64_terminate_current(PROCESS64_EXIT_FAULT_BASE + 11, UNIX64_SIGSEGV);
 			return 1;
 		}
@@ -356,6 +424,7 @@ int64_t signal64_action(uint64_t number, const void *input, void *output)
 	struct PROCESS64 *process = process64_current();
 	struct UNIX_SIGACTION64 wire, old;
 	struct SIGNAL_ACTION64 *action;
+	uint64_t irq;
 
 	if (number == 0 || number >= SIGNAL_COUNT64 ||
 		(SIGNAL_BIT64(number) & UNSTOPPABLE64)) { return -22; }
@@ -367,26 +436,37 @@ int64_t signal64_action(uint64_t number, const void *input, void *output)
 			(!executable64(wire.handler) || !executable64(wire.restorer))) { return -14; }
 	}
 	if (output != NULL) {
+		irq = platform_irq_save64();
 		old = (struct UNIX_SIGACTION64) {
 			.handler = action->handler, .restorer = action->restorer,
 			.mask = action->mask, .flags = action->flags,
 		};
+		platform_irq_restore64(irq);
 		if (copy_to_user64(output, &old, sizeof(old)) != 0) { return -14; }
 	}
 	if (input != NULL) {
+		irq = platform_irq_save64();
 		*action = (struct SIGNAL_ACTION64) {
 			.handler = wire.handler, .restorer = wire.restorer,
 			.mask = wire.mask & ~(UNSTOPPABLE64 | SIGNAL_BIT64(INTERNAL_SIGNAL64)),
 			.flags = wire.flags,
 		};
-		update_ignored64(&process->signals);
+		update_ignored64(process);
+		platform_irq_restore64(irq);
 	}
 	return 0;
 }
 
+int64_t signal64_pending(void)
+{
+	const struct PROCESS_THREAD64 *thread = process64_current_thread();
+
+	return (thread->process->signals.pending | thread->signals.pending) & thread->signals.blocked;
+}
+
 int64_t signal64_mask(uint64_t how, uint64_t mask)
 {
-	struct PROCESS64_SIGNALS *signals = &process64_current()->signals;
+	struct THREAD64_SIGNALS *signals = &process64_current_thread()->signals;
 	uint32_t internal = SIGNAL_BIT64(INTERNAL_SIGNAL64);
 	uint32_t old = signals->blocked;
 	uint32_t set = (uint32_t) mask & ~(UNSTOPPABLE64 | internal);
@@ -399,7 +479,7 @@ int64_t signal64_mask(uint64_t how, uint64_t mask)
 
 void signal64_mask_begin64(uint64_t mask)
 {
-	struct PROCESS64_SIGNALS *signals = &process64_current()->signals;
+	struct THREAD64_SIGNALS *signals = &process64_current_thread()->signals;
 
 	signals->resume_blocked = signals->blocked;
 	signals->suspended = 1;
@@ -408,7 +488,7 @@ void signal64_mask_begin64(uint64_t mask)
 
 void signal64_mask_end64(void)
 {
-	struct PROCESS64_SIGNALS *signals = &process64_current()->signals;
+	struct THREAD64_SIGNALS *signals = &process64_current_thread()->signals;
 
 	if (signals->suspended) { signals->blocked = signals->resume_blocked; }
 	signals->suspended = 0;
@@ -421,7 +501,7 @@ int64_t signal64_suspend(uint64_t mask)
 
 	signal64_mask_begin64(mask);
 	irq = platform_irq_save64();
-	do { status = process64_wait_on64(process64_current()); } while (status == 0);
+	do { status = process64_wait_on64(process64_current_thread()); } while (status == 0);
 	platform_irq_restore64(irq);
 	return status;
 }
@@ -454,6 +534,27 @@ int64_t signal64_kill(int64_t pid, uint64_t number)
 	return status;
 }
 
+int64_t signal64_kill_thread(int64_t tid, uint64_t number)
+{
+	struct PROCESS64 *process = process64_current();
+	uint64_t irq;
+	int status = -3;
+
+	if (tid <= 0 || number > INTERNAL_SIGNAL64 || (number == INTERNAL_SIGNAL64 &&
+		process->signals.actions[number - 1].handler == 0)) { return -22; }
+	irq = platform_irq_save64();
+	for (size_t i = 0; i < THREAD64_SLOTS; i++) {
+		struct PROCESS_THREAD64 *thread = process64_thread_slot64(i);
+
+		if (thread == NULL || thread->process != process || thread->tid != tid ||
+			thread->exited) { continue; }
+		if (number != 0) { signal64_send_thread(thread, (unsigned int) number); }
+		status = 0;
+	}
+	platform_irq_restore64(irq);
+	return status;
+}
+
 int process64_signal_set64(uintptr_t handler, uintptr_t restorer)
 {
 	struct PROCESS64 *process = process64_current();
@@ -464,12 +565,7 @@ int process64_signal_set64(uintptr_t handler, uintptr_t restorer)
 	process->signals.actions[INTERNAL_SIGNAL64 - 1] = (struct SIGNAL_ACTION64) {
 		.handler = handler, .restorer = restorer
 	};
-	if (handler == 0) {
-		uint64_t irq = platform_irq_save64();
-
-		process->signals.pending &= ~SIGNAL_BIT64(INTERNAL_SIGNAL64);
-		platform_irq_restore64(irq);
-	}
+	if (handler == 0) { discard64(process, SIGNAL_BIT64(INTERNAL_SIGNAL64)); }
 	return 0;
 }
 
@@ -492,12 +588,12 @@ int process64_signal_send64(int64_t pid)
 int process64_signal_user64(uint64_t number, void *frame, void *fp)
 {
 	struct PROCESS64 *process = process64_current();
-	struct PROCESS64_SIGNALS *signals;
+	struct THREAD64_SIGNALS *signals;
 	struct SIGNAL_FRAME64 *saved;
 	int status;
 
 	if (!unix64(process)) { return -38; }
-	signals = &process->signals;
+	signals = &process64_current_thread()->signals;
 	if (number == UNIX64_SYS_SIGNAL_RETURN) {
 		if (signals->depth == 0) { return -22; }
 		saved = &signals->frames[signals->depth - 1];
@@ -511,8 +607,8 @@ int process64_signal_user64(uint64_t number, void *frame, void *fp)
 	if (number != UNIX64_SYS_SIGNAL_RAISE) { return -38; }
 	if ((signals->blocked & SIGNAL_BIT64(INTERNAL_SIGNAL64)) ||
 		signals->depth == SIGNAL_FRAMES64) { return -16; }
-	if (signals->actions[INTERNAL_SIGNAL64 - 1].handler == 0) { return -22; }
-	return enter64(process, INTERNAL_SIGNAL64, frame, fp, 1);
+	if (process->signals.actions[INTERNAL_SIGNAL64 - 1].handler == 0) { return -22; }
+	return enter64(process64_current_thread(), INTERNAL_SIGNAL64, frame, fp, 1);
 }
 
 /* Caller holds irq-save. Zero names the caller. */

@@ -35,6 +35,7 @@ struct CONTEXT64 {
 };
 
 struct PROCESS64;
+struct PROCESS_THREAD64;
 
 struct TASK64 {
 	enum TASK64_STATE flags;
@@ -49,6 +50,8 @@ struct TASK64 {
 	uintptr_t entry_stack_base;
 	size_t entry_stack_size;
 	struct PROCESS64 *process;
+	/* The process's thread this task runs; NULL is its first one. */
+	struct PROCESS_THREAD64 *thread;
 	uint32_t is_user;
 	uintptr_t kernel_rsp;
 	struct CONTEXT64 context;

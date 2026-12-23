@@ -214,7 +214,11 @@ int process64_wait_on64(const void *channel)
 	return status;
 }
 void process64_wake_on64(const void *channel) { assert(irq_off64); woken_on64 = channel; }
-int process64_signal_pending64(const struct PROCESS64 *process) { (void) process; return 0; }
+int process64_interrupted64(const struct PROCESS_THREAD64 *thread)
+{
+	return console64_close_requested(thread->process->console);
+}
+struct PROCESS_THREAD64 *process64_current_thread(void) { return &current->thread; }
 int process64_signal_send64(int64_t pid) { (void) pid; return -38; }
 int process64_signal_set64(uintptr_t handler, uintptr_t restorer)
 {
@@ -244,6 +248,19 @@ int64_t signal64_kill(int64_t pid, uint64_t number)
 {
 	return signal_call64((uint64_t) pid, number, 3);
 }
+int64_t signal64_kill_thread(int64_t tid, uint64_t number)
+{
+	return signal_call64((uint64_t) tid, number, 8);
+}
+int64_t signal64_pending(void) { return signal_call64(0, 0, 9); }
+int64_t process64_thread_user64(const void *frame, const void *fp, uintptr_t entry,
+	uintptr_t stack, uintptr_t tls, uintptr_t argument)
+{
+	assert(frame != NULL && fp == NULL && tls == 33 && argument == 44);
+	return signal_call64(entry, stack, 10);
+}
+static uintptr_t thread_flag64;
+void process64_thread_exit64(uintptr_t flag) { thread_flag64 = flag; }
 int64_t job64_setpgid(int64_t pid, int64_t pgid)
 {
 	return signal_call64((uint64_t) pid, (uint64_t) pgid, 4);
@@ -262,14 +279,13 @@ int signal64_background(const struct PROCESS64 *target, unsigned int number)
 	return -(int) number;
 }
 int job64_check_group(uint64_t pgid, uint32_t sid) { return pgid == sid ? 0 : -1; }
-void signal64_send(struct PROCESS64 *target, unsigned int number)
+void signal64_send_thread(struct PROCESS_THREAD64 *target, unsigned int number)
 {
-	assert(irq_off64 && target == current);
+	assert(irq_off64 && target == &current->thread);
 	sent64 = (int) number;
 }
-void signal64_interrupted(struct PROCESS64 *target, uint64_t number, uint64_t argument)
+void signal64_interrupted(uint64_t number, uint64_t argument)
 {
-	assert(target == current);
 	interrupted64[0] = number; interrupted64[1] = argument;
 }
 int process64_signal_user64(uint64_t number, void *frame, void *fp)
@@ -493,11 +509,13 @@ int vfs_change_path64(struct VFS_NODE64 *cwd, unsigned int op, const char *text,
 static int vfs_opens64, vfs_stats64, node_open64;
 /* node_open64 makes the next opens node-backed, as tmpfs does. */
 static struct VFS_NODE64 file_node64;
+static void (*opening64)(void);
 int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char *path,
 	unsigned int flags)
 {
 	assert(cwd == process.cwd && file->references == 1 && file->node == NULL);
 	vfs_opens64++;
+	if (opening64 != NULL) { opening64(); }
 	int status = fd64_open_checked(&file->handle, path, flags);
 
 	if (status == 0 && node_open64) {
@@ -657,6 +675,7 @@ static void reset64(void)
 	process_files_close64(&process, 0);
 	memset(&process, 0, sizeof process);
 	process.memory = &process.images[0];
+	process.thread.process = &process;
 	assert(pins64 == 0);
 	pin_failure64 = 0;
 	process.memory->space = (struct ADDRESS_SPACE64 *) (void *) &space_token64;
@@ -2010,25 +2029,60 @@ static int test_unix_reservation64(void)
 	return 0;
 }
 
+/* What a sibling thread may do while an open sleeps. */
+static void open_race64(void)
+{
+	int fd = -1;
+
+	opening64 = NULL;
+	assert(process.files[3].reserved && !process.files[3].used);
+	assert(process_fd_close64(&process, 3) == -9);
+	assert(process_file_dup264(&process, 1, 3) == -16);
+	assert(process_file_dup64(&process, 1, 3, 0, &fd) == 0 && fd == 4);
+	assert(process_file_open_path64(&process, "other", 0, PROCESS_FILE_READ64, 0, &fd) == 0);
+	assert(fd == 5);
+}
+
+static int test_unix_reserved64(void)
+{
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	opening64 = open_race64;
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, 0, 0, 0, 0) == 3);
+	CHECK64(process.files[3].used && !process.files[3].reserved);
+	CHECK64(process.files[3].shared != process.files[5].shared);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 3, 0, 0, 0, 0) == 0);
+	return 0;
+}
+
 static int test_unix_signals64(void)
 {
 	static const struct { uint64_t number, expected[3]; } calls[] = {
 		{UNIX64_SYS_SIGACTION, {11, 22, 33}}, {UNIX64_SYS_SIGMASK, {11, 22, 1}},
 		{UNIX64_SYS_KILL, {11, 22, 3}}, {UNIX64_SYS_SETPGID, {11, 22, 4}},
 		{UNIX64_SYS_GETPGID, {11, 0, 5}}, {UNIX64_SYS_SETSID, {0, 0, 6}},
-		{UNIX64_SYS_GETSID, {11, 0, 7}},
+		{UNIX64_SYS_GETSID, {11, 0, 7}}, {UNIX64_SYS_THREAD_KILL, {11, 22, 8}},
+		{UNIX64_SYS_SIGPENDING, {0, 0, 9}},
 	};
 
 	reset64();
 	process.state = PROCESS_RUNNING64;
 	process.memory->abi = UNIX64_ABI_VERSION;
 	for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
-		CHECK64(call64(calls[i].number, 11, 22, 33, 0, 0) == 5);
+		CHECK64(call64(calls[i].number, 11, 22, 33, 44, 0) == 5);
 		CHECK64(memcmp(signal_args64, calls[i].expected, sizeof(signal_args64)) == 0);
 	}
 	interrupted64[0] = 0;
-	process.signals.pending = 6; process.signals.blocked = 3;
-	CHECK64(call64(UNIX64_SYS_SIGPENDING, 0, 0, 0, 0, 0) == 2);
+	struct INTERRUPT_FRAME64 frame = {
+		.rax = UNIX64_SYS_THREAD_CREATE, .rdi = 11, .rsi = 22, .rdx = 33, .r10 = 44,
+	};
+
+	CHECK64(syscall_entry64(&frame, NULL) == 0 && frame.rax == 5 && signal_args64[2] == 10);
+	CHECK64(call64(UNIX64_SYS_THREAD_EXIT, 55, 0, 0, 0, 0) == UNIX64_SYS_THREAD_EXIT);
+	CHECK64(last_action == 1 && thread_flag64 == 55 && !process.exited);
+	process.thread.tid = 71;
+	CHECK64(call64(UNIX64_SYS_THREAD_ID, 0, 0, 0, 0, 0) == 71);
 	/* EINTR, and only it, is remembered with the call that got it. */
 	CHECK64(interrupted64[0] == 0);
 	CHECK64((int64_t) call64(UNIX64_SYS_SIGSUSPEND, 9, 0, 0, 0, 0) == -4);
@@ -2058,6 +2112,13 @@ static int peer_drain64(void)
 
 static int peer_signal64(void) { return -4; }
 static int peer_close_reader64(void) { return process_fd_close64(&process, 3); }
+/* A sibling closes the reader's descriptor and puts another file there. */
+static int peer_replaces_reader64(void)
+{
+	assert(process_fd_close64(&process, 3) == 0);
+	assert(process_file_dup264(&process, 4, 3) == 0);
+	return peer_write64();
+}
 static int peer_close_writer64(void) { return process_fd_close64(&process, 4); }
 
 static int64_t pipe64(uint64_t flags)
@@ -2121,6 +2182,14 @@ static int test_unix_pipe64(void)
 	CHECK64(pipe_io64(UNIX64_SYS_READ, 3, 16) == -4);
 	pipe_peer64 = peer_write64;
 	CHECK64(pipe_io64(UNIX64_SYS_READ, 3, 16) == 4 && memcmp(user_buffer, "late", 4) == 0);
+
+	/* A sleeping read keeps the file it began with, and only until it ends. */
+	CHECK64(call64(UNIX64_SYS_DUP2, 3, 5, 0, 0, 0) == 5);
+	pipe_peer64 = peer_replaces_reader64;
+	CHECK64(pipe_io64(UNIX64_SYS_READ, 3, 16) == 4 && memcmp(user_buffer, "late", 4) == 0);
+	CHECK64(process.files[3].shared == pipe_ends64[1] && pipe_ends64[0]->references == 1);
+	CHECK64(call64(UNIX64_SYS_DUP2, 5, 3, 0, 0, 0) == 3);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 5, 0, 0, 0, 0) == 0);
 
 	/* Up to 4096 bytes go in whole or not at all; more may go in part. */
 	const struct PROCESS_FILE_OPS64 *ops = pipe_ends64[1]->ops;
@@ -2229,10 +2298,10 @@ static int test_unix_poll64(void)
 	CHECK64(poll64(entries, 1, -1, &mask) == -4 && mask_active64);
 	mask_active64 = 0;
 	/* Resumed after a stop, it keeps its start. */
-	process.signals.poll_again = 1; process.signals.poll_start = poll_ticks64;
+	process.thread.signals.poll_again = 1; process.thread.signals.poll_start = poll_ticks64;
 	poll_ticks64 += 5; unix_wait_tick64(poll_ticks64);
 	pipe_peer64 = NULL; polls64 = 0;
-	CHECK64(poll64(entries, 1, 40, NULL) == 0 && polls64 == 0 && !process.signals.poll_again);
+	CHECK64(poll64(entries, 1, 40, NULL) == 0 && polls64 == 0 && !process.thread.signals.poll_again);
 	/* Full enough that an atomic write would wait; then ends that are gone. */
 	CHECK64(pipe_ends64[1]->ops->write(pipe_ends64[1], pipe_data64,
 		PIPE64_CAPACITY - PIPE64_ATOMIC - 3) == PIPE64_CAPACITY - PIPE64_ATOMIC - 3);
@@ -2349,6 +2418,7 @@ int main(void)
 	CHECK64(test_unix_dupfd64() == 0);
 	CHECK64(test_unix_dup264() == 0);
 	CHECK64(test_unix_signals64() == 0);
+	CHECK64(test_unix_reserved64() == 0);
 	CHECK64(test_unix_pipe64() == 0);
 	CHECK64(test_unix_poll64() == 0);
 	CHECK64(test_unix_seek64() == 0);

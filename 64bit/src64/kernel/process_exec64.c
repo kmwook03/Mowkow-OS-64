@@ -147,6 +147,95 @@ static int prepare_unix64(struct PROCESS64 *process, struct PROCESS_IMAGE64 *ima
 	return status;
 }
 
+/* Exec has the spare image bank and exec_storage to itself. */
+static int exec_claim64(struct PROCESS64 *process)
+{
+	uint64_t irq = platform_irq_save64();
+	int status = 0;
+
+	while (process->exec_thread != NULL && status == 0) {
+		status = process64_wait_on64(&process->exec_thread);
+	}
+	if (status == 0) { process->exec_thread = process64_current_thread(); }
+	platform_irq_restore64(irq);
+	return status;
+}
+
+static void exec_release64(struct PROCESS64 *process)
+{
+	uint64_t irq = platform_irq_save64();
+
+	process->exec_thread = NULL;
+	process->exec_alone = 0;
+	process64_wake_on64(&process->exec_thread);
+	platform_irq_restore64(irq);
+}
+
+int process64_exec_commit64(struct PROCESS_IMAGE64 *next, struct TTY64 *tty)
+{
+	struct PROCESS64 *process = process64_current();
+	struct PROCESS_IMAGE64 *old = process->memory;
+	struct TASK64 *task = task_now64();
+	uint64_t irq = platform_irq_save64();
+	int status = console64_close_requested(process->console) || process->exited ? -4 :
+		address_space_replace64(old->space, next->space);
+
+	if (status == 0) {
+		process->memory = next;
+		process->thread.exited = 0;
+		process->thread.signals.blocked = process->exec_blocked;
+		signal64_exec(process);
+		process->execed = 1;
+		process->thread.initial_rsp = next->initial_rsp;
+		process->thread.initial_argc = 0;
+		process->thread.initial_argv = 0;
+		task->context.thread_pointer = 0;
+		task->context.readonly_thread_pointer = 0;
+		platform_user_tls64(0);
+		process_files_close64(process, 1);
+		if (tty != NULL) { process_file_set_terminal64(process, tty); }
+	}
+	platform_irq_restore64(irq);
+	if (status == 0) { console64_tty_attach(process->console, tty); }
+	if (tty != NULL) { tty64_put(tty); }
+	/* Failed retirement is retained in the inactive bank, not reported as a
+	 * failed exec after committing. The next exec/exit retries it once.
+	 */
+	(void) process64_release_image(status == 0 ? old : next);
+	(void) user_backing_free64(&process->exec_storage);
+	exec_release64(process);
+	return status;
+}
+
+/* Every other thread leaves. Only the first thread may enter the new image: it
+ * owns the process ID and the kernel stack the process ends on.
+ */
+static int exec_alone64(struct PROCESS64 *process, struct PROCESS_IMAGE64 *next)
+{
+	struct PROCESS_THREAD64 *self = process64_current_thread();
+	uint64_t irq = platform_irq_save64();
+	int handed = self != &process->thread;
+
+	process->exec_blocked = self->signals.blocked;
+	if (process->thread_count != 0) {
+		process->exec_alone = 1;
+		process64_wake_threads64(process);
+	}
+	if (handed) {
+		/* What was sent to this thread stays with the program. */
+		process->signals.pending |= self->signals.pending;
+		process->exec_next = next;
+		self->exited = 1;
+	}
+	while (!handed && process->thread_count != 0) {
+		if (task_sleep_prepare64(self->task) != 0 || task_sleep_commit64(self->task) != 0) {
+			__builtin_trap();
+		}
+	}
+	platform_irq_restore64(irq);
+	return handed;
+}
+
 int process64_execve_user64(const char *path, const void *argv, const void *envp)
 {
 	struct PROCESS64 *process = process64_current();
@@ -154,19 +243,19 @@ int process64_execve_user64(const char *path, const void *argv, const void *envp
 	struct EXEC_ARGS64 *args;
 	struct TTY64 *tty = NULL;
 	uintptr_t bytes;
-	uint64_t irq;
 	int status;
 	int64_t length;
 
 	if (process == NULL || process->state != PROCESS_RUNNING64) { return -22; }
+	status = exec_claim64(process);
+	if (status != 0) { return status; }
 	old = process->memory;
 	next = old == &process->images[0] ? &process->images[1] : &process->images[0];
 	status = process64_release_image(next);
 	if (status == 0) { status = user_backing_free64(&process->exec_storage); }
-	if (status != 0) { return status; }
-	if (align_up_checked64(sizeof(*args), USER_PAGE_SIZE64, &bytes) != 0) { return -7; }
-	status = user_backing_alloc64(&process->exec_storage, bytes);
-	if (status != 0) { return status; }
+	if (status == 0) { status = align_up_checked64(sizeof(*args), USER_PAGE_SIZE64, &bytes); }
+	if (status == 0) { status = user_backing_alloc64(&process->exec_storage, bytes); }
+	if (status != 0) { exec_release64(process); return status; }
 	args = (struct EXEC_ARGS64 *) process->exec_storage.kernel_address;
 	length = copy_string_from_user64(args->path, sizeof(args->path), path);
 	status = length < 0 ? (int) length : length == 0 ? -2 : 0;
@@ -178,37 +267,14 @@ int process64_execve_user64(const char *path, const void *argv, const void *envp
 		tty = tty64_create(process->sid, process->pgid);
 		if (tty == NULL) { status = -23; }
 	}
-	if (status != 0) { goto failed; }
-	irq = platform_irq_save64();
-	if (console64_close_requested(process->console)) { status = -4; }
-	else { status = address_space_replace64(old->space, next->space); }
-	if (status == 0) {
-		process->memory = next;
-		signal64_exec(process);
-		process->execed = 1;
-		process->thread.initial_rsp = next->initial_rsp;
-		process->thread.initial_argc = 0;
-		process->thread.initial_argv = 0;
-		process->thread.task->context.thread_pointer = 0;
-		process->thread.task->context.readonly_thread_pointer = 0;
-		platform_user_tls64(0);
-		process_files_close64(process, 1);
-		if (tty != NULL) { process_file_set_terminal64(process, tty); }
+	if (status != 0) {
+		(void) process64_release_image(next);
+		(void) user_backing_free64(&process->exec_storage);
+		exec_release64(process);
+		return status;
 	}
-	platform_irq_restore64(irq);
-	if (status == 0) { console64_tty_attach(process->console, tty); }
-	if (tty != NULL) { tty64_put(tty); }
-	if (status != 0) { goto failed; }
-	/* Failed retirement is retained in the inactive bank, not reported as a
-	 * failed exec after committing. The next exec/exit retries it once.
-	 */
-	(void) process64_release_image(old);
-	(void) user_backing_free64(&process->exec_storage);
-	return 0;
-failed:
-	(void) process64_release_image(next);
-	(void) user_backing_free64(&process->exec_storage);
-	return status;
+	return exec_alone64(process, next) ? PROCESS64_EXEC_HANDED :
+		process64_exec_commit64(next, tty);
 }
 
 int process64_set_tls64(uintptr_t pointer)
@@ -216,11 +282,10 @@ int process64_set_tls64(uintptr_t pointer)
 	struct PROCESS64 *process = process64_current();
 	uint64_t irq;
 
-	if (process == NULL || process->state != PROCESS_RUNNING64 ||
-		process->thread.task == NULL || (pointer & 15) != 0 ||
+	if (process == NULL || process->state != PROCESS_RUNNING64 || (pointer & 15) != 0 ||
 		!process64_user_write_valid((void *) pointer, 16)) { return -14; }
 	irq = platform_irq_save64();
-	process->thread.task->context.thread_pointer = pointer;
+	task_now64()->context.thread_pointer = pointer;
 	platform_user_tls64(pointer);
 	platform_irq_restore64(irq);
 	return 0;

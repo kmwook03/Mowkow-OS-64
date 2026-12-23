@@ -101,7 +101,7 @@ int process_file_check64(const struct PROCESS64_FILE *file, int writing);
  * mode is the initial OFD access plus optional APPEND; FILE_WRITING64 must be
  * set exactly when mode grants write access, otherwise EINVAL.
  * Reserve an OFD before backend I/O, publish the FD/output only on success.
- * Task context, one execution flow per table; takes the lowest free slot.
+ * Task context; takes the lowest free slot, which is reserved meanwhile.
  */
 int process_file_open64(struct PROCESS64 *process, const char *name,
 	unsigned int flags, unsigned int mode, int cloexec, int *newfd);
@@ -136,8 +136,15 @@ int process_file_open_legacy64(struct PROCESS64 *process, const char *name,
  */
 int process_file_pipe64(struct PROCESS64 *process, unsigned int flags, int cloexec,
 	int fds[2]);
-/* Descriptor duplication over every slot, including stdio. Task context only,
- * under the single-execution-flow ownership above. Both return 0 or errno.
+/* A sibling thread may close or replace a descriptor at any time. Copy it with
+ * a reference of its own to `held`, for a whole operation; end that with
+ * process_file_close64(held). 0 or -EBADF.
+ */
+int process_file_hold64(struct PROCESS64 *process, uint64_t fd, struct PROCESS64_FILE *held);
+/* The working directory with a reference for vfs_node_put64(), or NULL for "/". */
+struct VFS_NODE64 *process_file_cwd64(struct PROCESS64 *process);
+/* Descriptor duplication over every slot, including stdio. Task context only.
+ * Both return 0 or errno; dup2 onto a slot an open has reserved is -EBUSY.
  * dup chooses the lowest free slot >= minimum and writes a kernel-owned newfd
  * only on success. dup2 atomically replaces its target and clears CLOEXEC;
  * self-dup preserves it. Failure preserves target.
