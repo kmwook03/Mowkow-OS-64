@@ -194,18 +194,21 @@ def host_tree(root: Path) -> tuple[set[str], dict[str, bytes]]:
     return directories, files
 
 
-def ext2_tree(partition: bytes) -> tuple[set[str], dict[str, bytes]]:
-    """Everything in an ext2 partition but lost+found, extracted by debugfs."""
+def extract_ext2(partition: bytes, output: Path) -> None:
+    """Everything in an ext2 partition but lost+found, with modes, by debugfs."""
     with tempfile.TemporaryDirectory(prefix="mowkow-migrate-") as temporary:
         image = Path(temporary) / "ext2.img"
-        output = Path(temporary) / "out"
         image.write_bytes(partition)
-        output.mkdir()
-        # rdump cannot give the files their owners back; only contents matter.
+        # rdump cannot give the files their owners back; the builder does.
         subprocess.run(["debugfs", "-R", f"rdump / {output}", str(image)],
                        check=True, capture_output=True, timeout=60)
-        directories, files = host_tree(output)
-    return directories - {"lost+found"}, files
+    (output / "lost+found").rmdir()
+
+
+def ext2_tree(partition: bytes) -> tuple[set[str], dict[str, bytes]]:
+    with tempfile.TemporaryDirectory(prefix="mowkow-migrate-") as temporary:
+        extract_ext2(partition, Path(temporary))
+        return host_tree(Path(temporary))
 
 
 def ext2_bytes(image: bytes) -> bytes:
@@ -213,14 +216,14 @@ def ext2_bytes(image: bytes) -> bytes:
     return bytes(image[start:start + layout.EXT2_SECTORS * SECTOR])
 
 
-def require_unused_ext2(image: bytes, what: str) -> None:
+def require_unused_ext2(image: bytes) -> None:
     """Refuse to drop files an ext2 partition already holds."""
     for kind, start, end in partitions(image):
         if kind == layout.EXT2_PARTITION_TYPE:
             directories, files = ext2_tree(image[start:end])
             extra = sorted(directories - set(layout.EXT2_DIRECTORIES)) + sorted(files)
             if extra:
-                raise MigrationError(f"{what}의 ext2에 이미 파일이 있습니다: {extra[0]}")
+                raise MigrationError(f"원본의 ext2에 이미 파일이 있습니다: {extra[0]}")
 
 
 def boot_check(image: Path, ahci: bool, log: Path) -> None:
@@ -240,12 +243,11 @@ def migrate(source: Path, base: Path, output: Path, log: Path | None) -> dict[st
         raise MigrationError(f"출력이 이미 있습니다: {output}")
     original = source.read_bytes()
     digest = hashlib.sha256(original).hexdigest()
-    require_unused_ext2(original, "원본")
+    require_unused_ext2(original)
     directories, files = FatReader(original).tree()
     image = bytearray(base.read_bytes())
     if len(image) != layout.DISK_SECTORS * SECTOR:
         raise MigrationError("새 이미지의 크기가 현재 배치와 다릅니다")
-    require_unused_ext2(bytes(image), "새 이미지")
     shipped = FatReader(bytes(image)).tree()[1]
 
     # Image builders leave empty mount points in the FAT root; they are not data.
@@ -256,23 +258,27 @@ def migrate(source: Path, base: Path, output: Path, log: Path | None) -> dict[st
     records = [{"path": path, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
                 "destination": f"/{DESTINATION if path in moved else 'boot'}/{path}"}
                for path, (data, _) in sorted(files.items())]
-    expected = ({DESTINATION} | set(layout.EXT2_DIRECTORIES) |
-                {f"{DESTINATION}/{name}" for name in directories},
-                {f"{DESTINATION}/{path}": data for path, data in moved.items()})
-
     with tempfile.TemporaryDirectory(prefix=f".{output.name}.migrate-",
                                      dir=output.parent) as temporary:
         root = Path(temporary) / "root"
         home = root / DESTINATION
-        home.mkdir(parents=True)
-        for name in directories:
+        root.mkdir()
+        # The new system's own programs and settings stay.
+        extract_ext2(ext2_bytes(image), root)
+        system = host_tree(root)
+        expected = (system[0] | {f"{DESTINATION}/{name}" for name in directories},
+                    system[1] | {f"{DESTINATION}/{path}": data for path, data in moved.items()})
+        if set(expected[0]) & set(expected[1]):
+            raise MigrationError("이름이 새 이미지의 /home과 충돌합니다")
+        created = [name for name in directories if not (home / name).is_dir()]
+        for name in created:
             (home / name).mkdir()
         for path, data in moved.items():
             (home / path).write_bytes(data)
             (home / path).chmod(0o644)
             os.utime(home / path, (files[path][1],) * 2)
-        for name in [root, home, *(home / name for name in directories)]:
-            name.chmod(0o755)
+        for name in created:
+            (home / name).chmod(0o755)
         image[layout.EXT2_PARTITION_LBA * SECTOR:] = layout.ext2_partition(root)
         staged = Path(temporary) / "staged.img"
         staged.write_bytes(image)
