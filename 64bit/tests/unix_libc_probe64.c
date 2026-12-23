@@ -453,7 +453,8 @@ int main(int argc, char **argv)
 		REQUIRE(read(3, buffer, 1) == 1 && buffer[0] == 'i');
 		REQUIRE(lseek(3, 1, SEEK_SET) == 1);
 		REQUIRE(read(4, buffer, 1) == -1 && errno == EBADF);
-		REQUIRE(unix64_syscall6(UNIX64_SYS_SIGNAL_RAISE, 0, 0, 0, 0, 0, 0) == -EINVAL);
+		/* Libc's own handler, which has nothing to cancel. */
+		REQUIRE(unix64_syscall6(UNIX64_SYS_SIGNAL_RAISE, 0, 0, 0, 0, 0, 0) == 0);
 		_exit(43);
 	}
 	REQUIRE(argc == 3 && constructor_ran);

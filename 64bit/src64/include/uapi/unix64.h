@@ -45,7 +45,9 @@
 #define UNIX64_CLOCK_MONOTONIC 0
 #define UNIX64_CLOCK_REALTIME 1
 /* A1 internal signal 32. Not POSIX sigaction/kill/job control.
- * SET(handler, restorer), zero/zero disables; RAISE() calls handler(32).
+ * SET(handler, restorer), zero/zero disables; RAISE() calls handler(32, PC),
+ * PC being where it interrupted the thread. If that was in another handler, it
+ * is called again when that one has returned.
  * Blocked while its handler runs; nested RAISE returns EBUSY. RETURN() is
  * for restorers only, those of SIGACTION handlers included.
  */

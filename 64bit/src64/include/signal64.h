@@ -52,6 +52,8 @@ struct THREAD64_SIGNALS {
 	/* SIGSUSPEND runs under its own mask; this is the caller's. */
 	uint32_t resume_blocked;
 	int suspended;
+	/* The internal signal came during another handler: once more after it. */
+	int internal_again;
 	/* The next call is an interrupted POLL again; it began at poll_start. */
 	int poll_again;
 	uint64_t poll_start;

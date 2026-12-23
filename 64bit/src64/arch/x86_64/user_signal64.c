@@ -8,7 +8,7 @@ int platform_user_signal_enter64(struct USER_CONTEXT64 *context, void *native, v
 	unsigned int number, uintptr_t handler, uintptr_t restorer, uintptr_t *return_sp, int zero_result)
 {
 	struct INTERRUPT_FRAME64 *frame = native;
-	uintptr_t stack;
+	uintptr_t stack, interrupted = frame->rip;
 
 	/* Preserve the ABI red zone and the handler's call-entry alignment. */
 	if ((frame->cs & 3) != 3 || frame->rsp < 144) { return -14; }
@@ -18,7 +18,8 @@ int platform_user_signal_enter64(struct USER_CONTEXT64 *context, void *native, v
 	frame->rip = handler; frame->rsp = stack; frame->rdi = number;
 	/* The ABI's direction flag, whatever the interrupted code used. */
 	frame->rflags &= ~0x400ULL;
-	frame->rsi = frame->rdx = frame->rax = 0;
+	frame->rsi = interrupted;
+	frame->rdx = frame->rax = 0;
 	*return_sp = stack + 8;
 	return 0;
 }
