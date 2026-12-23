@@ -35,7 +35,8 @@
 static uint64_t sector_count;
 static int identified;
 
-static int ata_wait_not_busy(void)
+/* The status once BSY clears, or -1 on timeout. */
+static int ata_wait_status(void)
 {
 	uint64_t deadline;
 	uint32_t polls;
@@ -45,13 +46,29 @@ static int ata_wait_not_busy(void)
 	for (polls = 0; polls < ATA_POLL_LIMIT; polls++) {
 		status = io_in8(ATA_STATUS);
 		if ((status & ATA_STATUS_BSY) == 0) {
-			return (status & (ATA_STATUS_ERR | ATA_STATUS_DF)) == 0 ? 0 : -1;
+			return status;
 		}
 		if (poll_deadline_expired64(deadline) != 0) {
 			break;
 		}
 	}
 	return -1;
+}
+
+/* Before a command. ERR and DF still describe the previous one until the next
+ * is issued; failing on them here would turn one bad sector into a dead disk.
+ */
+static int ata_wait_ready(void)
+{
+	return ata_wait_status() < 0 ? -1 : 0;
+}
+
+/* After a command: its result. */
+static int ata_wait_not_busy(void)
+{
+	int status = ata_wait_status();
+
+	return status < 0 || (status & (ATA_STATUS_ERR | ATA_STATUS_DF)) != 0 ? -1 : 0;
 }
 
 static int ata_wait_drq(void)
@@ -104,7 +121,7 @@ static int ata_read_sector(uint32_t lba, uint8_t *dst)
 	uint16_t i;
 	uint16_t word;
 
-	if (ata_wait_not_busy() != 0) {
+	if (ata_wait_ready() != 0) {
 		return -1;
 	}
 	ata_select(lba, ATA_CMD_READ);
@@ -123,7 +140,7 @@ static int ata_write_sector(uint32_t lba, const uint8_t *src)
 {
 	uint16_t i;
 
-	if (ata_wait_not_busy() != 0) {
+	if (ata_wait_ready() != 0) {
 		return -1;
 	}
 	ata_select(lba, ATA_CMD_WRITE);
@@ -211,7 +228,7 @@ static int ata64_write(uint64_t lba, uint32_t count, const void *src)
 
 static int ata64_flush(void)
 {
-	if (ata_wait_not_busy() == 0) {
+	if (ata_wait_ready() == 0) {
 		io_out8(ATA_DRIVE, 0xe0);
 		io_out8(ATA_COMMAND, ATA_CMD_FLUSH);
 		if (ata_wait_not_busy() == 0) {
