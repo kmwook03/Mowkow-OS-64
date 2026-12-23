@@ -4,6 +4,7 @@
 #include <address_space64.h>
 #include <arch/user_context64.h>
 #include <fd64.h>
+#include <mutex64.h>
 #include <signal64.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -97,6 +98,8 @@ struct PROCESS_THREAD64 {
 /* Stable descriptor banks: exec switches pointers, never mapped backing owners. */
 struct PROCESS_IMAGE64 {
 	struct ADDRESS_SPACE64 *space;
+	/* Held to change the mmap window or to copy the space, by any thread. */
+	struct MUTEX64 mm_mutex;
 	struct USER_BACKING64 image_storage;
 	struct USER_BACKING64 stack_storage;
 	struct USER_BACKING64 heap_storage;

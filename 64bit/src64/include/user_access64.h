@@ -6,15 +6,17 @@
 #include <address_space64.h>
 
 /* Task-context owned lease, zero-initialize and never copy it while live.
- * The mm pin retains mappings/backing across preemption and blocking I/O.
- * No unmap/remap API yet: mutation/teardown must retry after end. Byte contents
- * are not locked; concurrent user writers need separate synchronization.
+ * The mm pin retains the space across preemption and blocking I/O. Another
+ * thread may unmap the range meanwhile: copies then fail with -EFAULT, also if
+ * something new was mapped there. Byte contents are not locked; concurrent user
+ * writers need separate synchronization.
  */
 struct USER_ACCESS64 {
 	struct ADDRESS_SPACE64 *space;
 	uintptr_t address;
 	size_t size;
 	unsigned int permissions;
+	uint64_t serial;
 };
 
 int user_access_begin64(struct USER_ACCESS64 *access, const void *user,

@@ -159,6 +159,23 @@
 #define UNIX64_SYS_THREAD_EXIT 0x134
 #define UNIX64_SYS_THREAD_ID 0x135   /* -> ID, the process's for its first thread */
 #define UNIX64_SYS_THREAD_KILL 0x136 /* ID in this process, number, 32 or 0 -> 0 */
+/* address, length, PROT_*, flags of either SHARED or PRIVATE with ANONYMOUS and
+ * optionally FIXED -> the address, of zeroed memory. Without FIXED, address is
+ * a hint. Mappings lie in 256 MiB of their own: FIXED, MUNMAP and MPROTECT are
+ * EINVAL elsewhere. WRITE with EXEC is ENOTSUP, a SHARED EXEC mapping EINVAL.
+ * ENOMEM beyond 64 MiB or 256 mappings in a process. Fork copies PRIVATE ones.
+ * A call that sleeps while its buffer is unmapped or replaced ends in EFAULT.
+ */
+#define UNIX64_SYS_MMAP 0x137
+#define UNIX64_SYS_MUNMAP 0x138      /* address, length -> 0; holes are fine */
+#define UNIX64_SYS_MPROTECT 0x139    /* address, length, PROT_* -> 0; ENOMEM for a hole */
+#define UNIX64_PROT_READ 1
+#define UNIX64_PROT_WRITE 2
+#define UNIX64_PROT_EXEC 4
+#define UNIX64_MAP_SHARED 1
+#define UNIX64_MAP_PRIVATE 2
+#define UNIX64_MAP_FIXED 0x10
+#define UNIX64_MAP_ANONYMOUS 0x20
 #define UNIX64_POLLIN 1
 #define UNIX64_POLLOUT 4
 #define UNIX64_POLLERR 8         /* these three come unasked */

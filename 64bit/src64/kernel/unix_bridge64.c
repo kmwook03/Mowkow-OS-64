@@ -7,6 +7,7 @@
 #include <syscall64.h>
 #include <tty64.h>
 #include <uapi/unix64.h>
+#include <unix_mmap64.h>
 #include <unix_wait64.h>
 #include <user_access64.h>
 #include <vfs64.h>
@@ -477,6 +478,9 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 		return process_file_set_cloexec64(process, (int) a0, !!(a2 & UNIX64_FD_CLOEXEC));
 	case UNIX64_SYS_ANON_ALLOC: return unix_anon64(process->memory, 0, a0, 0);
 	case UNIX64_SYS_ANON_FREE: return unix_anon64(process->memory, a0, a1, 1);
+	case UNIX64_SYS_MMAP: return unix_mmap64(process, a0, a1, a2, a3);
+	case UNIX64_SYS_MUNMAP: return unix_munmap64(process, a0, a1);
+	case UNIX64_SYS_MPROTECT: return unix_mprotect64(process, a0, a1, a2);
 	case UNIX64_SYS_CLOSE:
 		if (a0 >= PROCESS64_MAX_FILES) { return -9; }
 		return process_fd_close64(process, (int) a0);
