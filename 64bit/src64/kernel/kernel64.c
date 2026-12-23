@@ -47,7 +47,7 @@ static void process_event64(const struct EVENT64 *event)
 void kernel64_main(const struct BOOTINFO64 *boot_info)
 {
 	struct EVENT64 event;
-	int status;
+	int status, ext2;
 
 	x86_boot_diag_init64();
 	if (x86_boot_info_valid64(boot_info) == 0) {
@@ -70,19 +70,22 @@ void kernel64_main(const struct BOOTINFO64 *boot_info)
 	if (status != 0) {
 		x86_boot_panic64("fat32", status);
 	}
-	status = vfs_fat_mount_root64();
+	ext2 = vfs_ext2_mount64("/");
+	if (ext2 != 0) {
+		x86_boot_log64("DEGRADED: ext2 not mounted, FAT is /, errno=");
+		x86_boot_log_uint64((uint64_t) -ext2);
+		x86_boot_log64("\r\n");
+	}
+	status = vfs_fat_mount64(ext2 == 0 ? "/boot" : "/");
 	if (status != 0) {
-		x86_boot_panic64("vfs-root", status);
+		if (ext2 != 0) { x86_boot_panic64("vfs-root", status); }
+		x86_boot_log64("DEGRADED: FAT not mounted on /boot, errno=");
+		x86_boot_log_uint64((uint64_t) -status);
+		x86_boot_log64("\r\n");
 	}
 	status = vfs_tmpfs_mount64();
 	if (status != 0) {
 		x86_boot_log64("DEGRADED: tmpfs not mounted on /tmp, errno=");
-		x86_boot_log_uint64((uint64_t) -status);
-		x86_boot_log64("\r\n");
-	}
-	status = vfs_ext2_mount64();
-	if (status != 0) {
-		x86_boot_log64("DEGRADED: ext2 not mounted on /mnt, errno=");
 		x86_boot_log_uint64((uint64_t) -status);
 		x86_boot_log64("\r\n");
 	}

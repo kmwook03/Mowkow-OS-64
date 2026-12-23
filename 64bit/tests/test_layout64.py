@@ -234,13 +234,10 @@ class Fat32LayoutTest(unittest.TestCase):
             self.assertEqual(entry[:11], name)
             self.assertEqual(struct.unpack_from("<H", entry, 26)[0], cluster)
             self.assertEqual(struct.unpack_from("<I", entry, 28)[0], size)
-        # tmp and mnt follow the files: lowercase 8.3 directories, clusters 34/35.
+        # tmp follows the files: a lowercase 8.3 directory in cluster 34.
         tmp = root[17 * 32:18 * 32]
         self.assertEqual((tmp[:11], tmp[11], tmp[12]), (b"TMP        ", 0x10, 0x18))
         self.assertEqual(struct.unpack_from("<HI", tmp, 26), (34, 0))
-        mnt = root[18 * 32:19 * 32]
-        self.assertEqual((mnt[:11], mnt[11], mnt[12]), (b"MNT        ", 0x10, 0x18))
-        self.assertEqual(struct.unpack_from("<HI", mnt, 26), (35, 0))
         self.assertEqual(root[19 * 32:], bytes(1024 - 19 * 32))
         self.assertEqual(struct.unpack_from("<I", fat, 34 * 4)[0], 0x0FFFFFFF)
         directory = image[(3026 + 32) * 512:(3026 + 33) * 512]
@@ -262,6 +259,8 @@ class Fat32LayoutTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "root"
             (source / "dir").mkdir(parents=True)
+            (source / "bin").mkdir()
+            (source / "bin" / "tool").write_bytes(b"x")
             (source / "dir" / "note.txt").write_bytes(b"ext2\n")
             image = Path(directory) / "ext2.img"
             image.write_bytes(BUILDER.ext2_partition(source))
@@ -274,6 +273,14 @@ class Fat32LayoutTest(unittest.TestCase):
             listing = subprocess.run(["debugfs", "-R", "cat /dir/note.txt", str(image)],
                                      capture_output=True, check=True).stdout
             self.assertEqual(listing, b"ext2\n")
+            # The standard tree is there, root-owned, beside a supplied /bin.
+            names = subprocess.run(["debugfs", "-R", "ls -p /", str(image)],
+                                   capture_output=True, text=True, check=True).stdout
+            for name in ("boot", "dev", "etc", "home", "tmp", "usr"):
+                self.assertRegex(names, rf"/\d+/040755/0/0/{name}/")
+            self.assertRegex(names, r"/\d+/040\d+/\d+/\d+/bin/")
+            self.assertEqual(subprocess.run(["debugfs", "-R", "cat /bin/tool", str(image)],
+                                            capture_output=True, check=True).stdout, b"x")
             subprocess.run(["e2fsck", "-fn", str(image)], capture_output=True, check=True)
 
     def test_reserves_tmp_directory_name(self) -> None:

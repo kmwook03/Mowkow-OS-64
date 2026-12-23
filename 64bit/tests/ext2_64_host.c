@@ -607,12 +607,12 @@ int main(int argc, char **argv)
 
 	if (strncmp(argv[2], "mount=", 6) == 0) {
 		CHECK64(vfs_mount64(&fake_mount64, &fake_root64, NULL) == 0);
-		CHECK64(vfs_ext2_mount64() == expected);
+		CHECK64(vfs_ext2_mount64("/mnt") == expected);
 	} else {
 		/* A valid volume still needs "/" to hang on. */
-		CHECK64(vfs_ext2_mount64() == -5);
+		CHECK64(vfs_ext2_mount64("/mnt") == -5);
 		CHECK64(vfs_mount64(&fake_mount64, &fake_root64, NULL) == 0);
-		CHECK64(vfs_ext2_mount64() == 0 && vfs_ext2_mount64() == -16);
+		CHECK64(vfs_ext2_mount64("/mnt") == 0 && vfs_ext2_mount64("/mnt") == -16);
 		if (strcmp(argv[2], "valid") == 0) {
 			CHECK64(valid64() == 0);
 		} else if (strcmp(argv[2], "readonly") == 0) {

@@ -16,8 +16,9 @@
  * 255 bytes, valid UTF-8 (EILSEQ); empty is ENOENT. Relative paths start at
  * the working directory. ".", ".." and repeated slashes resolve component by
  * component; a non-directory prefix or a trailing slash on a file is ENOTDIR.
- * Only the FAT root's entries are reachable (ENOTSUP inside a FAT
- * subdirectory), and FAT bounds each name to 159 bytes and its own charset.
+ * ext2 is "/" and FAT "/boot", or FAT is "/" on a disk without usable ext2.
+ * On FAT only the root's entries are reachable (ENOTSUP inside a
+ * subdirectory), with names of at most 159 bytes in its own charset.
  */
 #define UNIX64_SYS_EXIT 0x100       /* status */
 #define UNIX64_SYS_READ 0x101       /* fd, buffer, count -> signed byte count */
@@ -134,7 +135,7 @@
 #define UNIX64_FL_NONBLOCK 8
 #define UNIX64_FD_CLOEXEC 1
 /* OPEN flags: no access bit is read-only; WRONLY and RDWR are exclusive.
- * CREAT/TRUNC need write access and act on the bounded FAT root only;
+ * CREAT/TRUNC need write access;
  * CREAT alone opens an existing file; CREAT|EXCL makes an existing name
  * EEXIST, and EXCL without CREAT is EINVAL. APPEND sets UNIX64_FL_APPEND.
  * Other bits are EINVAL.

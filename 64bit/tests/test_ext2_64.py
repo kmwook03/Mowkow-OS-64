@@ -114,8 +114,11 @@ class Ext2Test(unittest.TestCase):
         listing = lambda path: set(re.findall(r"\d+\s+\((\d+)\)\s+(\S+)",
                                               debugfs(image, "ls " + path)))
         names = lambda path: {name for _, name in listing(path)} - {".", ".."}
-        self.assertEqual(names("/"), {"lost+found", "dir", "big.bin", "big2", "sparse.bin",
-                                      "link", "a", "f", "o2"})
+        # The builder's standard directories stay beside the fixture's names.
+        standard = {"bin", "boot", "dev", "etc", "home", "tmp", "usr"}
+        self.assertEqual(names("/") - standard,
+                         {"lost+found", "dir", "big.bin", "big2", "sparse.bin",
+                          "link", "a", "f", "o2"})
         self.assertEqual((names("/a"), names("/f"), names("/dir")), (set(), set(), {"note.txt"}))
         cat = lambda path: subprocess.run(["debugfs", "-R", "cat " + path, str(image)],
                                           capture_output=True, check=True).stdout

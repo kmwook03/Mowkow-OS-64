@@ -1,4 +1,4 @@
-/* ext2 on the first MBR slice of type 0x83, mounted on /mnt.
+/* ext2 on the first MBR slice of type 0x83, normally "/".
  *
  * Accepted format (docs/unix/storage.md): revision 1, 4096-byte blocks and
  * fragments, 128-byte inodes, first data block 0, 32768 blocks per group,
@@ -1427,12 +1427,11 @@ static int load_super64(const struct BLOCK64_SLICE *slice)
 	return ext2_first_free64 < blocks ? 0 : -5;
 }
 
-int vfs_ext2_mount64(void)
+int vfs_ext2_mount64(const char *path)
 {
 	static int mounted;
 	struct BLOCK64_SLICE slice;
 	struct EXT2_INODE64 inode;
-	struct VFS_NODE64 *root, *covered;
 	unsigned int index;
 	int status;
 
@@ -1447,13 +1446,7 @@ int vfs_ext2_mount64(void)
 	if (status == 0 && (inode.mode & EXT2_TYPE_MASK64) != EXT2_DIRECTORY64) { status = -5; }
 	(void) mutex64_unlock(&ext2_mutex64);
 	if (status != 0) { return status; }
-	root = vfs_root64();
-	if (root == NULL) { return -5; }
-	status = vfs_walk64(root, root, "/mnt", &covered);
-	vfs_node_put64(root);
-	if (status != 0) { return status; }
-	status = vfs_mount64(&ext2_mount64, &ext2_root64.node, covered);
-	vfs_node_put64(covered);
+	status = vfs_mount_at64(&ext2_mount64, &ext2_root64.node, path);
 	if (status != 0) { return status; }
 	mounted = 1;
 	/* Go read-write last, so a failed mount never touches the disk. A volume

@@ -70,6 +70,22 @@ int vfs_mount64(struct VFS_MOUNT64 *mount, struct VFS_NODE64 *root,
 	return 0;
 }
 
+int vfs_mount_at64(struct VFS_MOUNT64 *mount, struct VFS_NODE64 *root, const char *path)
+{
+	struct VFS_NODE64 *top, *covered;
+	int status;
+
+	if (strcmp(path, "/") == 0) { return vfs_mount64(mount, root, NULL); }
+	top = vfs_root64();
+	if (top == NULL) { return -5; }
+	status = vfs_walk64(top, top, path, &covered);
+	vfs_node_put64(top);
+	if (status != 0) { return status; }
+	status = vfs_mount64(mount, root, covered);
+	vfs_node_put64(covered);
+	return status;
+}
+
 struct VFS_NODE64 *vfs_root64(void)
 {
 	struct VFS_NODE64 *root = vfs_mounts64[0] != NULL ? vfs_mounts64[0]->root : NULL;
