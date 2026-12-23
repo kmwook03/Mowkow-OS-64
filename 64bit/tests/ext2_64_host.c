@@ -27,7 +27,7 @@ static int irq_depth64, locked64;
 static uint8_t *media64;
 static uint64_t sectors64;
 /* Writes so far, the one to fail (-1: none), and device flushes. */
-static int writes64, fail_write64 = -1, flushes64;
+static int writes64, fail_write64 = -1, flushes64, fail_flush64;
 
 uint64_t platform_irq_save64(void) { return (uint64_t) irq_depth64++; }
 void platform_irq_restore64(uint64_t state) { assert((uint64_t) --irq_depth64 == state); }
@@ -74,7 +74,7 @@ int block64_flush(void)
 {
 	assert(locked64);
 	flushes64++;
-	return 0;
+	return fail_flush64 ? -5 : 0;
 }
 
 /* "/" is a fake tree with one directory, mnt. */
@@ -581,6 +581,25 @@ static int fail64(void)
 	return 0;
 }
 
+/* A failed flush fails the volume for good, even once the device recovers.
+ * At shutdown it is reported, so the caller can refuse to power off.
+ */
+static int flushfail64(int shutdown)
+{
+	struct UNIX_FILE64 file;
+
+	CHECK64(open64(&file, "/mnt/hello.txt", FILE_WRITING64) == 0);
+	CHECK64(file.ops->write(&file, "x", 1) == 1);
+	fail_flush64 = 1;
+	CHECK64((shutdown ? vfs_ext2_shutdown64() : file.ops->sync(&file)) == -5);
+	fail_flush64 = 0;
+	CHECK64(media64[1024 + 58] == 2 && file.ops->sync(&file) == -5);
+	CHECK64(file.ops->write(&file, "x", 1) == -5);
+	vfs_node_put64(file.node);
+	CHECK64(vfs_ext2_shutdown64() == 0 && media64[1024 + 58] == 2);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	FILE *image;
@@ -621,6 +640,8 @@ int main(int argc, char **argv)
 			CHECK64(write64() == 0);
 		} else if (strcmp(argv[2], "names") == 0) {
 			CHECK64(names64() == 0);
+		} else if (strncmp(argv[2], "flushfail=", 10) == 0) {
+			CHECK64(flushfail64(expected) == 0);
 		} else if (strncmp(argv[2], "fail=", 5) == 0) {
 			CHECK64(fail64() == 0);
 		} else if (strncmp(argv[2], "namefail=", 9) == 0) {

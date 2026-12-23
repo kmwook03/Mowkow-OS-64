@@ -84,6 +84,11 @@ class Ext2Test(unittest.TestCase):
         expected[SUPER + 58:SUPER + 60] = b"\0\0"
         self.assertEqual(image.read_bytes(), bytes(expected))
 
+    def test_failed_flush_stops_writes(self) -> None:
+        for shutdown in (0, 1):
+            with self.subTest(shutdown=shutdown):
+                self.run_case(f"flushfail={shutdown}")
+
     def test_writes_leave_a_clean_consistent_volume(self) -> None:
         image = self.run_case("write")
         check = subprocess.run(["e2fsck", "-fn", str(image)], capture_output=True, text=True)

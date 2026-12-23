@@ -96,11 +96,13 @@ class Console:
             Path(self.log_path).write_bytes(b"")
             self.stderr = open(self.log_path + ".qemu.log", "wb")
             endpoint = str(Path(self.temporary.name) / "qmp.sock")
+            # Named so ext2_regression64.py can put a fault filter between them.
+            nodes = "node-name=disk,file.node-name=media"
             disk = (["-machine", "q35", "-drive",
-                     f"file={image},format=raw,if=none,id=disk0",
+                     f"file={image},format=raw,if=none,id=disk0,{nodes}",
                      "-device", "ich9-ahci,id=ahci",
                      "-device", "ide-hd,drive=disk0,bus=ahci.0"] if ahci else
-                    ["-drive", f"file={image},format=raw,if=ide"])
+                    ["-drive", f"file={image},format=raw,if=ide,{nodes}"])
             self.proc = subprocess.Popen(
                 ["qemu-system-x86_64", *disk, "-boot", "c", "-m", "512M",
                  "-display", "none", "-serial", f"file:{self.log_path}",

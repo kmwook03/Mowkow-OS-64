@@ -59,6 +59,7 @@
 #define UNIX64_SYS_FTRUNCATE 0x118
 /* fd -> 0 once all dirty FAT data/metadata and the device cache are flushed.
  * Any access mode; console streams are EINVAL. fdatasync uses the same call.
+ * On ext2 a failure is final: the volume takes no more writes (EIO).
  */
 #define UNIX64_SYS_FSYNC 0x119
 /* -> 0 or the writeback/device errno; libc sync() discards it. Failed
