@@ -145,6 +145,11 @@ uint64_t arch64_sync_dispatch(struct ARCH64_EXCEPTION_FRAME *frame,
 		frame->x[0] = (uint64_t) process64_fork_user64(frame, NULL);
 		return 0;
 	}
+	if (frame->x[8] == UNIX64_SYS_THREAD_CREATE) {
+		frame->x[0] = (uint64_t) process64_thread_user64(frame, NULL, frame->x[0],
+			frame->x[1], frame->x[2], frame->x[3]);
+		return 0;
+	}
 	syscall_frame.rdi = frame->x[0];
 	syscall_frame.rsi = frame->x[1];
 	syscall_frame.rdx = frame->x[2];
