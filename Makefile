@@ -71,6 +71,7 @@ help :
 	@echo "    make test64-process[-ahci]  네 앱 동시 실행·문맥 복귀 검사"
 	@echo "    make test64-nano-storage[-ahci]  일회용 이미지 nano 저장 검증"
 	@echo "    make test64-shutdown[-ahci]  시스템 종료·재부팅 파일 보존 검사"
+	@echo "    make test64-ext2[-ahci]      ext2 재부팅 확인·디스크 오류 주입 검사"
 	@echo ""
 	@echo "  그 밖에"
 	@echo "    make info       찾아낸 소스와 앱 목록 보기"
@@ -107,6 +108,14 @@ test64-shutdown : $(IMG64_FILE)
 test64-shutdown-ahci : $(IMG64_FILE)
 	$(PYTHON) $(TOOL64PATH)/shutdown_regression64.py --image $(IMG64_FILE) --ahci \
 		$(if $(SHUTDOWN_LOG64),--log $(SHUTDOWN_LOG64))
+
+# ext2 readback across reboots, then QEMU read, write and flush faults.
+.PHONY : test64-ext2 test64-ext2-ahci
+test64-ext2 : $(IMG64_FILE) unix64-sdk
+	$(PYTHON) $(TOOL64PATH)/ext2_regression64.py $(if $(EXT2_LOG64),--log $(EXT2_LOG64))
+
+test64-ext2-ahci : $(IMG64_FILE) unix64-sdk
+	$(PYTHON) $(TOOL64PATH)/ext2_regression64.py --ahci $(if $(EXT2_LOG64),--log $(EXT2_LOG64))
 
 # Concurrent private processes, user-copy boundaries and isolated protection faults.
 .PHONY : test64-process test64-process-ahci

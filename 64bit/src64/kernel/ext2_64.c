@@ -11,7 +11,8 @@
  * counts, then data, then indirect blocks, then the inode, then the
  * directory entry. Frees run the other way: pointer first, then bitmap.
  * Nothing dirty stays in memory, so a failed write loses only that write;
- * it marks the volume with errors and makes it read-only until host fsck.
+ * it marks the volume with errors and makes it read-only until host fsck. A
+ * failed flush does the same.
  */
 #include <arch/platform64.h>
 #include <block64.h>
@@ -1379,8 +1380,10 @@ static int ext2_truncate64(struct UNIX_FILE64 *file, int64_t size)
 	return status;
 }
 
-/* Every write is already on the device: flush its cache. A read-only mount
- * has nothing to flush; a failed volume reports EIO.
+/* Every write is already on the device: flush its cache. A failed flush may
+ * have lost any of them and nothing here can write them again, so it fails
+ * the volume like a failed write; a retry must not report success. A
+ * read-only mount has nothing to flush.
  */
 static int ext2_sync64(struct UNIX_FILE64 *file)
 {
@@ -1389,7 +1392,7 @@ static int ext2_sync64(struct UNIX_FILE64 *file)
 	(void) file;
 	if (lock64() != 0) { return -5; }
 	status = writable_status64();
-	if (status == 0) { status = block64_flush(); }
+	if (status == 0 && block64_flush() != 0) { status = fail64(); }
 	(void) mutex64_unlock(&ext2_mutex64);
 	return status == -30 ? 0 : status;
 }
