@@ -1,5 +1,6 @@
 /* mlibc 6.3.1 adapter. No Linux gate and no legacy CRT dependencies. */
 #include <errno.h>
+#include <limits.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/thread.hpp>
 #include <mowkow/syscall64.h>
@@ -190,6 +191,90 @@ static_assert(PROT_READ == UNIX64_PROT_READ && PROT_WRITE == UNIX64_PROT_WRITE &
 	PROT_EXEC == UNIX64_PROT_EXEC && MAP_SHARED == UNIX64_MAP_SHARED &&
 	MAP_PRIVATE == UNIX64_MAP_PRIVATE && MAP_FIXED == UNIX64_MAP_FIXED &&
 	MAP_ANONYMOUS == UNIX64_MAP_ANONYMOUS, "mmap ABI");
+
+static struct UNIX_CREDENTIALS64 credentials64()
+{
+	struct UNIX_CREDENTIALS64 result;
+	(void) call(UNIX64_SYS_CREDENTIALS, (uintptr_t) &result);
+	return result;
+}
+
+static int set_ids64(int which, uint32_t real, uint32_t effective, uint32_t saved)
+{
+	return unix64_result_errno(call(UNIX64_SYS_SET_IDS, which, real, effective, saved));
+}
+
+/* The privileged change all three, others only the effective one. */
+static int set_id64(int which, uint32_t id)
+{
+	uint32_t others = credentials64().uid[UNIX64_ID_EFFECTIVE] == 0 ? id : UINT32_MAX;
+	return id == UINT32_MAX ? EINVAL : set_ids64(which, others, id, others);
+}
+
+static int set_pair64(int which, uint32_t real, uint32_t effective)
+{
+	auto now = credentials64();
+	auto ids = which == UNIX64_IDS_USER ? now.uid : now.gid;
+	uint32_t next = effective == UINT32_MAX ? ids[UNIX64_ID_EFFECTIVE] : effective;
+	bool save = real != UINT32_MAX ||
+		(effective != UINT32_MAX && effective != ids[UNIX64_ID_REAL]);
+	return set_ids64(which, real, effective, save ? next : UINT32_MAX);
+}
+
+uid_t sys_getuid() { return credentials64().uid[UNIX64_ID_REAL]; }
+uid_t sys_geteuid() { return credentials64().uid[UNIX64_ID_EFFECTIVE]; }
+gid_t sys_getgid() { return credentials64().gid[UNIX64_ID_REAL]; }
+gid_t sys_getegid() { return credentials64().gid[UNIX64_ID_EFFECTIVE]; }
+int sys_setuid(uid_t id) { return set_id64(UNIX64_IDS_USER, id); }
+int sys_setgid(gid_t id) { return set_id64(UNIX64_IDS_GROUP, id); }
+int sys_seteuid(uid_t id) { return set_ids64(UNIX64_IDS_USER, UINT32_MAX, id, UINT32_MAX); }
+int sys_setegid(gid_t id) { return set_ids64(UNIX64_IDS_GROUP, UINT32_MAX, id, UINT32_MAX); }
+int sys_setreuid(uid_t real, uid_t effective)
+{
+	return set_pair64(UNIX64_IDS_USER, real, effective);
+}
+int sys_setregid(gid_t real, gid_t effective)
+{
+	return set_pair64(UNIX64_IDS_GROUP, real, effective);
+}
+int sys_setresuid(uid_t real, uid_t effective, uid_t saved)
+{
+	return set_ids64(UNIX64_IDS_USER, real, effective, saved);
+}
+int sys_setresgid(gid_t real, gid_t effective, gid_t saved)
+{
+	return set_ids64(UNIX64_IDS_GROUP, real, effective, saved);
+}
+
+int sys_getresuid(uid_t *real, uid_t *effective, uid_t *saved)
+{
+	auto now = credentials64();
+	*real = now.uid[0]; *effective = now.uid[1]; *saved = now.uid[2];
+	return 0;
+}
+
+int sys_getresgid(gid_t *real, gid_t *effective, gid_t *saved)
+{
+	auto now = credentials64();
+	*real = now.gid[0]; *effective = now.gid[1]; *saved = now.gid[2];
+	return 0;
+}
+
+int sys_getgroups(size_t size, gid_t *list, int *count)
+{
+	auto now = credentials64();
+	if (size > INT32_MAX || (size && size < now.group_count)) { return EINVAL; }
+	for (size_t i = 0; size && i < now.group_count; i++) { list[i] = now.groups[i]; }
+	*count = (int) now.group_count;
+	return 0;
+}
+
+static_assert(sizeof(gid_t) == 4 && NGROUPS_MAX == UNIX64_GROUPS_MAX);
+
+int sys_setgroups(size_t size, const gid_t *list)
+{
+	return unix64_result_errno(call(UNIX64_SYS_SET_GROUPS, size, (uintptr_t) list));
+}
 
 int sys_vm_map(void *hint, size_t size, int protection, int flags, int fd, off_t offset,
 	void **window)

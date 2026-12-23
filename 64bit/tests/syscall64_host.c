@@ -304,6 +304,19 @@ void file_map_write64(struct FILE_MAP64 *map, const void *buffer, size_t size, u
 }
 void file_map_resize64(struct FILE_MAP64 *map, uint64_t size) { (void) map; (void) size; }
 int file_map_sync64(struct FILE_MAP64 *map) { (void) map; return 0; }
+static unsigned int credentials_begun64;
+void credentials64_begin(void) { credentials_begun64++; }
+int64_t credentials64_get(void *output) { return signal_call64((uintptr_t) output, 0, 16); }
+int64_t credentials64_set_ids(uint64_t which, uint64_t real, uint64_t effective,
+	uint64_t saved)
+{
+	assert(effective == 33 && saved == 44);
+	return signal_call64(which, real, 17);
+}
+int64_t credentials64_set_groups(uint64_t count, const void *input)
+{
+	return signal_call64(count, (uintptr_t) input, 18);
+}
 static uintptr_t thread_flag64;
 void process64_thread_exit64(uintptr_t flag) { thread_flag64 = flag; }
 int64_t job64_setpgid(int64_t pid, int64_t pgid)
@@ -2119,13 +2132,16 @@ static int test_unix_signals64(void)
 		{UNIX64_SYS_SIGPENDING, {0, 0, 9}}, {UNIX64_SYS_MMAP, {11, 22, 11}},
 		{UNIX64_SYS_MUNMAP, {11, 22, 12}}, {UNIX64_SYS_MPROTECT, {11, 22, 13}},
 		{UNIX64_SYS_ITIMER, {11, 22, 14}}, {UNIX64_SYS_MSYNC, {11, 22, 15}},
+		{UNIX64_SYS_CREDENTIALS, {11, 0, 16}}, {UNIX64_SYS_SET_IDS, {11, 22, 17}},
+		{UNIX64_SYS_SET_GROUPS, {11, 22, 18}},
 	};
 
 	reset64();
 	process.state = PROCESS_RUNNING64;
 	process.memory->abi = UNIX64_ABI_VERSION;
 	for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
-		CHECK64(call64(calls[i].number, 11, 22, 33, 44, 55) == 5);
+		credentials_begun64 = 0;
+		CHECK64(call64(calls[i].number, 11, 22, 33, 44, 55) == 5 && credentials_begun64 == 1);
 		CHECK64(memcmp(signal_args64, calls[i].expected, sizeof(signal_args64)) == 0);
 	}
 	interrupted64[0] = 0;

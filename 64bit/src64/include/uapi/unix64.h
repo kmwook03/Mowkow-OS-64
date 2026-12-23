@@ -193,6 +193,19 @@
 #define UNIX64_MS_ASYNC 1
 #define UNIX64_MS_INVALIDATE 2
 #define UNIX64_MS_SYNC 4
+/* struct UNIX_CREDENTIALS64 *output -> 0 */
+#define UNIX64_SYS_CREDENTIALS 0x13c
+/* UNIX64_IDS_*, real, effective, saved ID, 32-bit all ones to keep one -> 0.
+ * Without effective user ID 0 each must be one the process has now (EPERM).
+ * All threads change at once; a call in progress ends as it began. Exec makes
+ * the effective IDs the saved ones, fork copies everything.
+ */
+#define UNIX64_SYS_SET_IDS 0x13d
+#define UNIX64_IDS_USER 0
+#define UNIX64_IDS_GROUP 1
+/* count, const uint32_t *groups -> 0; for effective user ID 0 only (EPERM). */
+#define UNIX64_SYS_SET_GROUPS 0x13e
+#define UNIX64_GROUPS_MAX 16
 #define UNIX64_PROT_READ 1
 #define UNIX64_PROT_WRITE 2
 #define UNIX64_PROT_EXEC 4
@@ -396,6 +409,15 @@ struct UNIX_SIGACTION64 {
 	uint32_t flags;
 };
 
+#define UNIX64_ID_REAL 0
+#define UNIX64_ID_EFFECTIVE 1
+#define UNIX64_ID_SAVED 2
+struct UNIX_CREDENTIALS64 {
+	uint32_t uid[3];
+	uint32_t gid[3];
+	uint32_t group_count;
+	uint32_t groups[UNIX64_GROUPS_MAX];
+};
 struct UNIX_TIMESPEC64 {
 	int64_t seconds;
 	int64_t nanoseconds;

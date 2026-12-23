@@ -70,9 +70,12 @@ static int initial_stack64(struct PROCESS_IMAGE64 *image, const struct EXEC_ARGS
 	random = execfn + path_size;
 	sp = (strings - words * 8) & ~(uintptr_t) 15;
 	if (sp < image->stack.base) { return -7; }
+	const struct UNIX_CREDENTIALS64 *user = credentials64_current();
 	uint64_t aux[][2] = {
 		{3, image->phdr}, {4, 56}, {5, image->phnum}, {6, USER_PAGE_SIZE64},
-		{7, 0}, {9, image->entry}, {11, 0}, {12, 0}, {13, 0}, {14, 0},
+		{7, 0}, {9, image->entry}, {11, user->uid[UNIX64_ID_REAL]},
+		{12, user->uid[UNIX64_ID_EFFECTIVE]}, {13, user->gid[UNIX64_ID_REAL]},
+		{14, user->gid[UNIX64_ID_EFFECTIVE]},
 		{16, 0}, {23, 0}, {25, random}, {26, 0}, {31, execfn}, {0, 0}
 	};
 
@@ -185,6 +188,10 @@ int process64_exec_commit64(struct PROCESS_IMAGE64 *next, struct TTY64 *tty)
 		process->thread.exited = 0;
 		process->thread.signals.blocked = process->exec_blocked;
 		signal64_exec(process);
+		process->credentials.uid[UNIX64_ID_SAVED] =
+			process->credentials.uid[UNIX64_ID_EFFECTIVE];
+		process->credentials.gid[UNIX64_ID_SAVED] =
+			process->credentials.gid[UNIX64_ID_EFFECTIVE];
 		process->execed = 1;
 		process->thread.initial_rsp = next->initial_rsp;
 		process->thread.initial_argc = 0;

@@ -1168,6 +1168,9 @@ int64_t process64_fork_user64(const void *frame, const void *fp)
 	status = process64_reserve_child(parent, &child);
 	if (status != 0) { return status; }
 	child->console = parent->console;
+	irq = platform_irq_save64();
+	child->credentials = parent->credentials;
+	platform_irq_restore64(irq);
 	signal64_fork(parent, child);
 	source = parent->memory; target = child->memory;
 	platform_user_capture64(&child->thread.fork_context, frame, fp, 1);
