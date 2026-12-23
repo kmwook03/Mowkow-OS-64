@@ -115,13 +115,18 @@ static void posix_signals64(void)
 
 	if (child == 0) {
 		if (setpgid(0, 0) != 0 || getpgrp() != getpid()) { _exit(1); }
+		sigemptyset(&set); sigaddset(&set, SIGUSR1);
+		(void) sigprocmask(SIG_BLOCK, &set, NULL);
 		(void) raise(SIGSTOP);
+		/* Its death would hide that it continued. */
+		(void) sigsuspend(&before);
 		abort();
 	}
 	REQUIRE(waitpid(child, &status, WUNTRACED) == child);
 	REQUIRE(WIFSTOPPED(status) && WSTOPSIG(status) == SIGSTOP);
 	REQUIRE(killpg(child, SIGCONT) == 0);
 	REQUIRE(waitpid(child, &status, WCONTINUED) == child && WIFCONTINUED(status));
+	REQUIRE(kill(child, SIGUSR1) == 0);
 	REQUIRE(waitpid(child, &status, 0) == child);
 	REQUIRE(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
 	REQUIRE(getsid(0) == getpid() && kill(child, 0) == -1 && errno == ESRCH);
