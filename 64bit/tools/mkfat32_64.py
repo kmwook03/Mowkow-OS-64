@@ -120,7 +120,7 @@ def validate_layout(
 
 validate_layout()
 
-# ext2 follows FAT directly; the kernel mounts it read-only on /mnt.
+# ext2 follows FAT directly; the kernel mounts it as "/" and FAT on /boot.
 EXT2_PARTITION_LBA = PARTITION_LBA + TOTAL_SECTORS
 EXT2_SECTORS = 65536
 EXT2_PARTITION_TYPE = 0x83
@@ -152,8 +152,10 @@ LFN_LAST = 0x40
 LFN_UNITS_PER_ENTRY = 13
 NT_LOWER_BASE = 0x08
 NT_LOWER_EXT = 0x10
-# Empty FAT root directories the kernel mounts tmpfs and ext2 on.
-MOUNT_DIRECTORIES = ("tmp", "mnt")
+# Empty FAT root directory for tmpfs when FAT is "/" for lack of a usable ext2.
+MOUNT_DIRECTORIES = ("tmp",)
+# Every ext2 root has these (docs/unix/storage.md); boot and tmp are mounted on.
+EXT2_DIRECTORIES = ("bin", "boot", "dev", "etc", "home", "tmp", "usr")
 
 
 def utf16_name_units(name: str) -> list[int]:
@@ -487,8 +489,10 @@ def mbr_sector(code: bytes) -> bytes:
 def ext2_partition(root: Path | None) -> bytes:
     """Format the ext2 partition in the kernel's accepted subset.
 
-    `root`, if given, is copied in by mke2fs -d. A fixed time and a cleared
-    UUID keep the bytes reproducible. Requires e2fsprogs.
+    `root`, if given, is copied in by mke2fs -d; debugfs then adds the missing
+    EXT2_DIRECTORIES, root-owned (-d would record this host's owner and ctime).
+    A fixed time and a cleared UUID keep the bytes reproducible. Requires
+    e2fsprogs.
     """
     with tempfile.TemporaryDirectory(prefix="mowkow-ext2-") as temporary:
         image = Path(temporary) / "ext2.img"
@@ -501,13 +505,23 @@ def ext2_partition(root: Path | None) -> bytes:
                    "-L", "MOWKOW_ROOT", "-F", str(image)]
         if root is not None:
             command[-2:-2] = ["-d", str(root)]
+        missing = [name for name in EXT2_DIRECTORIES
+                   if root is None or not (root / name).is_dir()]
+        script = Path(temporary) / "mkdir.cmd"
+        script.write_text("".join(f"mkdir /{name}\n" for name in missing))
+        environment = {**os.environ, "E2FSPROGS_FAKE_TIME": "1767225600"}
         try:
-            subprocess.run(command, check=True, capture_output=True, timeout=60,
-                           env={**os.environ, "E2FSPROGS_FAKE_TIME": "1767225600"})
+            subprocess.run(command, check=True, capture_output=True, timeout=60, env=environment)
+            made = subprocess.run(["debugfs", "-w", "-f", str(script), str(image)],
+                                  check=True, capture_output=True, timeout=60, env=environment)
         except FileNotFoundError:
-            raise SystemExit("mke2fs from e2fsprogs is required to build the image")
+            raise SystemExit("mke2fs and debugfs from e2fsprogs are required to build the image")
         except subprocess.CalledProcessError as error:
-            raise SystemExit("mke2fs failed: " + error.stderr.decode(errors="replace"))
+            raise SystemExit(f"{error.cmd[0]} failed: " + error.stderr.decode(errors="replace"))
+        # debugfs exits 0 even when a command fails; only its banner is expected.
+        errors = made.stderr.decode(errors="replace").splitlines()[1:]
+        if errors:
+            raise SystemExit("debugfs failed: " + "\n".join(errors))
         return image.read_bytes()
 
 

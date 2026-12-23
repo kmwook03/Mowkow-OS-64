@@ -657,8 +657,8 @@ static int test_vfs_fat_root64(void)
 	CHECK64(fd64_open_checked(&sub, "SUB", 5) == 0);
 	fd64_dir_at(&sub.dir, CACHE64_WRITE_META)->type = 0x10;
 	CHECK64(vfs_root64() == NULL);
-	CHECK64(vfs_fat_mount_root64() == 0);
-	CHECK64(vfs_fat_mount_root64() == -16);
+	CHECK64(vfs_fat_mount64("/") == 0);
+	CHECK64(vfs_fat_mount64("/") == -16);
 	root = vfs_root64();
 	CHECK64(root != NULL && root->identity == 1 && root->type == VFS_NODE_DIR64);
 	/* FAT names match case-insensitively; identity is the entry slot. */

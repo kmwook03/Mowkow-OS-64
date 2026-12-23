@@ -85,9 +85,9 @@ void init_memory64(void) { }
 size_t memman64_total(const struct MEMMAN64 *man) { (void) man; return 0x100000; }
 int block64_init(void) { return 0; }
 int fd64_init(void) { return 0; }
-int vfs_fat_mount_root64(void) { return 0; }
+int vfs_fat_mount64(const char *path) { (void) path; return 0; }
 int vfs_tmpfs_mount64(void) { return 0; }
-int vfs_ext2_mount64(void) { return 0; }
+int vfs_ext2_mount64(const char *path) { (void) path; return 0; }
 int fd64_open(struct FDHANDLE64 *file, const char *name)
 {
 	assert(strcmp(name, "H04.FNT") == 0);

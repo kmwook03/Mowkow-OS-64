@@ -130,6 +130,10 @@ int vfs_node_same64(const struct VFS_NODE64 *a, const struct VFS_NODE64 *b);
  */
 int vfs_mount64(struct VFS_MOUNT64 *mount, struct VFS_NODE64 *root,
 	struct VFS_NODE64 *covered);
+/* vfs_mount64() on the directory `path` names: "/" mounts the first root, any
+ * other path must resolve (EIO before "/" is mounted, else walk errors).
+ */
+int vfs_mount_at64(struct VFS_MOUNT64 *mount, struct VFS_NODE64 *root, const char *path);
 /* New reference to the root of "/", or NULL before it is mounted. */
 struct VFS_NODE64 *vfs_root64(void);
 /* Resolve a kernel-owned path from borrowed root/cwd references; absolute
@@ -185,25 +189,25 @@ int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char
  */
 int vfs_change_path64(struct VFS_NODE64 *cwd, unsigned int op, const char *text,
 	const char *target);
-/* Boot, after fd64_init(): mount the FAT32 root directory as "/". Entries are
+/* Boot, after fd64_init(): mount the FAT32 root directory on `path`. Entries are
  * reachable only in that root; lookups inside a FAT subdirectory are ENOTSUP
  * (".." of a root entry is the root). Names longer than FD64_NAME_MAX - 1
  * bytes are ENAMETOOLONG, other names FAT cannot store EINVAL. Node
  * exhaustion is ENFILE. FAT OFDs keep the default ops and no node.
  */
-int vfs_fat_mount_root64(void);
+int vfs_fat_mount64(const char *path);
 /* Boot, after "/" is mounted: mount the in-memory tmpfs on the "/tmp"
  * directory. Returns 0, walk errors (ENOENT without the directory) or
  * vfs_mount64() errors; the system runs without /tmp on failure.
  */
 int vfs_tmpfs_mount64(void);
-/* Boot, after vfs_tmpfs_mount64(): mount the first MBR slice of type 0x83
- * as ext2 on the "/mnt" directory. ENODEV without such a slice, EINVAL/
+/* Boot, after block64_init(): mount the first MBR slice of type 0x83 as ext2
+ * on `path`. ENODEV without such a slice, EINVAL/
  * ENOTSUP/EIO for a superblock outside the supported format, EBUSY when
  * mounted, else walk or vfs_mount64() errors. A cleanly unmounted volume is
  * marked dirty and mounted read-write; any other stays read-only (EROFS).
  */
-int vfs_ext2_mount64(void);
+int vfs_ext2_mount64(const char *path);
 /* Task context, at shutdown: mark a read-write ext2 clean, flush, and seal
  * it read-only. 0, also when it was never writable, or EIO (power must stay
  * on; the volume is left marked with errors for host fsck).

@@ -286,15 +286,5 @@ static int tmpfs_sync64(struct UNIX_FILE64 *file)
 
 int vfs_tmpfs_mount64(void)
 {
-	struct VFS_NODE64 *root = vfs_root64();
-	struct VFS_NODE64 *covered;
-	int status;
-
-	if (root == NULL) { return -5; }
-	status = vfs_walk64(root, root, "/tmp", &covered);
-	vfs_node_put64(root);
-	if (status != 0) { return status; }
-	status = vfs_mount64(&tmpfs_mount64, &tmpfs_root64, covered);
-	vfs_node_put64(covered);
-	return status;
+	return vfs_mount_at64(&tmpfs_mount64, &tmpfs_root64, "/tmp");
 }

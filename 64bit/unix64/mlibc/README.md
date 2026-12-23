@@ -39,8 +39,8 @@ bare-metal GCC의 fast integer types와 libc 정의를 맞춘다.
 갱신하거나 최신 mlibc sysdeps 인터페이스를 이 6.3.1 포트에 섞지 않는다.
 
 지원 범위는 단일 실행 흐름의 startup/exit, TLS/errno, allocation, console stdio,
-FAT root와 `/tmp` tmpfs, `/mnt` ext2 경로(`/`, `.`, `..` 해석) file 읽기·쓰기(O_CREAT·O_EXCL·O_TRUNC·O_APPEND),
-`/mnt`의 mkdir·rmdir·unlink·rename·link·remove(`unlinkat`은 AT_FDCWD만), fork/exec(VFS 경로, 디렉터리는 EACCES)/wait, 공유 OFD offset, stdio·FAT FD의
+ext2 `/`, FAT `/boot`, tmpfs `/tmp` 경로(`/`, `.`, `..` 해석) file 읽기·쓰기(O_CREAT·O_EXCL·O_TRUNC·O_APPEND),
+ext2의 mkdir·rmdir·unlink·rename·link·remove(`unlinkat`은 AT_FDCWD만), fork/exec(VFS 경로, 디렉터리는 EACCES)/wait, 공유 OFD offset, stdio·FAT FD의
 fcntl(F_DUPFD·F_DUPFD_CLOEXEC·F_GETFD·F_SETFD·F_GETFL·F_SETFL)·dup·dup2, chdir·getcwd·fchdir(항상 ENOTDIR/EBADF), FAT 파일 pread·pwrite·ftruncate·truncate·fsync·fdatasync·stat·fstat와 sync, PID, private futex와
 monotonic clock이다. syscall 실패는 positive errno와 성공 out parameter라는
 mlibc 계약으로 변환한다.

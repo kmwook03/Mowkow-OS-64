@@ -169,7 +169,7 @@ void aarch64_high_main(void)
 	int mouse_available;
 	int keyboard_available = 1;
 	int mouse_status;
-	int status;
+	int status, ext2;
 
 	arch64_mmu_finish_high();
 	arch64_cpu_init();
@@ -222,24 +222,24 @@ void aarch64_high_main(void)
 		arch64_dbg_puts("\n");
 		arch64_panic_blink(7);
 	}
-	status = vfs_fat_mount_root64();
+	ext2 = vfs_ext2_mount64("/");
+	if (ext2 != 0) {
+		/* A card without a usable 0x83 slice keeps FAT as "/". */
+		arch64_dbg_puts("M4a: ext2 not mounted, FAT is /, status=");
+		aarch64_boot_log_hex64((uint32_t) ext2);
+		arch64_dbg_puts("\n");
+	}
+	status = vfs_fat_mount64(ext2 == 0 ? "/boot" : "/");
 	if (status != 0) {
-		arch64_dbg_puts("M4a: VFS root mount failed, status=");
+		arch64_dbg_puts("M4a: FAT VFS mount failed, status=");
 		aarch64_boot_log_hex64((uint32_t) status);
 		arch64_dbg_puts("\n");
-		arch64_panic_blink(7);
+		if (ext2 != 0) { arch64_panic_blink(7); }
 	}
 	status = vfs_tmpfs_mount64();
 	if (status != 0) {
-		/* An SD card without a FAT "tmp" directory boots without /tmp. */
+		/* A "/" without a "tmp" directory boots without /tmp. */
 		arch64_dbg_puts("M4a: tmpfs not mounted on /tmp, status=");
-		aarch64_boot_log_hex64((uint32_t) status);
-		arch64_dbg_puts("\n");
-	}
-	status = vfs_ext2_mount64();
-	if (status != 0) {
-		/* ext2 is optional until it becomes "/": a card may have no 0x83 slice. */
-		arch64_dbg_puts("M4a: ext2 not mounted on /mnt, status=");
 		aarch64_boot_log_hex64((uint32_t) status);
 		arch64_dbg_puts("\n");
 	}

@@ -86,9 +86,9 @@ static int fat_stat64(struct VFS_NODE64 *node, struct FILE_INFO64 *info)
 	return fd64_stat_checked(&handle, NULL, info);
 }
 
-int vfs_fat_mount_root64(void)
+int vfs_fat_mount64(const char *path)
 {
-	return vfs_mount64(&fat_mount64, &fat_root64.node, NULL);
+	return vfs_mount_at64(&fat_mount64, &fat_root64.node, path);
 }
 
 /* The reserved OFD already carries the FAT ops; only the handle changes. */

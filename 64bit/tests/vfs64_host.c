@@ -164,6 +164,7 @@ static int test_mount_rules64(void)
 	root_b64 = make64(&mount_b64, &tree_b64[0]);
 	mnt = make64(&mount_a64, &tree_a64[3]);
 	file = make64(&mount_a64, &tree_a64[4]);
+	CHECK64(vfs_mount_at64(&mount_b64, root_b64, "/mnt") == -5);
 	/* B cannot cover a directory of a tree that is not mounted yet. */
 	CHECK64(vfs_mount64(&mount_b64, root_b64, mnt) == -22);
 	CHECK64(vfs_mount64(&mount_a64, root_b64, NULL) == -22);
@@ -174,6 +175,9 @@ static int test_mount_rules64(void)
 	CHECK64(vfs_mount64(&mount_b64, root_b64, NULL) == -16);
 	CHECK64(vfs_mount64(&mount_b64, root_b64, file) == -20);
 	CHECK64(vfs_mount64(&mount_b64, root_b64, root_a64) == -16);
+	CHECK64(vfs_mount_at64(&mount_b64, root_b64, "/missing") == -2);
+	CHECK64(vfs_mount_at64(&mount_b64, root_b64, "/file") == -20);
+	CHECK64(vfs_mount_at64(&mount_b64, root_b64, "/") == -16);
 	CHECK64(vfs_mount64(&mount_b64, root_b64, mnt) == 0);
 	CHECK64(mnt->references == 2 && root_b64->references == 2);
 	/* Busy by identity: another node for /mnt is still covered. */
