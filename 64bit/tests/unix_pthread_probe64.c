@@ -3,8 +3,10 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <poll.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <semaphore.h>
 #include <signal.h>
 #include <stdint.h>
@@ -869,15 +871,46 @@ static void streams64(void)
 	for (int i = 0; i < 4; i++) { EXPECT(pthread_join(threads[i], NULL), 0); }
 }
 
+/* Each looks up its own user, over and over, in the same file. */
+static void *looks_up64(void *argument)
+{
+	int last = argument != NULL;
+	const char *name = last ? "last" : "root";
+	struct passwd user, *found;
+	struct group group, *team;
+	char room[256];
+
+	for (int i = 0; i < 100; i++) {
+		EXPECT(getpwnam_r(name, &user, room, sizeof(room), &found), 0);
+		REQUIRE(found == &user && user.pw_uid == (last ? 1004U : 0U));
+		REQUIRE(strcmp(user.pw_name, name) == 0);
+		EXPECT(getgrgid_r(last ? 2000 : 0, &group, room, sizeof(room), &team), 0);
+		REQUIRE(team == &group && strcmp(group.gr_name, last ? "team" : "root") == 0);
+	}
+	return NULL;
+}
+
+static void accounts64(void)
+{
+	pthread_t threads[4];
+
+	for (intptr_t i = 0; i < 4; i++) {
+		EXPECT(pthread_create(&threads[i], NULL, looks_up64, (void *) (i & 1)), 0);
+	}
+	for (int i = 0; i < 4; i++) { EXPECT(pthread_join(threads[i], NULL), 0); }
+}
+
 int main(void)
 {
 	static void (*const parts[])(void) = {
 		lifetimes64, mutexes64, conditions64, semaphores64, readers64, keys64,
 		processes64, cancellation64, shared_memory64, streams64,
+		accounts64,
 	};
 	static const char *const names[] = {
 		"lifetimes", "mutexes", "conditions", "semaphores", "readers", "keys",
 		"processes", "cancellation", "memory", "streams",
+		"accounts",
 	};
 
 	EXPECT(sem_init(&gate64, 0, 0), 0);
