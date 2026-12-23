@@ -8,6 +8,7 @@
 #include <asmfunc64.h>
 #include <int64.h>
 #include <mtask64.h>
+#include <rtc64.h>
 #include <timer64.h>
 #include <unix_wait64.h>
 
@@ -141,6 +142,7 @@ void init_pit64(struct FIFO64 *fifo)
 	io_out8(PIT_CNT0, 0x2e);        /* 높은 바이트 */
 	timerctl64.count = 0;
 	timerctl64.fifo = fifo;
+	unix_clock_start64(rtc64_seconds());
 }
 
 void inthandler20_64(void)

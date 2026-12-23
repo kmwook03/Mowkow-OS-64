@@ -253,6 +253,10 @@ int64_t signal64_kill_thread(int64_t tid, uint64_t number)
 	return signal_call64((uint64_t) tid, number, 8);
 }
 int64_t signal64_pending(void) { return signal_call64(0, 0, 9); }
+int64_t signal64_itimer(const void *input, void *output)
+{
+	return signal_call64((uintptr_t) input, (uintptr_t) output, 14);
+}
 int64_t process64_thread_user64(const void *frame, const void *fp, uintptr_t entry,
 	uintptr_t stack, uintptr_t tls, uintptr_t argument)
 {
@@ -1256,6 +1260,11 @@ static int test_unix_wait64(void)
 	memcpy(&time, user_buffer + 16, sizeof(time));
 	CHECK64(time.seconds == 12 && time.nanoseconds == 340000000);
 	CHECK64((int64_t) call64(UNIX64_SYS_CLOCK_GET, UINT64_MAX, 0, 0, 0, 0) == -14);
+	unix_clock_start64(1000);
+	CHECK64(call64(UNIX64_SYS_CLOCK_GET, timeout, UNIX64_CLOCK_REALTIME, 0, 0, 0) == 0);
+	memcpy(&time, user_buffer + 16, sizeof(time));
+	CHECK64(time.seconds == 1012 && time.nanoseconds == 340000000);
+	CHECK64((int64_t) call64(UNIX64_SYS_CLOCK_GET, timeout, 2, 0, 0, 0) == -22);
 	return 0;
 }
 
@@ -2085,6 +2094,7 @@ static int test_unix_signals64(void)
 		{UNIX64_SYS_GETSID, {11, 0, 7}}, {UNIX64_SYS_THREAD_KILL, {11, 22, 8}},
 		{UNIX64_SYS_SIGPENDING, {0, 0, 9}}, {UNIX64_SYS_MMAP, {11, 22, 11}},
 		{UNIX64_SYS_MUNMAP, {11, 22, 12}}, {UNIX64_SYS_MPROTECT, {11, 22, 13}},
+		{UNIX64_SYS_ITIMER, {11, 22, 14}},
 	};
 
 	reset64();

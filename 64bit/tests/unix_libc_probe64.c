@@ -17,6 +17,7 @@
 #include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -234,6 +235,45 @@ static int64_t elapsed64(const struct timespec *start)
 
 	REQUIRE(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
 	return (now.tv_sec - start->tv_sec) * 1000 + (now.tv_nsec - start->tv_nsec) / 1000000;
+}
+
+static void clocks64(void)
+{
+	const struct itimerval often = {{0, 20000}, {0, 50000}}, off = {{0, 0}, {0, 0}};
+	struct sigaction action = {.sa_handler = catch64};
+	struct timespec resolution, start;
+	struct timeval now;
+	struct itimerval left;
+	int status;
+	pid_t child;
+
+	/* The host compares this with its own clock. */
+	REQUIRE(gettimeofday(&now, NULL) == 0 && labs(time(NULL) - now.tv_sec) <= 1);
+	printf("libc %d: TIME %ld\n", identifier, (long) now.tv_sec);
+	REQUIRE(clock_getres(CLOCK_REALTIME, &resolution) == 0 && resolution.tv_nsec == 10000000);
+	REQUIRE(sigemptyset(&action.sa_mask) == 0 && sigaction(SIGALRM, &action, NULL) == 0);
+	REQUIRE(alarm(5) == 0 && alarm(1) == 5);
+	REQUIRE(clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+	caught64 = 0;
+	REQUIRE(sleep(3) == 1 && caught64 == SIGALRM && elapsed64(&start) >= 1000);
+	REQUIRE(alarm(0) == 0);
+	REQUIRE(clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+	REQUIRE(setitimer(ITIMER_REAL, &often, NULL) == 0);
+	for (int i = 0; i < 4; i++) { REQUIRE(pause() == -1 && errno == EINTR); }
+	REQUIRE(elapsed64(&start) >= 110 && getitimer(ITIMER_REAL, &left) == 0);
+	REQUIRE(left.it_interval.tv_usec == 20000 && left.it_value.tv_usec > 0);
+	child = fork();
+	if (child == 0) { _exit(getitimer(ITIMER_REAL, &left) != 0 || left.it_value.tv_usec != 0); }
+	REQUIRE(setitimer(ITIMER_REAL, &off, NULL) == 0);
+	REQUIRE(waitpid(child, &status, 0) == child && status == 0);
+	REQUIRE(setitimer(ITIMER_VIRTUAL, &off, NULL) == -1 && errno == EINVAL);
+	child = fork();
+	if (child == 0) {
+		REQUIRE(signal(SIGALRM, SIG_DFL) != SIG_ERR);
+		(void) alarm(1);
+		for (;;) { (void) pause(); }
+	}
+	REQUIRE(waitpid(child, &status, 0) == child && WTERMSIG(status) == SIGALRM);
 }
 
 static void waits64(void)
@@ -715,6 +755,7 @@ int main(int argc, char **argv)
 	posix_signals64();
 	terminal64();
 	pseudo64();
+	clocks64();
 	waits64();
 	fork_probe64();
 	REQUIRE(atexit(finished) == 0);

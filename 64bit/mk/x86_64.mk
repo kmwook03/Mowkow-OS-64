@@ -39,6 +39,7 @@ X64_PLATFORM_C_SRCS = \
 	$(SRC64_DIR)/drivers/mouse64.c \
 	$(SRC64_DIR)/drivers/pci64.c \
 	$(SRC64_DIR)/drivers/timer64.c \
+	$(SRC64_DIR)/drivers/rtc64.c \
 	$(SRC64_DIR)/kernel/dsctbl64.c \
 	$(SRC64_DIR)/kernel/kernel64.c
 KERNEL64_C_SRCS = $(COMMON64_C_SRCS) $(X64_PLATFORM_C_SRCS)

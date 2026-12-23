@@ -423,7 +423,8 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_GETSID: return job64_getsid((int64_t) a0);
 	case UNIX64_SYS_FUTEX_WAIT: return unix_futex_wait64(a0, (int32_t) a1, a2);
 	case UNIX64_SYS_FUTEX_WAKE: return unix_futex_wake64(a0);
-	case UNIX64_SYS_CLOCK_GET: return unix_clock_get64(a0);
+	case UNIX64_SYS_CLOCK_GET: return unix_clock_get64(a0, a1);
+	case UNIX64_SYS_ITIMER: return signal64_itimer((const void *) a0, (void *) a1);
 	case UNIX64_SYS_GETPID: return process->pid;
 	case UNIX64_SYS_GETPPID: return process->parent_pid;
 	case UNIX64_SYS_WAITPID: return process64_wait_user64((int64_t) a0, (void *) a1, a2);

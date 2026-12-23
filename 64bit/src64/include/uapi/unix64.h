@@ -38,7 +38,12 @@
 #define UNIX64_SYS_ISATTY 0x10e      /* fd -> 0 or negative errno */
 #define UNIX64_SYS_FUTEX_WAIT 0x10f  /* private int32 address, value, relative timespec */
 #define UNIX64_SYS_FUTEX_WAKE 0x110  /* private int32 address -> number woken */
-#define UNIX64_SYS_CLOCK_GET 0x111   /* monotonic timespec output, 10-ms resolution */
+/* timespec output, UNIX64_CLOCK_* -> 0, 10-ms resolution. Wall time is UTC as
+ * the RTC had it at boot; without an RTC it starts at 1970.
+ */
+#define UNIX64_SYS_CLOCK_GET 0x111
+#define UNIX64_CLOCK_MONOTONIC 0
+#define UNIX64_CLOCK_REALTIME 1
 /* A1 internal signal 32. Not POSIX sigaction/kill/job control.
  * SET(handler, restorer), zero/zero disables; RAISE() calls handler(32).
  * Blocked while its handler runs; nested RAISE returns EBUSY. RETURN() is
@@ -169,6 +174,11 @@
 #define UNIX64_SYS_MMAP 0x137
 #define UNIX64_SYS_MUNMAP 0x138      /* address, length -> 0; holes are fine */
 #define UNIX64_SYS_MPROTECT 0x139    /* address, length, PROT_* -> 0; ENOMEM for a hole */
+/* struct UNIX_ITIMER64 *new or 0, *old or 0 -> 0. SIGALRM goes to the process
+ * after `value` and then every `interval`, never early; a zero value stops it.
+ * `old` is what was left. Exec keeps the timer, a forked child has none.
+ */
+#define UNIX64_SYS_ITIMER 0x13a
 #define UNIX64_PROT_READ 1
 #define UNIX64_PROT_WRITE 2
 #define UNIX64_PROT_EXEC 4
@@ -375,6 +385,11 @@ struct UNIX_SIGACTION64 {
 struct UNIX_TIMESPEC64 {
 	int64_t seconds;
 	int64_t nanoseconds;
+};
+
+struct UNIX_ITIMER64 {
+	struct UNIX_TIMESPEC64 interval;
+	struct UNIX_TIMESPEC64 value;
 };
 
 struct UNIX_STAT64 {

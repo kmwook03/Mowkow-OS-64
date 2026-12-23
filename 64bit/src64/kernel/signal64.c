@@ -10,6 +10,7 @@
 #include <mtask64.h>
 #include <process64.h>
 #include <signal64.h>
+#include <unix_wait64.h>
 #include <user_access64.h>
 
 #define BIT64(name) SIGNAL_BIT64(UNIX64_SIG##name)
@@ -105,6 +106,7 @@ void signal64_fork(const struct PROCESS64 *parent, struct PROCESS64 *child)
 	child->signals = parent->signals;
 	child->thread.signals = process64_current_thread()->signals;
 	child->signals.pending = child->thread.signals.pending = 0;
+	child->signals.alarm_duration = child->signals.alarm_interval = 0;
 	platform_irq_restore64(irq);
 }
 
@@ -455,6 +457,64 @@ int64_t signal64_action(uint64_t number, const void *input, void *output)
 		platform_irq_restore64(irq);
 	}
 	return 0;
+}
+
+void signal64_tick64(void)
+{
+	uint64_t irq = platform_irq_save64();
+
+	for (size_t i = 0; i < PROCESS64_MAX - 1; i++) {
+		struct PROCESS64 *process = process64_slot64(i);
+		struct PROCESS64_SIGNALS *signals;
+
+		if (!alive64(process)) { continue; }
+		signals = &process->signals;
+		if (signals->alarm_duration == 0 ||
+			unix_ticks64() - signals->alarm_start < signals->alarm_duration) { continue; }
+		signals->alarm_start = unix_ticks64();
+		signals->alarm_duration = signals->alarm_interval;
+		signal64_send(process, UNIX64_SIGALRM);
+	}
+	platform_irq_restore64(irq);
+}
+
+static struct UNIX_TIMESPEC64 ticks_time64(uint64_t ticks)
+{
+	return (struct UNIX_TIMESPEC64) {
+		(int64_t) (ticks / 100), (int64_t) (ticks % 100 * UNIX_TICK_NS64)
+	};
+}
+
+int64_t signal64_itimer(const void *input, void *output)
+{
+	struct PROCESS64_SIGNALS *signals = &process64_current()->signals;
+	struct UNIX_ITIMER64 wire;
+	uint64_t duration = 0, interval = 0, left, irq;
+
+	if (input != NULL) {
+		if (copy_from_user64(&wire, input, sizeof(wire)) != 0) { return -14; }
+		if (unix_time_ticks64(&wire.value, &duration) != 0 ||
+			unix_time_ticks64(&wire.interval, &interval) != 0) { return -22; }
+		/* The current tick is partly over; it does not count. */
+		if (duration != 0) { duration++; }
+	}
+	irq = platform_irq_save64();
+	left = signals->alarm_duration;
+	if (left != 0) {
+		uint64_t gone = unix_ticks64() - signals->alarm_start;
+
+		/* Without that extra tick, but never zero while it runs. */
+		left = left > gone + 1 ? left - gone - 1 : 1;
+	}
+	wire.value = ticks_time64(left);
+	wire.interval = ticks_time64(signals->alarm_interval);
+	if (input != NULL) {
+		signals->alarm_start = unix_ticks64();
+		signals->alarm_duration = duration;
+		signals->alarm_interval = interval;
+	}
+	platform_irq_restore64(irq);
+	return output != NULL && copy_to_user64(output, &wire, sizeof(wire)) != 0 ? -14 : 0;
 }
 
 int64_t signal64_pending(void)

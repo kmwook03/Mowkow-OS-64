@@ -1281,6 +1281,7 @@ void process64_wake_tick64(void)
 {
 	uint64_t irq = platform_irq_save64();
 
+	signal64_tick64();
 	for (size_t i = 0; i < THREAD64_SLOTS; i++) {
 		struct PROCESS_THREAD64 *thread = process64_thread_slot64(i);
 

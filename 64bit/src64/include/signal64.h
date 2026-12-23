@@ -38,6 +38,10 @@ struct PROCESS64_SIGNALS {
 	uint32_t pending;
 	/* Derived from actions: these are dropped when sent. */
 	uint32_t ignored;
+	/* ITIMER in ticks; no duration, no timer. */
+	uint64_t alarm_start;
+	uint64_t alarm_duration;
+	uint64_t alarm_interval;
 	struct SIGNAL_ACTION64 actions[SIGNAL_COUNT64];
 };
 
@@ -69,6 +73,8 @@ void signal64_exec(struct PROCESS64 *process);
 void signal64_send(struct PROCESS64 *process, unsigned int number);
 /* The same to one thread. */
 void signal64_send_thread(struct PROCESS_THREAD64 *thread, unsigned int number);
+/* Every tick: SIGALRM for the timers that ran out. */
+void signal64_tick64(void);
 /* 0, or -ESRCH if no process is in the group. number 0 only looks. */
 int signal64_send_group(uint32_t pgid, unsigned int number);
 /* The child stopped, continued (job != 0) or died: SIGCHLD and wake wait. */
@@ -90,6 +96,7 @@ void signal64_interrupted(uint64_t number, uint64_t argument);
 /* Syscalls; results are 0, a mask, an ID or a negative errno. */
 int64_t signal64_action(uint64_t number, const void *action, void *old);
 int64_t signal64_mask(uint64_t how, uint64_t mask);
+int64_t signal64_itimer(const void *input, void *output);
 int64_t signal64_suspend(uint64_t mask);
 /* Block `mask` for the time of a wait. After EINTR the return to user mode
  * takes it back, otherwise signal64_mask_end64() does.
