@@ -72,6 +72,7 @@ help :
 	@echo "    make test64-nano-storage[-ahci]  일회용 이미지 nano 저장 검증"
 	@echo "    make test64-shutdown[-ahci]  시스템 종료·재부팅 파일 보존 검사"
 	@echo "    make test64-ext2[-ahci]      ext2 재부팅 확인·디스크 오류 주입 검사"
+	@echo "    make test64-ipc[-ahci]       파이프·다단 실행·대기 중 창 닫기 검사"
 	@echo ""
 	@echo "  그 밖에"
 	@echo "    make info       찾아낸 소스와 앱 목록 보기"
@@ -116,6 +117,14 @@ test64-ext2 : $(IMG64_FILE) unix64-sdk
 
 test64-ext2-ahci : $(IMG64_FILE) unix64-sdk
 	$(PYTHON) $(TOOL64PATH)/ext2_regression64.py --ahci $(if $(EXT2_LOG64),--log $(EXT2_LOG64))
+
+# Pipes between forked and exec'd processes, and closing one that waits.
+.PHONY : test64-ipc test64-ipc-ahci
+test64-ipc : $(IMG64_FILE) unix64-sdk
+	$(PYTHON) $(TOOL64PATH)/ipc_regression64.py $(if $(IPC_LOG64),--log $(IPC_LOG64))
+
+test64-ipc-ahci : $(IMG64_FILE) unix64-sdk
+	$(PYTHON) $(TOOL64PATH)/ipc_regression64.py --ahci $(if $(IPC_LOG64),--log $(IPC_LOG64))
 
 # Concurrent private processes, user-copy boundaries and isolated protection faults.
 .PHONY : test64-process test64-process-ahci

@@ -277,6 +277,16 @@ int main(int argc, char **argv)
 	REQUIRE(read(fd, buffer, sizeof(buffer)) == 6 && memcmp(buffer, "input\n", 6) == 0);
 	REQUIRE(close(fd) == 0);
 	REQUIRE(read(fd, buffer, 1) == -1 && errno == EBADF);
+	int ends[2];
+	struct stat info, other;
+
+	REQUIRE(pipe(ends) == 0 && fcntl(ends[0], F_GETFD) == 0);
+	REQUIRE(fstat(ends[0], &info) == 0 && S_ISFIFO(info.st_mode));
+	REQUIRE(write(ends[1], "pipe", 4) == 4 && read(ends[0], buffer, 9) == 4);
+	REQUIRE(fcntl(ends[0], F_SETFL, O_NONBLOCK) == 0);
+	REQUIRE(read(ends[0], buffer, 1) == -1 && errno == EAGAIN);
+	REQUIRE(lseek(ends[0], 0, SEEK_CUR) == -1 && errno == ESPIPE);
+	REQUIRE(close(ends[1]) == 0 && read(ends[0], buffer, 1) == 0 && close(ends[0]) == 0);
 	REQUIRE(isatty(0) && isatty(1) && isatty(2));
 	FILE *stream = fopen("libc.txt", "r");
 
@@ -341,8 +351,6 @@ int main(int argc, char **argv)
 	REQUIRE(pread(fd, buffer, 1, 0) == -1 && errno == EBADF && close(fd) == 0);
 	REQUIRE(pread(0, buffer, 1, 0) == -1 && errno == ESPIPE);
 	/* stat/fstat translate FAT metadata; dirfds wait for the VFS. */
-	struct stat info, other;
-
 	fd = open("libc.out", O_RDONLY);
 	REQUIRE(fd >= 0 && fstat(fd, &info) == 0 && stat("libc.out", &other) == 0);
 	REQUIRE(S_ISREG(info.st_mode) && (info.st_mode & 0777) == 0644 && info.st_size == 3);

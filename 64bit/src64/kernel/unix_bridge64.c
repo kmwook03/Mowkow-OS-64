@@ -86,7 +86,8 @@ static void unix_stat_fill64(struct UNIX_STAT64 *wire, const struct FILE_INFO64 
 	wire->size = info->size64;
 	wire->blocks = ((int64_t) info->size64 + 511) / 512;
 	wire->mode = info->flags64 & FILE_DIRECTORY64 ? UNIX64_S_IFDIR | 0755 :
-		info->flags64 & FILE_DEVICE64 ? UNIX64_S_IFCHR | 0666 : UNIX64_S_IFREG | 0644;
+		info->flags64 & FILE_DEVICE64 ? UNIX64_S_IFCHR | 0666 :
+		info->flags64 & FILE_PIPE64 ? UNIX64_S_IFIFO | 0600 : UNIX64_S_IFREG | 0644;
 	if (info->flags64 & FILE_DEVICE64) { wire->special_device = wire->inode; }
 	if (info->flags64 & FILE_READONLY64) { wire->mode &= ~0222U; }
 	wire->block_size = 512;
@@ -236,6 +237,29 @@ static int64_t unix_open64(struct PROCESS64 *process, const char *path, uint64_t
 	return status != 0 ? status : fd;
 }
 
+/* The lease proves the output writable before any descriptor exists. */
+static int64_t unix_pipe64(struct PROCESS64 *process, void *output, uint64_t flags)
+{
+	struct USER_ACCESS64 access = {0};
+	int fds[2];
+	int32_t wire[2];
+	int status;
+
+	if (flags & ~(uint64_t) (UNIX64_PIPE_CLOEXEC | UNIX64_PIPE_NONBLOCK)) { return -22; }
+	status = user_access_begin64(&access, output, sizeof(wire), USER_WRITE64);
+	if (status != 0) { return status; }
+	status = process_file_pipe64(process,
+		flags & UNIX64_PIPE_NONBLOCK ? PROCESS_FILE_NONBLOCK64 : 0,
+		!!(flags & UNIX64_PIPE_CLOEXEC), fds);
+	if (status == 0) {
+		wire[0] = fds[0];
+		wire[1] = fds[1];
+		status = copy_to_user_access64(&access, wire, sizeof(wire));
+	}
+	user_access_end64(&access);
+	return status;
+}
+
 static int64_t unix_anon64(struct PROCESS_IMAGE64 *memory,
 	uint64_t pointer, uint64_t size, int freeing)
 {
@@ -305,6 +329,7 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 		return unix_change64(process, VFS_RENAME64, (const char *) a0, (const char *) a1);
 	case UNIX64_SYS_LINK:
 		return unix_change64(process, VFS_LINK64, (const char *) a0, (const char *) a1);
+	case UNIX64_SYS_PIPE: return unix_pipe64(process, (void *) a0, a1);
 	case UNIX64_SYS_DUP2:
 		if (!valid_fd64(process, a0) || a1 >= PROCESS64_MAX_FILES) { return -9; }
 		status = process_file_dup264(process, (int) a0, (int) a1);

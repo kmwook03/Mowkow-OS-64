@@ -43,7 +43,7 @@ static int validate_filename_utf864(const char *name, size_t length)
 static struct FDHANDLE64 *syscall_file64(struct PROCESS64 *process, uint64_t fd)
 {
 	/* Legacy file-only calls never reach console streams, even duplicated,
-	 * nor node-backed files, whose FAT handle is unused.
+	 * nor pipes and node-backed files, whose FAT handle is unused.
 	 */
 	if (fd < 3 || fd >= PROCESS64_MAX_FILES || process->files[fd].used == 0 ||
 		process_file_tty64(&process->files[fd])) {
@@ -51,7 +51,8 @@ static struct FDHANDLE64 *syscall_file64(struct PROCESS64 *process, uint64_t fd)
 	}
 	struct UNIX_FILE64 *shared = process->files[fd].shared;
 
-	return shared != NULL && shared->node == NULL ? &shared->handle : NULL;
+	return shared != NULL && shared->node == NULL && shared->pipe == NULL ?
+		&shared->handle : NULL;
 }
 
 static int syscall_open64(struct PROCESS64 *process, const char *path, uint64_t flags)

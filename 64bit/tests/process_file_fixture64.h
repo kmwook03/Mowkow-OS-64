@@ -21,9 +21,14 @@ static void file_duplicates64(void)
 	assert(process_file_dup64(&process, 3, 6, 1, &fd) == 0 && fd == 6);
 	assert(process.files[6].cloexec);
 	assert(process_file_dup64(&process, 3, 3, 0, &fd) == 0 && fd == 5);
-	assert(process_file_dup64(&process, 3, 3, 0, &fd) == 0 && fd == 7);
+	for (int next = 7; next < PROCESS64_MAX_FILES; next++) {
+		assert(process_file_dup64(&process, 3, 3, 0, &fd) == 0 && fd == next);
+	}
 	fd = 99;
 	assert(process_file_dup64(&process, 3, 3, 0, &fd) == -24 && fd == 99);
+	for (int next = 8; next < PROCESS64_MAX_FILES; next++) {
+		assert(process_fd_close64(&process, next) == 0);
+	}
 	assert(shared->references == 5);
 	process_files_close64(&process, 1);
 	assert(!process.files[3].used && !process.files[6].used);

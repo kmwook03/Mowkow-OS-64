@@ -668,7 +668,11 @@ int process64_run_prepared(struct PROCESS64 *process)
 	process_reparent64(process);
 	platform_irq_restore64(irq);
 	process_wake_parent64(1);
-	if (process->fork_task != NULL) { return 0; }
+	if (process->fork_task != NULL) {
+		/* Not left to collect: a pipe's other end may be waiting for it. */
+		process_files_close64(process, 0);
+		return 0;
+	}
 	console64_set_raw_con(process->console, 0);
 	process_files_close64(process, 0);
 	if (process_finish64(process) != 0) {
@@ -962,6 +966,38 @@ int process64_signal_user64(uint64_t number, void *frame, void *fp)
 int process64_signal_pending64(const struct PROCESS64 *process)
 {
 	return process != NULL && process->signal_pending && !process->signal_active;
+}
+
+int process64_wait_on64(const void *channel)
+{
+	struct PROCESS64 *process = process64_current();
+	struct TASK64 *task = task_now64();
+	int status;
+
+	if (process == NULL || channel == NULL) { return -22; }
+	if (console64_close_requested(process->console) || process64_signal_pending64(process)) {
+		return -4;
+	}
+	/* IRQs stay off from the caller's check to the switch: no lost wake. */
+	process->channel = channel;
+	status = task_sleep_prepare64(task);
+	if (status == 0) { status = task_sleep_commit64(task); }
+	process->channel = NULL;
+	return status;
+}
+
+void process64_wake_on64(const void *channel)
+{
+	uint64_t irq = platform_irq_save64();
+
+	for (size_t i = 0; i < PROCESS64_MAX - 1; i++) {
+		struct PROCESS64 *process = &process_table[i];
+
+		if (process->channel == channel && process->thread.task != NULL) {
+			(void) task_run64(process->thread.task, -1, 0);
+		}
+	}
+	platform_irq_restore64(irq);
 }
 
 void process64_wake_tick64(void)

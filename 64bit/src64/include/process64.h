@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include <vfs64.h>
 
-#define PROCESS64_MAX_FILES 8
+#define PROCESS64_MAX_FILES 32
 #define PROCESS64_MAX_ARGS 8
 /* Includes the terminating NUL; MAX_ARGS includes argv[0] when present. */
 #define PROCESS64_CMDLINE_MAX 1024U
@@ -97,6 +97,8 @@ struct PROCESS64 {
 	uint32_t pid;
 	uint32_t parent_pid;
 	struct TASK64 *waiter;
+	/* What process64_wait_on64() sleeps on, else NULL. */
+	const void *channel;
 	int started;
 	int orphan;
 	int auto_reap;
@@ -143,6 +145,14 @@ int process64_signal_send64(int64_t pid);
 int process64_signal_pending64(const struct PROCESS64 *process);
 /* IRQ-off native return only: deliver after kernel continuations unwind. */
 int process64_native_return64(void *frame, void *fp);
+/* Sleep until process64_wake_on64(channel). The caller holds irq-save, has
+ * just found its condition false, and checks it again afterwards: wakes may be
+ * spurious. Returns 0 with IRQs still off, or -EINTR without sleeping when a
+ * signal or a console close is pending. Current process, task context.
+ */
+int process64_wait_on64(const void *channel);
+/* Wake every process sleeping on channel. IRQ-safe, never sleeps. */
+void process64_wake_on64(const void *channel);
 /* IRQ-safe retry of internal-signal/close wakes for fork runners and waiters. */
 void process64_wake_tick64(void);
 

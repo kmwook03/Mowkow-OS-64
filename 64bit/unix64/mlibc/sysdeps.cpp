@@ -128,6 +128,18 @@ int sys_dup(int fd, int flags, int *newfd)
 	return error;
 }
 
+int sys_pipe(int *fds, int flags)
+{
+	int32_t wire[2];
+
+	if (flags & ~(O_CLOEXEC | O_NONBLOCK)) { return EINVAL; }
+	int error = unix64_result_errno(call(UNIX64_SYS_PIPE, (uintptr_t) wire,
+		((flags & O_CLOEXEC) ? UNIX64_PIPE_CLOEXEC : 0) |
+		((flags & O_NONBLOCK) ? UNIX64_PIPE_NONBLOCK : 0)));
+	if (!error) { fds[0] = wire[0]; fds[1] = wire[1]; }
+	return error;
+}
+
 int sys_dup2(int fd, int flags, int newfd)
 {
 	if (flags) { return EINVAL; }
@@ -210,6 +222,7 @@ int sys_stat(fsfd_target target, int fd, const char *path, int flags, struct sta
 	out->st_ino = wire.inode;
 	out->st_nlink = wire.links;
 	out->st_mode = (type == UNIX64_S_IFDIR ? S_IFDIR : type == UNIX64_S_IFCHR ? S_IFCHR :
+		type == UNIX64_S_IFIFO ? S_IFIFO :
 		type == UNIX64_S_IFREG ? S_IFREG : 0) | (wire.mode & 07777);
 	out->st_uid = wire.uid;
 	out->st_gid = wire.gid;
