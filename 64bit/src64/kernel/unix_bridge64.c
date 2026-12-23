@@ -401,7 +401,8 @@ static int64_t file_call64(struct PROCESS64 *process, struct PROCESS64_FILE *fil
 }
 
 int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
-	uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3)
+	uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
+	uint64_t a5)
 {
 	struct PROCESS64_FILE held = {0};
 	int64_t result;
@@ -479,9 +480,10 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 		return process_file_set_cloexec64(process, (int) a0, !!(a2 & UNIX64_FD_CLOEXEC));
 	case UNIX64_SYS_ANON_ALLOC: return unix_anon64(process->memory, 0, a0, 0);
 	case UNIX64_SYS_ANON_FREE: return unix_anon64(process->memory, a0, a1, 1);
-	case UNIX64_SYS_MMAP: return unix_mmap64(process, a0, a1, a2, a3);
+	case UNIX64_SYS_MMAP: return unix_mmap64(process, a0, a1, a2, a3, a4, a5);
 	case UNIX64_SYS_MUNMAP: return unix_munmap64(process, a0, a1);
 	case UNIX64_SYS_MPROTECT: return unix_mprotect64(process, a0, a1, a2);
+	case UNIX64_SYS_MSYNC: return unix_msync64(process, a0, a1, a2);
 	case UNIX64_SYS_CLOSE:
 		if (a0 >= PROCESS64_MAX_FILES) { return -9; }
 		return process_fd_close64(process, (int) a0);

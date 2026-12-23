@@ -380,7 +380,7 @@ uint64_t syscall_handler64(struct INTERRUPT_FRAME64 *frame)
 				uint64_t number = frame->rax;
 
 				frame->rax = (uint64_t) unix_bridge_call64(process, number,
-					frame->rdi, frame->rsi, frame->rdx, frame->r10);
+					frame->rdi, frame->rsi, frame->rdx, frame->r10, frame->r8, frame->r9);
 				if (frame->rax == (uint64_t) -4) {
 					signal64_interrupted(number, frame->rdi);
 				}

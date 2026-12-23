@@ -11,6 +11,7 @@
 #include <asmfunc64.h>
 #include <arch/platform64.h>
 #include <console64.h>
+#include <file_map64.h>
 #include <dsctbl64.h>
 #include <elf64_loader.h>
 #include <kstring64.h>
@@ -528,6 +529,7 @@ int process64_release_image(struct PROCESS_IMAGE64 *image)
 	if (status == 0) { status = user_backing_free64(&image->stack_storage); }
 	if (status == 0) { status = user_backing_free64(&image->image_storage); }
 	if (status == 0) { status = user_backing_free64(&image->elf_snapshot); }
+	file_map_reclaim64();
 	if (status == 0) { memzero(image, sizeof(*image)); }
 	return status;
 }

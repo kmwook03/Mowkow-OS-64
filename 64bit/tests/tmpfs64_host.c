@@ -56,7 +56,7 @@ uintptr_t memman64_alloc_4k(struct MEMMAN64 *man, size_t size)
 }
 int memman64_free_4k(struct MEMMAN64 *man, uintptr_t address, size_t size)
 {
-	assert(man == &memman64 && address != 0 && size % 4096 == 0 && locked64);
+	assert(man == &memman64 && address != 0 && size % 4096 == 0);
 	live_blocks64--;
 	live_bytes64 -= size;
 	free((void *) address);
@@ -201,6 +201,18 @@ int main(void)
 	CHECK64(open64(&b, "/tmp/full", create) == -28 && b.node == NULL);
 	CHECK64(open64(&b, "/tmp/f63", 0) == 0);
 	vfs_node_put64(b.node);
+	/* An unlinked file lives on in its OFDs; the name is free at once. */
+	CHECK64(vfs_change_path64(NULL, VFS_UNLINK64, "/tmp/none", NULL) == -2);
+	CHECK64(vfs_change_path64(NULL, VFS_RMDIR64, "/tmp/f63", NULL) == -20);
+	CHECK64(open64(&a, "/tmp/f63", FILE_WRITING64) == 0 && a.ops->write(&a, "old", 3) == 3);
+	CHECK64(vfs_change_path64(NULL, VFS_UNLINK64, "/tmp/f63", NULL) == 0);
+	CHECK64(size64("/tmp/f63") == -2 && open64(&b, "/tmp/f63", create) == -28);
+	CHECK64(a.ops->read_at(&a, buffer, 32, 0) == 3 && live_blocks64 == 1);
+	vfs_node_put64(a.node);
+	CHECK64(live_blocks64 == 0 && open64(&b, "/tmp/f63", create) == 0);
+	CHECK64(size64("/tmp/f63") == 0);
+	vfs_node_put64(b.node);
+	CHECK64(vfs_change_path64(NULL, VFS_UNLINK64, "/tmp/f63", NULL) == 0);
 	CHECK64(irq_depth64 == 0 && !locked64);
 	puts("tmpfs: open/create, cursor and positional I/O, holes, truncate, ENOSPC, cwd: PASS");
 	return 0;

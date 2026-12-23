@@ -191,13 +191,22 @@ static_assert(PROT_READ == UNIX64_PROT_READ && PROT_WRITE == UNIX64_PROT_WRITE &
 	MAP_PRIVATE == UNIX64_MAP_PRIVATE && MAP_FIXED == UNIX64_MAP_FIXED &&
 	MAP_ANONYMOUS == UNIX64_MAP_ANONYMOUS, "mmap ABI");
 
-/* NOTE: anonymous only, the kernel answers ENODEV to a file. */
-int sys_vm_map(void *hint, size_t size, int protection, int flags, int, off_t, void **window)
+int sys_vm_map(void *hint, size_t size, int protection, int flags, int fd, off_t offset,
+	void **window)
 {
-	int64_t result = call(UNIX64_SYS_MMAP, (uintptr_t) hint, size, protection, flags);
+	int64_t result = unix64_syscall6(UNIX64_SYS_MMAP, (uintptr_t) hint, size, protection, flags,
+		fd, offset);
 	int error = unix64_result_errno(result);
 	if (!error) { *window = (void *) result; }
 	return error;
+}
+
+static_assert(MS_ASYNC == UNIX64_MS_ASYNC && MS_INVALIDATE == UNIX64_MS_INVALIDATE &&
+	MS_SYNC == UNIX64_MS_SYNC, "msync ABI");
+
+int sys_msync(void *pointer, size_t size, int flags)
+{
+	return unix64_result_errno(call(UNIX64_SYS_MSYNC, (uintptr_t) pointer, size, flags));
 }
 
 int sys_vm_unmap(void *pointer, size_t size)
@@ -523,8 +532,8 @@ int sys_setsid(pid_t *sid) { return identity64(call(UNIX64_SYS_SETSID), sid); }
  */
 int sys_open(const char *path, int flags, mode_t, int *fd)
 {
-	/* Opening never takes a terminal, so O_NOCTTY has nothing to add. */
-	flags &= ~O_NOCTTY;
+	/* Opening never takes a terminal, and there are no symbolic links. */
+	flags &= ~(O_NOCTTY | O_NOFOLLOW);
 	if (flags & ~(O_CLOEXEC | O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND)) {
 		return ENOTSUP;
 	}

@@ -166,8 +166,12 @@
 #define UNIX64_SYS_THREAD_EXIT 0x134
 #define UNIX64_SYS_THREAD_ID 0x135   /* -> ID, the process's for its first thread */
 #define UNIX64_SYS_THREAD_KILL 0x136 /* ID in this process, number, 32 or 0 -> 0 */
-/* address, length, PROT_*, flags of either SHARED or PRIVATE with ANONYMOUS and
- * optionally FIXED -> the address, of zeroed memory. Without FIXED, address is
+/* address, length, PROT_*, flags of either SHARED or PRIVATE and optionally
+ * FIXED, descriptor, offset -> the address. With ANONYMOUS it is zeroed memory,
+ * else that of a regular file (ENODEV), open for reading, and for writing if
+ * SHARED with WRITE (EACCES). ENXIO: whole pages beyond the file's end. PRIVATE
+ * takes a copy at once. SHARED ones of a file, and its reads and writes, agree;
+ * they end with the pages the first one found, ENOMEM. Without FIXED, address is
  * a hint. Mappings lie in 256 MiB of their own: FIXED, MUNMAP and MPROTECT are
  * EINVAL elsewhere. WRITE with EXEC is ENOTSUP, a SHARED EXEC mapping EINVAL.
  * ENOMEM beyond 64 MiB or 256 mappings in a process. Fork copies PRIVATE ones.
@@ -181,6 +185,14 @@
  * `old` is what was left. Exec keeps the timer, a forked child has none.
  */
 #define UNIX64_SYS_ITIMER 0x13a
+/* address, length, MS_SYNC or MS_ASYNC -> 0. Both write SHARED mappings to
+ * their files, SYNC also to the device. So do munmap, exec and exit, of the
+ * last mapping of a file. ENOMEM for a hole.
+ */
+#define UNIX64_SYS_MSYNC 0x13b
+#define UNIX64_MS_ASYNC 1
+#define UNIX64_MS_INVALIDATE 2
+#define UNIX64_MS_SYNC 4
 #define UNIX64_PROT_READ 1
 #define UNIX64_PROT_WRITE 2
 #define UNIX64_PROT_EXEC 4

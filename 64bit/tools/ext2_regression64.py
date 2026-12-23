@@ -38,6 +38,7 @@ FILES = {
     "/keep/moved/in": b"in\n",
     "/keep/cut": pattern(FAR)[:100] + bytes(5900),
     "/keep/seed": b"new seed\n",
+    "/keep/mapped": pattern(FAR)[:9] + bytes(2 * BLOCK - 9) + pattern(DENSE)[:BLOCK - 10],
 }
 
 

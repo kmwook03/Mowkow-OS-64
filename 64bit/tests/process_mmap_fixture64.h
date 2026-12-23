@@ -10,19 +10,19 @@ static void mmap_calls64(struct PROCESS64 *process)
 	char text[8] = {0};
 	size_t live;
 
-	assert(unix_mmap64(process, 0, 0, RW64, ANON64) == -22);
-	assert(unix_mmap64(process, 0, 4096, RW64, UNIX64_MAP_ANONYMOUS) == -22);
-	assert(unix_mmap64(process, 0, 4096, RW64, ANON64 | UNIX64_MAP_SHARED) == -22);
-	assert(unix_mmap64(process, 0, 4096, RW64, ANON64 | 0x100000) == -22);
-	assert(unix_mmap64(process, 0, 4096, RW64, UNIX64_MAP_PRIVATE) == -19);
-	assert(unix_mmap64(process, 0, 4096, 8, ANON64) == -22);
-	assert(unix_mmap64(process, 0, 4096, 7, ANON64) == -95);
-	assert(unix_mmap64(process, 0, SIZE_MAX, RW64, ANON64) == -12);
-	assert(unix_mmap64(process, 1, 4096, RW64, ANON64 | UNIX64_MAP_FIXED) == -22);
-	assert(unix_mmap64(process, 0x400000, 4096, RW64, ANON64 | UNIX64_MAP_FIXED) == -22);
+	assert(unix_mmap64(process, 0, 0, RW64, ANON64, 0, 0) == -22);
+	assert(unix_mmap64(process, 0, 4096, RW64, UNIX64_MAP_ANONYMOUS, 0, 0) == -22);
+	assert(unix_mmap64(process, 0, 4096, RW64, ANON64 | UNIX64_MAP_SHARED, 0, 0) == -22);
+	assert(unix_mmap64(process, 0, 4096, RW64, ANON64 | 0x100000, 0, 0) == -22);
+	assert(unix_mmap64(process, 0, 4096, RW64, UNIX64_MAP_PRIVATE, 99, 0) == -9);
+	assert(unix_mmap64(process, 0, 4096, 8, ANON64, 0, 0) == -22);
+	assert(unix_mmap64(process, 0, 4096, 7, ANON64, 0, 0) == -95);
+	assert(unix_mmap64(process, 0, SIZE_MAX, RW64, ANON64, 0, 0) == -12);
+	assert(unix_mmap64(process, 1, 4096, RW64, ANON64 | UNIX64_MAP_FIXED, 0, 0) == -22);
+	assert(unix_mmap64(process, 0x400000, 4096, RW64, ANON64 | UNIX64_MAP_FIXED, 0, 0) == -22);
 	live = live_pages64;
 	/* Sizes round up, hints down; write alone can be read too. */
-	assert(unix_mmap64(process, base + 5, 4097, UNIX64_PROT_WRITE, ANON64) == (int64_t) base);
+	assert(unix_mmap64(process, base + 5, 4097, UNIX64_PROT_WRITE, ANON64, 0, 0) == (int64_t) base);
 	assert(process64_user_write_valid((void *) base, 8192));
 	assert(!process64_user_range_valid((void *) base, 8193));
 	assert(copy_to_user64((void *) (base + 4094), "abcd", 4) == 0);
@@ -54,14 +54,14 @@ static void mmap_leases64(struct PROCESS64 *process)
 	size_t live = live_pages64;
 
 	for (int kind = 0; kind < 4; kind++) {
-		assert(unix_mmap64(process, base, 12288, RW64, fixed) == (int64_t) base);
+		assert(unix_mmap64(process, base, 12288, RW64, fixed, 0, 0) == (int64_t) base);
 		assert(user_access_begin64(&access, (void *) (base + 4090), 12, USER_WRITE64) == 0);
 		/* Neighbours may come and go. */
 		assert(unix_munmap64(process, base + 8192, 4096) == 0);
-		assert(unix_mmap64(process, base + 8192, 4096, RW64, fixed) > 0);
+		assert(unix_mmap64(process, base + 8192, 4096, RW64, fixed, 0, 0) > 0);
 		assert(copy_to_user_access64(&access, "0123456789ab", 12) == 0);
 		if (kind == 0) { assert(unix_munmap64(process, base + 4096, 4096) == 0); }
-		if (kind == 1) { assert(unix_mmap64(process, base + 4096, 4096, RW64, fixed) > 0); }
+		if (kind == 1) { assert(unix_mmap64(process, base + 4096, 4096, RW64, fixed, 0, 0) > 0); }
 		if (kind == 2) { assert(unix_mprotect64(process, base + 4096, 4096, 1) == 0); }
 		if (kind == 3) {
 			assert(unix_munmap64(process, base, 12288) == 0 && live_pages64 == live);
@@ -77,6 +77,8 @@ static void mmap_leases64(struct PROCESS64 *process)
 	}
 }
 
+#include "process_map_fixture64.h"
+
 static void mmaps64(void)
 {
 	struct PROCESS64 *process = NULL;
@@ -90,8 +92,9 @@ static void mmaps64(void)
 	unix_fixture64(); assert(exec_fixture64(process) == 0);
 	mmap_calls64(process);
 	mmap_leases64(process);
+	file_maps_test64(process);
 	/* Mappings end with the image. */
-	assert(unix_mmap64(process, 0, 65536, RW64, ANON64) > 0);
+	assert(unix_mmap64(process, 0, 65536, RW64, ANON64, 0, 0) > 0);
 	unix_fixture64(); assert(exec_fixture64(process) == 0);
 	assert(!process64_user_range_valid((void *) UNIX_MAP_BASE64, 1));
 	irq_off64 = 1; assert(address_space_activate64(NULL) == 0); irq_off64 = 0;

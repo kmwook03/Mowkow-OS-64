@@ -15,7 +15,7 @@ static unsigned char block64[BLOCK64];
 /* What STAT reports before the reboot must be what it reports after. */
 static const char *const names64[] = {
 	"/keep", "/keep/big", "/keep/한글 이름.txt", "/keep/link", "/keep/moved",
-	"/keep/moved/in", "/keep/cut", "/keep/seed",
+	"/keep/moved/in", "/keep/cut", "/keep/seed", "/keep/mapped",
 };
 #define NAMES64 (sizeof(names64) / sizeof(names64[0]))
 static struct UNIX_STAT64 stats64[NAMES64], saved64[NAMES64];
@@ -91,6 +91,17 @@ static void write_tree64(void)
 	EXPECT64(path64(UNIX64_SYS_UNLINK, "/keep/gone", NULL), 0);
 	EXPECT64(path64(UNIX64_SYS_MKDIR, "/keep/gonedir", NULL), 0);
 	EXPECT64(path64(UNIX64_SYS_RMDIR, "/keep/gonedir", NULL), 0);
+	/* Written through a mapping that only the exit of this process ends. */
+	create64("/keep/mapped", (const char *) block64, 9);
+	fd = open64("/keep/mapped", UNIX64_OPEN_RDWR);
+	EXPECT64(pio64(UNIX64_SYS_PWRITE, fd, "x", 1, 3 * BLOCK64 - 11), 1);
+	int64_t map = unix64_syscall6(UNIX64_SYS_MMAP, 0, 2 * BLOCK64,
+		UNIX64_PROT_READ | UNIX64_PROT_WRITE, UNIX64_MAP_SHARED, (uintptr_t) fd, BLOCK64);
+	EXPECT64(map > 0 && map % BLOCK64 == 0, 1);
+	EXPECT64(close64(fd), 0);
+	for (uint32_t i = 0; i < BLOCK64; i++) {
+		((unsigned char *) map)[BLOCK64 + i] = pattern64(DENSE64, i);
+	}
 	stat_all64();
 	create64("/stats", (const char *) stats64, sizeof(stats64));
 	fd = open64("/stats", 0);
