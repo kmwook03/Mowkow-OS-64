@@ -1,6 +1,8 @@
 /* Real mlibc fixture: no replacement entry, allocator, stdio, TLS or errno. */
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
+#include <limits.h>
 #include <mowkow/syscall64.h>
 #include <setjmp.h>
 #include <poll.h>
@@ -341,6 +343,82 @@ static void maps64(void)
 	}
 }
 
+static int ended64(pid_t child)
+{
+	int status;
+
+	REQUIRE(waitpid(child, &status, 0) == child);
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
+}
+
+/* A process of `user`, which sleeps until a signal ends it. */
+static pid_t sleeper64(uid_t user)
+{
+	int ready[2];
+	char byte;
+
+	REQUIRE(pipe(ready) == 0);
+	pid_t child = fork();
+	REQUIRE(child >= 0);
+	if (child == 0) {
+		REQUIRE(setsid() == getpid() && setuid(user) == 0 && write(ready[1], "r", 1) == 1);
+		for (;;) { pause(); }
+	}
+	REQUIRE(read(ready[0], &byte, 1) == 1 && close(ready[0]) == 0 && close(ready[1]) == 0);
+	return child;
+}
+
+/* Root, user A and user B: changing IDs and signalling each other. */
+static void users64(void)
+{
+	enum { A64 = 1000, B64 = 1001 };
+	const gid_t groups[2] = {7, 8};
+	gid_t seen[NGROUPS_MAX];
+
+	REQUIRE(getuid() == 0 && geteuid() == 0 && getgid() == 0 && getegid() == 0);
+	REQUIRE(getgroups(0, NULL) == 0);
+	pid_t mine = sleeper64(A64), other = sleeper64(B64), root = sleeper64(0);
+	pid_t child = fork();
+	REQUIRE(child >= 0);
+	if (child == 0) {
+		/* A reaches only A. */
+		REQUIRE(setgroups(2, groups) == 0 && setgid(100) == 0 && setuid(A64) == 0);
+		REQUIRE(getuid() == A64 && geteuid() == A64 && getegid() == 100);
+		REQUIRE(getgroups(NGROUPS_MAX, seen) == 2 && seen[0] == 7 && seen[1] == 8);
+		REQUIRE(getgroups(1, seen) == -1 && errno == EINVAL);
+		REQUIRE(setuid(0) == -1 && errno == EPERM && setuid(B64) == -1 && errno == EPERM);
+		REQUIRE(setgid(0) == -1 && errno == EPERM && setgroups(0, NULL) == -1 && errno == EPERM);
+		REQUIRE(setreuid(0, -1) == -1 && setresgid(-1, -1, 0) == -1 && geteuid() == A64);
+		REQUIRE(kill(root, SIGTERM) == -1 && errno == EPERM);
+		REQUIRE(kill(other, 0) == -1 && errno == EPERM);
+		REQUIRE(kill(-other, SIGKILL) == -1 && errno == EPERM);
+		REQUIRE(kill(other, SIGCONT) == -1 && errno == EPERM);
+		REQUIRE(kill(mine, 0) == 0 && kill(mine, SIGTERM) == 0);
+		_exit(9);
+	}
+	REQUIRE(ended64(child) == 9 && ended64(mine) == -SIGTERM);
+	REQUIRE(kill(other, 0) == 0 && kill(root, 0) == 0);
+	child = fork();
+	REQUIRE(child >= 0);
+	if (child == 0) {
+		char *args[] = {"libcprobe", "user", NULL};
+		char *env[] = {NULL};
+
+		/* A saved ID allows the way back, exec forgets it. */
+		REQUIRE(setgroups(2, groups) == 0 && setgid(100) == 0);
+		REQUIRE(seteuid(B64) == 0 && getuid() == 0 && kill(other, 0) == 0);
+		REQUIRE(kill(root, 0) == 0);
+		REQUIRE(seteuid(0) == 0 && setreuid(A64, B64) == 0);
+		REQUIRE(seteuid(A64) == 0 && kill(other, 0) == -1 && seteuid(B64) == 0);
+		REQUIRE(seteuid(0) == -1 && kill(root, 0) == -1 && kill(other, 0) == 0);
+		execve("/bin/libcprobe", args, env);
+		REQUIRE(0);
+	}
+	REQUIRE(ended64(child) == 43);
+	REQUIRE(kill(other, SIGKILL) == 0 && kill(root, SIGKILL) == 0);
+	REQUIRE(ended64(other) == -SIGKILL && ended64(root) == -SIGKILL);
+}
+
 static void waits64(void)
 {
 	const struct timespec nap = {0, 200000000};
@@ -512,6 +590,16 @@ int main(int argc, char **argv)
 	int32_t futex = 7;
 	pid_t pid = getpid();
 
+	if (argc == 2 && strcmp(argv[1], "user") == 0) {
+		uid_t ids[3];
+
+		REQUIRE(getresuid(&ids[0], &ids[1], &ids[2]) == 0);
+		REQUIRE(ids[0] == 1000 && ids[1] == 1001 && ids[2] == 1001);
+		REQUIRE(getauxval(AT_UID) == 1000 && getauxval(AT_EUID) == 1001);
+		REQUIRE(getauxval(AT_GID) == 100 && getauxval(AT_EGID) == 100);
+		REQUIRE(seteuid(0) == -1 && errno == EPERM && getgroups(0, NULL) == 2);
+		_exit(43);
+	}
 	if (argc == 2 && strcmp(argv[1], "child") == 0) {
 		REQUIRE(constructor_ran && initialized == 0x12345678 && zeroed == 0);
 		REQUIRE(read(3, buffer, 1) == 1 && buffer[0] == 'i');
@@ -821,6 +909,7 @@ int main(int argc, char **argv)
 	pseudo64();
 	clocks64();
 	maps64();
+	users64();
 	waits64();
 	fork_probe64();
 	REQUIRE(atexit(finished) == 0);

@@ -483,6 +483,9 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_MMAP: return unix_mmap64(process, a0, a1, a2, a3, a4, a5);
 	case UNIX64_SYS_MUNMAP: return unix_munmap64(process, a0, a1);
 	case UNIX64_SYS_MPROTECT: return unix_mprotect64(process, a0, a1, a2);
+	case UNIX64_SYS_CREDENTIALS: return credentials64_get((void *) a0);
+	case UNIX64_SYS_SET_IDS: return credentials64_set_ids(a0, a1, a2, a3);
+	case UNIX64_SYS_SET_GROUPS: return credentials64_set_groups(a0, (const void *) a1);
 	case UNIX64_SYS_MSYNC: return unix_msync64(process, a0, a1, a2);
 	case UNIX64_SYS_CLOSE:
 		if (a0 >= PROCESS64_MAX_FILES) { return -9; }

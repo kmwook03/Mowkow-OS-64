@@ -572,26 +572,32 @@ int64_t signal64_suspend(uint64_t mask)
 int64_t signal64_kill(int64_t pid, uint64_t number)
 {
 	struct PROCESS64 *self = process64_current();
+	uint32_t group = pid == 0 ? self->pgid : pid < -1 ? (uint32_t) -pid : 0;
 	uint64_t irq;
 	int status = -3;
 
 	if (number >= SIGNAL_COUNT64) { return -22; }
-	if (pid == 0) { return signal64_send_group(self->pgid, (unsigned int) number); }
-	if (pid < -1) {
-		return pid < -INT32_MAX ? -3 :
-			signal64_send_group((uint32_t) -pid, (unsigned int) number);
-	}
+	if (pid < -INT32_MAX) { return -3; }
 	/* Kernel init and legacy programs take no signals. */
 	if (pid == 1) { return -1; }
 	irq = platform_irq_save64();
 	for (size_t i = 0; i < PROCESS64_MAX - 1; i++) {
 		struct PROCESS64 *process = process64_slot64(i);
 
-		if (process == NULL || (pid == -1 ? process == self || !unix64(process) :
-			process->pid != pid)) { continue; }
+		if (process == NULL || (group != 0 ? process->pgid != group :
+			pid == -1 ? process == self : process->pid != pid)) { continue; }
 		/* A zombie has given its image away, so ask only the living. */
-		status = alive64(process) && !unix64(process) ? -1 : 0;
-		if (status == 0 && number != 0) { signal64_send(process, (unsigned int) number); }
+		if (alive64(process) && !unix64(process)) {
+			if (pid > 0) { status = -1; }
+			continue;
+		}
+		/* Of several it is enough to reach one. */
+		if (!credentials64_may_signal(process, (unsigned int) number)) {
+			if (status != 0) { status = -1; }
+			continue;
+		}
+		status = 0;
+		if (number != 0) { signal64_send(process, (unsigned int) number); }
 	}
 	platform_irq_restore64(irq);
 	return status;
@@ -642,6 +648,7 @@ int process64_signal_send64(int64_t pid)
 	irq = platform_irq_save64();
 	process = find64((uint32_t) pid);
 	if (!alive64(process)) { status = -3; }
+	else if (!credentials64_may_signal(process, INTERNAL_SIGNAL64)) { status = -1; }
 	else if (process->signals.actions[INTERNAL_SIGNAL64 - 1].handler == 0) { status = -22; }
 	else { signal64_send(process, INTERNAL_SIGNAL64); }
 	platform_irq_restore64(irq);

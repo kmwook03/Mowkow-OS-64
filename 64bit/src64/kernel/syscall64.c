@@ -351,6 +351,7 @@ uint64_t syscall_handler64(struct INTERRUPT_FRAME64 *frame)
 	if (frame->rax >= UNIX64_SYS_FIRST && frame->rax <= UNIX64_SYS_LAST) {
 		process = process64_current();
 		if (process != NULL && process->state == PROCESS_RUNNING64) {
+			credentials64_begin();
 			if (frame->rax == UNIX64_SYS_EXIT && process->memory->abi == UNIX64_ABI_VERSION) {
 				process64_exit_current((int) frame->rdi);
 				return 1;

@@ -3,6 +3,7 @@
 
 #include <address_space64.h>
 #include <arch/user_context64.h>
+#include <credentials64.h>
 #include <fd64.h>
 #include <mutex64.h>
 #include <signal64.h>
@@ -92,6 +93,8 @@ struct PROCESS_THREAD64 {
 	/* When that sleep began and how long it may last, 0 without limit. */
 	uint64_t channel_start;
 	uint64_t channel_ticks;
+	/* See credentials64_begin(). */
+	struct UNIX_CREDENTIALS64 credentials;
 	struct THREAD64_SIGNALS signals;
 };
 
@@ -159,6 +162,8 @@ struct PROCESS64 {
 	int job_status;
 	int exited;
 	int exit_status;
+	/* irq-save */
+	struct UNIX_CREDENTIALS64 credentials;
 	struct PROCESS64_SIGNALS signals;
 	/* All threads share these. irq-save guards the table; whoever sleeps in
 	 * an operation holds its own reference, see process_file_hold64().

@@ -66,7 +66,8 @@ def build(archives: Path, work: Path, architecture: str, jobs: int, sdk: Path) -
     for patch in ("0001-bare-metal-fast-types.patch", "0002-path-truncate.patch",
                   "0003-nanosleep-remaining.patch", "0004-pty.patch", "0005-threads.patch",
                   "0006-cancellation.patch",
-                  "0007-shared-memory.patch"):
+                  "0007-shared-memory.patch",
+                  "0008-users.patch"):
         run(["patch", "--batch", "--fuzz=0", "-p1", "-d", str(source), "-i",
              str(PORT / patch)], work, env)
     output = work / "build"
