@@ -135,11 +135,16 @@ static void exec_transaction64(void)
 	assert(address_space_pin64(old->space) == 0);
 	assert(exec_fixture64(owner) == -16 && owner->memory == old);
 	assert(address_space_unpin64(old->space) == 0 && live_pages64 == baseline);
-	struct ADDRESS_SPACE64 *occupied[3] = {0};
+	struct ADDRESS_SPACE64 *occupied[USER_SPACE_LIMIT64 - 1] = {0};
+	const unsigned int others = USER_SPACE_LIMIT64 - 1;
 
-	for (unsigned int i = 0; i < 3; i++) { assert(address_space_create64(&occupied[i]) == 0); }
+	for (unsigned int i = 0; i < others; i++) {
+		assert(address_space_create64(&occupied[i]) == 0);
+	}
 	assert(exec_fixture64(owner) == -12 && owner->memory == old);
-	for (unsigned int i = 0; i < 3; i++) { assert(address_space_destroy64(&occupied[i]) == 0); }
+	for (unsigned int i = 0; i < others; i++) {
+		assert(address_space_destroy64(&occupied[i]) == 0);
+	}
 	owner->console = (struct CONSOLE64 *) &console_tokens64[0];
 	assert(process_file_stdio64(owner, owner->console) == 0);
 	assert(process_file_set_cloexec64(owner, 1, 1) == 0);

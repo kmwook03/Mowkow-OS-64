@@ -28,6 +28,7 @@ COMMON64_C_SRCS = \
 	$(SRC64_DIR)/kernel/mtask64.c \
 	$(SRC64_DIR)/kernel/mutex64.c \
 	$(SRC64_DIR)/kernel/process64.c \
+	$(SRC64_DIR)/kernel/pipe64.c \
 	$(SRC64_DIR)/kernel/process_file64.c \
 	$(SRC64_DIR)/kernel/process_exec64.c \
 	$(SRC64_DIR)/kernel/sheet64.c \

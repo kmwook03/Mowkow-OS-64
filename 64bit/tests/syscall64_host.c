@@ -4,7 +4,9 @@
 #include <fd64.h>
 #include <interrupt64.h>
 #include <arch/platform64.h>
+#include <memory64.h>
 #include <mtask64.h>
+#include <pipe64.h>
 #include <process64.h>
 #include <process_file64.h>
 #include <stdio.h>
@@ -159,6 +161,36 @@ int64_t process64_wait_user64(int64_t pid, void *status, uint64_t options)
 	(void) pid; (void) status; (void) options; return -38;
 }
 void process64_wake_tick64(void) { }
+struct MEMMAN64 memman64;
+static int pipe_alloc_fail64;
+uintptr_t memman64_alloc_4k(struct MEMMAN64 *man, size_t size)
+{
+	static uint8_t buffers[PIPE64_MAX][PIPE64_CAPACITY];
+	static unsigned int used;
+
+	assert(man == &memman64 && size == PIPE64_CAPACITY && irq_off64);
+	if (pipe_alloc_fail64) { return 0; }
+	/* One buffer per pipe slot, kept for good. */
+	assert(used < PIPE64_MAX);
+	return (uintptr_t) buffers[used++];
+}
+/* pipe_peer64 is the other process, run while this one sleeps. */
+static int (*pipe_peer64)(void);
+static const void *slept_on64, *woken_on64;
+int process64_wait_on64(const void *channel)
+{
+	int status;
+
+	assert(irq_off64 && channel != NULL && pipe_peer64 != NULL);
+	slept_on64 = channel;
+	irq_off64 = 0;
+	status = pipe_peer64();
+	irq_off64 = 1;
+	/* A sleeper whose condition changed without a wake would hang. */
+	assert(status != 0 || woken_on64 == channel);
+	return status;
+}
+void process64_wake_on64(const void *channel) { assert(irq_off64); woken_on64 = channel; }
 int process64_signal_pending64(const struct PROCESS64 *process) { (void) process; return 0; }
 int process64_signal_send64(int64_t pid) { (void) pid; return -38; }
 int process64_signal_set64(uintptr_t handler, uintptr_t restorer)
@@ -1242,7 +1274,13 @@ static int test_unix_dupfd64(void)
 	CHECK64(call64(UNIX64_SYS_FCNTL, 4, UNIX64_F_GETFD, 0, 0, 0) == UNIX64_FD_CLOEXEC);
 	CHECK64(call64(UNIX64_SYS_FCNTL, 5, UNIX64_F_DUPFD, 3, 0, 0) == 6);
 	CHECK64(call64(UNIX64_SYS_FCNTL, 5, UNIX64_F_DUPFD_CLOEXEC, 7, 0, 0) == 7);
+	for (int fd = 8; fd < PROCESS64_MAX_FILES; fd++) {
+		CHECK64(call64(UNIX64_SYS_FCNTL, 3, UNIX64_F_DUPFD, 3, 0, 0) == (uint64_t) fd);
+	}
 	CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, 3, UNIX64_F_DUPFD, 3, 0, 0) == -24);
+	for (uint64_t fd = 8; fd < PROCESS64_MAX_FILES; fd++) {
+		CHECK64(call64(UNIX64_SYS_CLOSE, fd, 0, 0, 0, 0) == 0);
+	}
 	CHECK64(shared->references == 5 && shared->handle.pos == 17);
 	process_files_close64(&process, 1);
 	CHECK64(!process.files[3].used && !process.files[4].used && !process.files[7].used);
@@ -1911,10 +1949,164 @@ static int test_unix_reservation64(void)
 	return 0;
 }
 
+static struct UNIX_FILE64 *pipe_ends64[2];
+static unsigned char pipe_data64[3 * PIPE64_CAPACITY + 77], pipe_sink64[sizeof(pipe_data64)];
+static size_t pipe_drained64;
+
+static int peer_write64(void)
+{
+	assert(pipe_ends64[1]->ops->write(pipe_ends64[1], "late", 4) == 4);
+	return 0;
+}
+
+static int peer_drain64(void)
+{
+	int64_t count = pipe_ends64[0]->ops->read(pipe_ends64[0],
+		pipe_sink64 + pipe_drained64, 10000);
+
+	assert(count > 0);
+	pipe_drained64 += (size_t) count;
+	return 0;
+}
+
+static int peer_signal64(void) { return -4; }
+static int peer_close_reader64(void) { return process_fd_close64(&process, 3); }
+static int peer_close_writer64(void) { return process_fd_close64(&process, 4); }
+
+static int64_t pipe64(uint64_t flags)
+{
+	int64_t status = (int64_t) call64(UNIX64_SYS_PIPE, (uintptr_t) user_buffer, flags, 0, 0, 0);
+	int32_t fds[2];
+
+	if (status != 0) { return status; }
+	memcpy(fds, user_buffer, sizeof(fds));
+	assert(fds[0] == 3 && fds[1] == 4);
+	pipe_ends64[0] = process.files[3].shared;
+	pipe_ends64[1] = process.files[4].shared;
+	return 0;
+}
+
+static int64_t pipe_io64(uint64_t number, uint64_t fd, uint64_t size)
+{
+	return (int64_t) call64(number, fd, (uintptr_t) user_buffer, size, 0, 0);
+}
+
+static int test_unix_pipe64(void)
+{
+	static struct PROCESS64 owners[4];
+	struct UNIX_STAT64 stat;
+	int fds[2] = {99, 99};
+
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	/* Refusals leave neither descriptor nor OFD behind. */
+	CHECK64(pipe64(4) == -22);
+	CHECK64((int64_t) call64(UNIX64_SYS_PIPE, 0, 0, 0, 0, 0) == -14);
+	readonly64 = 1; CHECK64(pipe64(0) == -14); readonly64 = 0;
+	pipe_alloc_fail64 = 1; CHECK64(pipe64(0) == -12); pipe_alloc_fail64 = 0;
+	CHECK64(!process.files[3].used && !process.files[4].used);
+
+	CHECK64(pipe64(UNIX64_PIPE_CLOEXEC | UNIX64_PIPE_NONBLOCK) == 0);
+	CHECK64(process.files[3].cloexec && process.files[4].cloexec);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 3, UNIX64_F_GETFL, 0, 0, 0) ==
+		(UNIX64_FL_RDONLY | UNIX64_FL_NONBLOCK));
+	CHECK64(call64(UNIX64_SYS_FCNTL, 4, UNIX64_F_GETFL, 0, 0, 0) ==
+		(UNIX64_FL_WRONLY | UNIX64_FL_NONBLOCK));
+	CHECK64(call64(UNIX64_SYS_FSTAT, 3, (uintptr_t) user_buffer, 0, 0, 0) == 0);
+	memcpy(&stat, user_buffer, sizeof(stat));
+	CHECK64(stat.mode == (UNIX64_S_IFIFO | 0600) && stat.size == 0);
+	CHECK64((int64_t) call64(UNIX64_SYS_SEEK, 3, 0, 0, 0, 0) == -29);
+	CHECK64((int64_t) call64(UNIX64_SYS_ISATTY, 3, 0, 0, 0, 0) == -25);
+	CHECK64(pipe_io64(UNIX64_SYS_READ, 4, 1) == -9 && pipe_io64(UNIX64_SYS_WRITE, 3, 1) == -9);
+	CHECK64((int64_t) call64(SYS_FILE, FILE_FSTAT64, 3, (uintptr_t) user_buffer, 0, 0) < 0);
+
+	/* A read takes what there is; empty is EAGAIN, a sleep, or EINTR. */
+	memcpy(user_buffer, "hello", 5);
+	CHECK64(pipe_io64(UNIX64_SYS_WRITE, 4, 5) == 5);
+	memset(user_buffer, 0, 16);
+	CHECK64(pipe_io64(UNIX64_SYS_READ, 3, 2) == 2 && memcmp(user_buffer, "he", 2) == 0);
+	CHECK64(pipe_io64(UNIX64_SYS_READ, 3, 16) == 3 && memcmp(user_buffer, "llo", 3) == 0);
+	CHECK64(pipe_io64(UNIX64_SYS_READ, 3, 0) == 0);
+	CHECK64(pipe_io64(UNIX64_SYS_READ, 3, 16) == -11);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 3, UNIX64_F_SETFL, 0, 0, 0) == 0);
+	pipe_peer64 = peer_signal64;
+	CHECK64(pipe_io64(UNIX64_SYS_READ, 3, 16) == -4);
+	pipe_peer64 = peer_write64;
+	CHECK64(pipe_io64(UNIX64_SYS_READ, 3, 16) == 4 && memcmp(user_buffer, "late", 4) == 0);
+
+	/* Up to 4096 bytes go in whole or not at all; more may go in part. */
+	const struct PROCESS_FILE_OPS64 *ops = pipe_ends64[1]->ops;
+	size_t fill = PIPE64_CAPACITY - 100;
+
+	for (size_t i = 0; i < sizeof(pipe_data64); i++) {
+		pipe_data64[i] = (unsigned char) (i * 7 + i / 251);
+	}
+	CHECK64(ops->write(pipe_ends64[1], pipe_data64, fill) == (int64_t) fill);
+	CHECK64(ops->write(pipe_ends64[1], pipe_data64 + fill, PIPE64_ATOMIC) == -11);
+	CHECK64(ops->write(pipe_ends64[1], pipe_data64 + fill, PIPE64_ATOMIC + 1) == 100);
+	CHECK64(ops->write(pipe_ends64[1], pipe_data64, 1) == -11);
+	CHECK64(ops->read(pipe_ends64[0], pipe_sink64, sizeof(pipe_sink64)) == PIPE64_CAPACITY);
+	CHECK64(memcmp(pipe_sink64, pipe_data64, PIPE64_CAPACITY) == 0);
+
+	/* A blocking write outlasts the capacity, in order, across the wrap. */
+	CHECK64(call64(UNIX64_SYS_FCNTL, 4, UNIX64_F_SETFL, 0, 0, 0) == 0);
+	memset(pipe_sink64, 0, sizeof(pipe_sink64));
+	pipe_peer64 = peer_drain64; pipe_drained64 = 0;
+	CHECK64(ops->write(pipe_ends64[1], pipe_data64, sizeof(pipe_data64)) ==
+		sizeof(pipe_data64));
+	while (pipe_drained64 < sizeof(pipe_data64)) { (void) peer_drain64(); }
+	CHECK64(pipe_drained64 == sizeof(pipe_data64));
+	CHECK64(memcmp(pipe_sink64, pipe_data64, sizeof(pipe_data64)) == 0);
+	/* An interruption after progress reports the progress. */
+	pipe_peer64 = peer_signal64;
+	CHECK64(ops->write(pipe_ends64[1], pipe_data64, sizeof(pipe_data64)) == PIPE64_CAPACITY);
+	CHECK64(ops->write(pipe_ends64[1], pipe_data64, 1) == -4);
+
+	/* Losing the last reader wakes and fails a writer, not one before it. */
+	CHECK64(call64(UNIX64_SYS_DUP2, 3, 5, 0, 0, 0) == 5);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 5, 0, 0, 0, 0) == 0);
+	CHECK64(ops->write(pipe_ends64[1], pipe_data64, 1) == -4);
+	pipe_peer64 = peer_close_reader64;
+	CHECK64(pipe_io64(UNIX64_SYS_WRITE, 4, 1) == -32);
+	CHECK64(pipe_io64(UNIX64_SYS_WRITE, 4, 1) == -32);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 4, 0, 0, 0, 0) == 0);
+
+	/* A reused pipe starts empty. EOF needs every writer gone, data first. */
+	CHECK64(pipe64(0) == 0);
+	CHECK64(call64(UNIX64_SYS_DUP2, 4, 5, 0, 0, 0) == 5);
+	memcpy(user_buffer, "end", 3);
+	CHECK64(pipe_io64(UNIX64_SYS_WRITE, 5, 3) == 3);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 5, 0, 0, 0, 0) == 0);
+	CHECK64(pipe_io64(UNIX64_SYS_READ, 3, 16) == 3);
+	pipe_peer64 = peer_close_writer64;
+	CHECK64(pipe_io64(UNIX64_SYS_READ, 3, 16) == 0 && pipe_io64(UNIX64_SYS_READ, 3, 16) == 0);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 3, 0, 0, 0, 0) == 0);
+
+	/* One free slot is not enough, and a failure returns both OFDs. */
+	struct PROCESS64 *last = &owners[3];
+
+	for (int i = 0; i < PIPE64_MAX; i++) {
+		CHECK64(process_file_pipe64(&owners[i / 15], 0, 0, fds) == 0);
+		CHECK64(fds[0] == i % 15 * 2 && fds[1] == fds[0] + 1);
+	}
+	CHECK64(process_file_pipe64(last, 0, 0, fds) == -23 && !last->files[0].used);
+	process_files_close64(&owners[2], 0);
+	CHECK64(process_file_pipe64(last, 0, 0, fds) == 0 && fds[0] == 0 && fds[1] == 1);
+	for (int fd = 2; fd < PROCESS64_MAX_FILES - 1; fd++) {
+		CHECK64(process_file_dup264(last, 0, fd) == 0);
+	}
+	CHECK64(process_file_pipe64(last, 0, 0, fds) == -24);
+	for (int i = 0; i < 4; i++) { process_files_close64(&owners[i], 0); }
+	CHECK64(!irq_off64 && pins64 == 0 && abi_error == 0);
+	return 0;
+}
+
 static int test_open_ownership64(void)
 {
-	static struct PROCESS64 owners[PROCESS64_MAX];
-	const unsigned int capacity = PROCESS64_MAX * (PROCESS64_MAX_FILES - 3);
+	static struct PROCESS64 owners[PROCESS_FILE_POOL64 / PROCESS64_MAX_FILES];
+	const unsigned int count = sizeof(owners) / sizeof(owners[0]);
+	const unsigned int capacity = PROCESS_FILE_POOL64;
 	int fd = 99;
 
 	reset64();
@@ -1951,9 +2143,9 @@ static int test_open_ownership64(void)
 	process_files_close64(&owners[0], 0);
 	CHECK64(shared->references == 0);
 
-	/* The pool covers every slot, stdio included, of every process table. */
+	/* Fill the pool. */
 	process_files_close64(&process, 0);
-	for (unsigned int i = 0; i < PROCESS64_MAX; i++) {
+	for (unsigned int i = 0; i < count; i++) {
 		opening_process64 = &owners[i];
 		for (int slot = 0; slot < PROCESS64_MAX_FILES; slot++) {
 			opening_fd64 = slot;
@@ -1980,7 +2172,7 @@ static int test_open_ownership64(void)
 	CHECK64(process.files[0].shared->references == 1);
 	opening_process64 = NULL;
 	process_files_close64(&process, 0);
-	for (unsigned int i = 0; i < PROCESS64_MAX; i++) {
+	for (unsigned int i = 0; i < count; i++) {
 		process_files_close64(&owners[i], 0);
 	}
 	CHECK64(!irq_off64);
@@ -2003,6 +2195,7 @@ int main(void)
 	CHECK64(test_unix_fcntl64() == 0);
 	CHECK64(test_unix_dupfd64() == 0);
 	CHECK64(test_unix_dup264() == 0);
+	CHECK64(test_unix_pipe64() == 0);
 	CHECK64(test_unix_seek64() == 0);
 	CHECK64(test_file_ops64() == 0);
 	CHECK64(test_unix_wait64() == 0);

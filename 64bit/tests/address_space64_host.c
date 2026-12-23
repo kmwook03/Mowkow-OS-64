@@ -166,7 +166,8 @@ static void mappings64(void)
 
 static void activation64(void)
 {
-	struct ADDRESS_SPACE64 *all[5] = {0};
+	struct ADDRESS_SPACE64 *all[USER_SPACE_LIMIT64 + 1] = {0};
+	const unsigned int last = USER_SPACE_LIMIT64;
 	struct USER_PAGE64 page;
 	unsigned int allocations, frees;
 	uintptr_t pa;
@@ -175,8 +176,8 @@ static void activation64(void)
 	reset64();
 	assert(address_space_create64(NULL) == -22);
 	assert(address_space_destroy64(NULL) == -22);
-	for (unsigned int i = 0; i < 4; i++) { assert(address_space_create64(&all[i]) == 0); }
-	assert(address_space_create64(&all[4]) == -12 && all[4] == NULL);
+	for (unsigned int i = 0; i < last; i++) { assert(address_space_create64(&all[i]) == 0); }
+	assert(address_space_create64(&all[last]) == -12 && all[last] == NULL);
 	assert(address_space_create64(&all[0]) == -22);
 	assert(address_space_map64(all[0], 0x400000, 0x1000000, 4096, 1) == 0);
 	assert(walk64(all[0], 0x400000, &pa, &flags) == 0 && flags == 1);
@@ -202,9 +203,9 @@ static void activation64(void)
 	assert(alloc_calls64 == allocations && free_calls64 == frees && irq_off64);
 	irq_off64 = 0;
 	assert(address_space_destroy64(&all[0]) == 0);
-	assert(address_space_create64(&all[4]) == 0);
-	assert(address_space_query64(all[4], 0x400000, &page) == -14);
-	for (unsigned int i = 0; i < 5; i++) { assert(address_space_destroy64(&all[i]) == 0); }
+	assert(address_space_create64(&all[last]) == 0);
+	assert(address_space_query64(all[last], 0x400000, &page) == -14);
+	for (unsigned int i = 0; i <= last; i++) { assert(address_space_destroy64(&all[i]) == 0); }
 	assert(live_pages64 == as_arch_table_count64());
 }
 
@@ -236,14 +237,17 @@ static void preservation64(void)
 	assert(address_space_create64(&failed) == 0);
 	free_fail64 = (int) free_calls64;
 	assert(address_space_destroy64(&failed) == -12 && failed != NULL);
-	struct ADDRESS_SPACE64 *others[3] = {0};
+	/* Beside running and failed, then failed's own slot. */
+	struct ADDRESS_SPACE64 *others[USER_SPACE_LIMIT64 - 1] = {0};
+	const unsigned int rest = USER_SPACE_LIMIT64 - 2;
 
-	assert(address_space_create64(&others[0]) == 0);
-	assert(address_space_create64(&others[1]) == 0);
-	assert(address_space_create64(&others[2]) == -12);
+	for (unsigned int i = 0; i < rest; i++) {
+		assert(address_space_create64(&others[i]) == 0);
+	}
+	assert(address_space_create64(&others[rest]) == -12);
 	assert(address_space_destroy64(&failed) == 0);
-	assert(address_space_create64(&others[2]) == 0);
-	for (unsigned int i = 0; i < 3; i++) { assert(address_space_destroy64(&others[i]) == 0); }
+	assert(address_space_create64(&others[rest]) == 0);
+	for (unsigned int i = 0; i <= rest; i++) { assert(address_space_destroy64(&others[i]) == 0); }
 	assert(live_pages64 == live); unchanged64(running, before);
 	irq_off64 = 1; assert(address_space_activate64(NULL) == 0); irq_off64 = 0;
 	assert(address_space_destroy64(&running) == 0 && user_backing_free64(&backing) == 0);

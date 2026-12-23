@@ -82,6 +82,7 @@
 #define UNIX64_SYS_FSTAT 0x11d
 #define UNIX64_SYS_STAT 0x11e
 #define UNIX64_S_IFMT 0170000
+#define UNIX64_S_IFIFO 0010000
 #define UNIX64_S_IFCHR 0020000
 #define UNIX64_S_IFDIR 0040000
 #define UNIX64_S_IFREG 0100000
@@ -111,6 +112,13 @@
 #define UNIX64_SYS_MKDIR 0x124
 #define UNIX64_SYS_RENAME 0x125
 #define UNIX64_SYS_LINK 0x126
+/* int32_t fds[2] (read end, write end), flags of CLOEXEC and NONBLOCK -> 0.
+ * 64 KiB; writes up to 4096 bytes are atomic. Reading an empty pipe is EOF
+ * once every write descriptor is closed; writing without a reader is EPIPE.
+ */
+#define UNIX64_SYS_PIPE 0x127
+#define UNIX64_PIPE_CLOEXEC 1
+#define UNIX64_PIPE_NONBLOCK 2
 /* Wire commands are independent of libc's F_* values. GETFD ignores argument;
  * SETFD accepts only FD_CLOEXEC bits. Unsupported commands return EINVAL.
  */

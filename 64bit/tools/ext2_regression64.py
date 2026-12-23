@@ -66,7 +66,7 @@ class FaultConsole(ShutdownConsole):
             {"driver": "raw", "node-name": "disk", "file": node}]}})
 
 
-def build_image(folder: Path) -> Path:
+def build_image(folder: Path, probe: str = "unix_ext2_probe64.c") -> Path:
     programs = []
     for architecture, compiler, flag in (
             ("aarch64", "aarch64-none-elf-gcc", "-mgeneral-regs-only"),
@@ -83,7 +83,7 @@ def build_image(folder: Path) -> Path:
                  "-I", str(sysroot / "usr/include"), "-Wl,-z,noexecstack",
                  f"-Wl,-T,{ROOT / script}", "-o", str(output),
                  str(ROOT / "64bit/tests/unix_exec_entry64.S"),
-                 str(ROOT / "64bit/tests/unix_ext2_probe64.c"),
+                 str(ROOT / "64bit/tests" / probe),
                  str(sysroot / "usr/lib/syscall64.o")], check=True, timeout=30)
             if architecture == "x86_64":
                 programs.append(f"{name}={output}")

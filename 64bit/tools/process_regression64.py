@@ -196,7 +196,7 @@ class ProcessConsole(Console):
         self.protections()
         print("blocking resume, slot reuse, user fault and survivor contexts: PASS", flush=True)
 
-    def close_window(self, index: int) -> None:
+    def click_close(self, index: int) -> int:
         self.focus(index)
         # Default 1280x720 QEMU desktop: fixed cascade, unmoved windows.
         for _ in range(20):
@@ -212,8 +212,21 @@ class ProcessConsole(Console):
                 {"type": "btn", "data": {"down": down, "button": "left"}},
             ]}})
             time.sleep(0.08)
+        return before
+
+    def close_window(self, index: int) -> None:
+        before = self.click_close(index)
         self.wait_seen(before, "종료 코드: 143\n", 20)
         self.wait_seen(len(self.text()), "isotest 2: LIVE\n", 20)
+
+    def reopen_last(self) -> None:
+        self.focus(0)
+        before = len(self.text())
+        self.type("new")
+        self.modes[0] = self.hangul
+        self._send(["ret"])
+        self.wait_seen(before, "> > ", 20)
+        self.modes[3] = self.hangul = True
 
     def start_app(self, index: int, command: str, ready: str) -> int:
         self.focus(index)
@@ -317,13 +330,7 @@ class ProcessConsole(Console):
                 raise AssertionError(f"close {case}: process/kernel failure")
             # All four console slots were occupied. Recreating the last one
             # proves GUI/task teardown, then the next launch proves process reuse.
-            self.focus(0)
-            before = len(self.text())
-            self.type("new")
-            self.modes[0] = self.hangul
-            self._send(["ret"])
-            self.wait_seen(before, "> > ", 20)
-            self.modes[3] = self.hangul = True
+            self.reopen_last()
             print(f"close {case}: exit 143, survivor progress, slot reuse PASS", flush=True)
         again = self.launch(3, " short")
         self.wait_seen(again, "isotest 4: WAIT\n", 20)

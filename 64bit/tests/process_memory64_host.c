@@ -11,6 +11,7 @@
 #include "../src64/kernel/elf64_loader.c"
 #undef copy_bytes
 #include "../src64/kernel/process_file64.c"
+#include "../src64/kernel/pipe64.c"
 #include "../src64/kernel/process64.c"
 #include "../src64/kernel/user_access64.c"
 #include "../src64/kernel/process_exec64.c"
@@ -139,8 +140,20 @@ int task_sleep_prepare64(struct TASK64 *task)
 	assert(irq_off64 && task == current_task64);
 	return collect_on_sleep64 ? 0 : -22;
 }
+static const void *channel_sleep64;
 int task_sleep_commit64(struct TASK64 *task)
 {
+	if (channel_sleep64 != NULL) {
+		/* The wake finds the sleeper by its channel alone. */
+		int wakes = waiter_wakes64;
+
+		assert(irq_off64 && task->process->channel == channel_sleep64);
+		process64_wake_on64(&channel_sleep64);
+		assert(waiter_wakes64 == wakes);
+		process64_wake_on64(channel_sleep64);
+		assert(waiter_wakes64 == wakes + 1);
+		return 0;
+	}
 	assert(!irq_off64 && task == current_task64 && collect_on_sleep64);
 	if (close_on_sleep64) {
 		closing_console64 = (struct CONSOLE64 *) &console_tokens64[0];
@@ -461,13 +474,42 @@ static int prepare64(struct PROCESS64 **process)
 	return process64_prepare_file("fixture", "fixture 한글 abc", NULL, process);
 }
 
+/* A real registry entry, slept on a channel and interrupted. */
+static void channels64(void)
+{
+	struct PROCESS64 *process = NULL;
+	struct TASK64 task = {0}, *saved = current_task64;
+	int token;
+
+	assert(process64_wait_on64(&token) == -22);
+	assert(process64_reserve_child(NULL, &process) == 0);
+	process->console = (struct CONSOLE64 *) &console_tokens64[0];
+	process->thread.task = &task;
+	task.process = process;
+	current_task64 = &task;
+	channel_sleep64 = &token; collect_on_sleep64 = 1;
+	irq_off64 = 1;
+	assert(process64_wait_on64(NULL) == -22);
+	assert(process64_wait_on64(&token) == 0 && irq_off64 && process->channel == NULL);
+	closing_console64 = process->console;
+	assert(process64_wait_on64(&token) == -4 && process->channel == NULL);
+	closing_console64 = NULL;
+	process->signal_pending = 1;
+	assert(process64_wait_on64(&token) == -4);
+	irq_off64 = 0;
+	channel_sleep64 = NULL; collect_on_sleep64 = 0;
+	current_task64 = saved;
+	process->thread.task = NULL;
+	assert(process64_discard_prepared(&process) == 0);
+}
+
 static void isolation64(void)
 {
-	struct PROCESS64 *processes[4] = {0}, *extra = NULL;
+	struct PROCESS64 *processes[USER_SPACE_LIMIT64] = {0}, *extra = NULL;
 	size_t base = live_pages64;
 
 	fixture64(); next_pid = PROCESS64_PID_MAX;
-	for (unsigned int i = 0; i < 4; i++) {
+	for (unsigned int i = 0; i < USER_SPACE_LIMIT64; i++) {
 		if (i == 2) { next_pid = PROCESS64_PID_MAX; }
 		assert(prepare64(&processes[i]) == 0);
 		assert(processes[i]->pid == (i == 0 ? PROCESS64_PID_MAX : i + 1));
@@ -482,7 +524,7 @@ static void isolation64(void)
 	unsigned int calls = alloc_calls64;
 
 	assert(prepare64(&extra) == -12 && extra == NULL && alloc_calls64 == calls);
-	for (unsigned int i = 0; i < 4; i++) {
+	for (unsigned int i = 0; i < USER_SPACE_LIMIT64; i++) {
 		assert(*(uint8_t *) processes[i]->memory->heap_storage.kernel_address == i + 1);
 		assert(process64_discard_prepared(&processes[i]) == 0 && !processes[i]);
 	}
@@ -956,6 +998,7 @@ int main(void)
 {
 	(void) cleaned64;
 	reset64(); assert(address_space_init64() == 0);
+	channels64();
 	isolation64();
 	user_copy64(); failures_process64(); permissions_process64();
 	execution64(); close_lifetime64(); command_limits64();
