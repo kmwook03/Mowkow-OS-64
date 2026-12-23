@@ -21,6 +21,8 @@
 #include <timer64.h>
 #include <window64.h>
 
+#include "tty_stub64.h"
+
 #define WIDTH64 128
 #define HEIGHT64 64
 #define STRIDE64 136
@@ -382,6 +384,63 @@ static void messages64(struct CONSOLE64 *boot, struct CONSOLE64 *second)
 	boot->lang_hangul = second->lang_hangul = 1;
 }
 
+/* The window of a UNIX program: preedit covers cells, closing is a hangup. */
+static void terminal64(struct CONSOLE64 *con)
+{
+	struct TTY64 tty = {0};
+	uint8_t before[BYTES64 + 32];
+	struct EVENT64 event;
+	const uint16_t places[][2] = {{0, 0}, {40, 16}, {WIDTH64 - 8, 48}, {WIDTH64, 48}};
+	uint16_t x = con->cursor_x, y = con->cursor_y;
+
+	console_cursor_wait64(con, 0);
+	con->tty = &tty;
+	hangul64_init(&con->composing);
+	con->composing.state = 1;
+	memcpy(before, pixels64[0], sizeof(before));
+	for (size_t i = 0; i < sizeof(places) / sizeof(places[0]); i++) {
+		con->cursor_x = places[i][0]; con->cursor_y = places[i][1];
+		for (size_t j = 16; j < 16 + sheets64[0].buf_size; j++) {
+			if ((j - 16) % STRIDE64 >= WIDTH64) { continue; }
+			pixels64[0][j] = before[j] = (uint8_t) (j * 7 + i);
+		}
+		console_overlay_show64(con);
+		assert(con->overlay_drawn && memcmp(before, pixels64[0], sizeof(before)) != 0);
+		console_overlay_show64(con);
+		assert(con->cursor_x == places[i][0]);
+		console_overlay_hide64(con);
+		assert(!con->overlay_drawn && memcmp(before, pixels64[0], sizeof(before)) == 0);
+	}
+	hangul64_init(&con->composing);
+	con->overlay_drawn = 1;
+	console64_attach_sheet(con, &sheets64[0], 0, 0, WIDTH64, HEIGHT64);
+	assert(!con->overlay_drawn && tty_rows64 == 4 && tty_columns64 == 16);
+	con->size_generation--;
+	/* The program has a second to leave, unless asked again. */
+	for (int twice = 0; twice < 2; twice++) {
+		uint64_t start = tty_now64;
+
+		tty_hangups64 = 0;
+		console64_request_close(con);
+		assert(tty_hangups64 == 1 && !con->close_requested);
+		if (twice) {
+			console64_request_close(con);
+		} else {
+			tty_now64 = start + CONSOLE64_HANGUP_TICKS - 1;
+			console64_reap_closed();
+			assert(!con->close_requested);
+			tty_now64++;
+			console64_reap_closed();
+		}
+		assert(con->close_requested && tty_hangups64 == 1);
+		con->close_requested = con->hangup = 0;
+		while (fifo64_get(&con->keys, &event) == 0) { }
+	}
+	con->tty = NULL;
+	console_cursor_wait64(con, 1);
+	con->cursor_x = x; con->cursor_y = y;
+}
+
 int main(void)
 {
 	struct BOOTINFO64 info = { .scrnx = WIDTH64, .scrny = HEIGHT64,
@@ -414,6 +473,7 @@ int main(void)
 	current64 = boot->task;
 	assert(console64_size() == (16U | (4U << 16) | ((uint64_t) 1 << 32)));
 	assert(console64_hangul_smoke() == 1);
+	terminal64(boot);
 	for (int mode = 0; mode <= 1; mode++) {
 #ifndef __aarch64__
 		size_t at = serial_length64;

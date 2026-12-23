@@ -136,6 +136,11 @@
 #define UNIX64_SYS_GETPGID 0x12e     /* pid or 0 -> pgid */
 #define UNIX64_SYS_SETSID 0x12f      /* -> new session ID */
 #define UNIX64_SYS_GETSID 0x130      /* pid or 0 -> session ID */
+/* fd, UNIX64_TTY_* operation, argument, when -> 0 unless noted. ENOTTY for other
+ * files and, for the groups, a terminal that is not the caller's; EIO once it
+ * has hung up. A background group that changes a terminal gets SIGTTOU.
+ */
+#define UNIX64_SYS_TTY_CONTROL 0x131
 
 #define UNIX64_SIGHUP 1
 #define UNIX64_SIGINT 2
@@ -186,7 +191,7 @@
 /* Per-OFD status word, shared by dup/fork aliases. GETFL ignores argument and
  * returns an FL access mode plus APPEND/NONBLOCK. SETFL ignores access-mode
  * bits, replaces APPEND/NONBLOCK and rejects other bits with EINVAL.
- * NONBLOCK on a stream (console) is ENOTSUP. FL values are not open flags.
+ * FL values are not open flags.
  */
 #define UNIX64_F_GETFL 5
 #define UNIX64_F_SETFL 6
@@ -210,6 +215,63 @@
 #define UNIX64_OPEN_TRUNC 16
 #define UNIX64_OPEN_APPEND 32
 #define UNIX64_OPEN_EXCL 64
+#define UNIX64_TTY_GETATTR 1     /* struct UNIX_TERMIOS64 * */
+/* struct UNIX_TERMIOS64 *, when: TCSANOW, TCSADRAIN, TCSAFLUSH. Bits that are
+ * not supported are dropped and read back as 0.
+ */
+#define UNIX64_TTY_SETATTR 2
+#define UNIX64_TTY_FLUSH 3       /* TCIFLUSH, TCOFLUSH, TCIOFLUSH */
+#define UNIX64_TTY_FLOW 4        /* TCOOFF, TCOON, TCIOFF, TCION */
+#define UNIX64_TTY_DRAIN 5
+#define UNIX64_TTY_GETPGRP 6     /* -> foreground group */
+#define UNIX64_TTY_SETPGRP 7     /* group of the caller's session, else EPERM */
+#define UNIX64_TTY_GETSIZE 8     /* struct UNIX_WINSIZE64 * */
+#define UNIX64_TTY_SETSIZE 9
+#define UNIX64_TTY_GETSID 10     /* -> session */
+#define UNIX64_TCSAFLUSH 2
+#define UNIX64_TCOFLUSH 1
+#define UNIX64_TCIOFLUSH 2
+#define UNIX64_TCOOFF 0
+#define UNIX64_TCOON 1
+#define UNIX64_TCION 3
+
+/* Supported termios bits and indices, equal to libc's. */
+#define UNIX64_INLCR 0100
+#define UNIX64_IGNCR 0200
+#define UNIX64_ICRNL 0400
+#define UNIX64_IXON 02000
+#define UNIX64_IXANY 04000
+#define UNIX64_IXOFF 010000      /* kept, without effect */
+#define UNIX64_IUTF8 040000
+#define UNIX64_OPOST 1
+#define UNIX64_ONLCR 4
+#define UNIX64_CS8 060
+#define UNIX64_CREAD 0200
+#define UNIX64_CBAUD 010017      /* any speed is kept, without effect */
+#define UNIX64_B38400 017
+#define UNIX64_ISIG 1
+#define UNIX64_ICANON 2
+#define UNIX64_ECHO 010
+#define UNIX64_ECHOE 020
+#define UNIX64_ECHOK 040
+#define UNIX64_ECHONL 0100
+#define UNIX64_NOFLSH 0200
+#define UNIX64_TOSTOP 0400
+#define UNIX64_ECHOCTL 01000
+#define UNIX64_IEXTEN 0100000    /* kept, without effect */
+#define UNIX64_VINTR 0
+#define UNIX64_VQUIT 1
+#define UNIX64_VERASE 2
+#define UNIX64_VKILL 3
+#define UNIX64_VEOF 4
+#define UNIX64_VTIME 5
+#define UNIX64_VMIN 6
+#define UNIX64_VSTART 8
+#define UNIX64_VSTOP 9
+#define UNIX64_VSUSP 10
+#define UNIX64_VEOL 11
+#define UNIX64_NCCS 32
+
 #define UNIX64_WAIT_NOHANG 1
 #define UNIX64_WAIT_UNTRACED 2
 #define UNIX64_WAIT_CONTINUED 8
@@ -231,6 +293,22 @@
  * Sysdeps convert these records field by field to libc structures. Callers
  * zero reserved fields; the kernel never exports its padding or private data.
  */
+struct UNIX_TERMIOS64 {
+	uint32_t iflag;
+	uint32_t oflag;
+	uint32_t cflag;
+	uint32_t lflag;
+	/* 0 disables a control character. */
+	uint8_t cc[UNIX64_NCCS];
+};
+
+struct UNIX_WINSIZE64 {
+	uint16_t rows;
+	uint16_t columns;
+	uint16_t pixel_width;
+	uint16_t pixel_height;
+};
+
 struct UNIX_SIGACTION64 {
 	uint64_t handler;
 	uint64_t restorer;

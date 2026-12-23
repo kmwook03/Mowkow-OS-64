@@ -12,6 +12,13 @@
 #undef copy_bytes
 #include "../src64/kernel/process_file64.c"
 #include "../src64/kernel/pipe64.c"
+#include "../src64/kernel/tty64.c"
+#include "tty_console_stub64.h"
+#include "../src64/lib/utf864.c"
+
+static uint64_t now64;
+uint64_t unix_ticks64(void) { return now64; }
+
 #include "../src64/kernel/process64.c"
 #include "../src64/kernel/signal64.c"
 #include "../src64/kernel/user_access64.c"
@@ -1014,6 +1021,7 @@ int main(void)
 	lifecycle64(); exec_transaction64(); fork_transaction64();
 	file_duplicates64(); file_pool_exhaustion64();
 	file_cloexec64();
+	stdio_terminal64();
 	stdio_cloexec64();
 	console_open64();
 	puts("process memory: private ELF, argv, W^X, slots, execution, exit/reap and rollback PASS");

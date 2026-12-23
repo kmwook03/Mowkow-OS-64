@@ -16,6 +16,13 @@
 int utf8_decode64(const char *str, size_t available, uint32_t *unicode,
 	size_t *consumed);
 
+/* Terminal cells of a scalar are two for Hangul syllables and jamo, else one. */
+static inline int utf8_wide64(uint32_t unicode)
+{
+	return (unicode >= 0xac00 && unicode <= 0xd7a3) ||
+		(unicode >= 0x3131 && unicode <= 0x3163);
+}
+
 /* Lead-byte width only; this does not validate a complete sequence. */
 int utf8_byte_len64(unsigned char byte);
 /* Compatibility wrapper for NUL-terminated strings only. For byte buffers use

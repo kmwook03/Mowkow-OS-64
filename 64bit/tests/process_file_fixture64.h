@@ -122,19 +122,46 @@ static void console_open64(void)
 	struct PROCESS64_FILE file = {.used = 1, .shared = &shared};
 	struct FILE_INFO64 info;
 
-	current_task64 = NULL;
-	assert(process_file_console64(&shared) == -6);
 	current_task64 = &task;
+	process.sid = process.pgid = 5;
 	assert(process_file_console64(&shared) == -6 && shared.ops == NULL);
-	process.console = (struct CONSOLE64 *) &console_tokens64[1];
-	assert(process_file_console64(&shared) == 0 && shared.console == process.console);
+
+	struct TTY64 *tty = tty64_create(5, 5);
+
+	assert(process_file_terminal64(&(struct PROCESS64_FILE) {0}) == NULL);
+	assert(process_file_console64(&shared) == 0 && process_file_terminal64(&file) == tty);
+	assert(tty->references == 2);
 	assert(process_file_tty64(&file) && process_file_check64(&file, 0) == 0);
 	assert(process_file_check64(&file, 1) == -9);
 	shared.flags |= PROCESS_FILE_WRITE64;
 	assert(process_file_check64(&file, 1) == 0);
 	assert(process_file_stat64(&file, &info) == 0 && info.flags64 == FILE_DEVICE64);
 	assert(info.identity64 == VFS_TTY_IDENTITY64);
+	process_file_close64(&file);
+	tty64_put(tty);
+	assert(tty->references == 0);
 	current_task64 = saved;
+}
+
+/* The first UNIX image turns console streams, and only them, into a terminal. */
+static void stdio_terminal64(void)
+{
+	struct PROCESS64 process = {.sid = 5, .pgid = 5};
+	struct TTY64 *tty = tty64_create(5, 5);
+
+	assert(process_file_stdio64(&process, (struct CONSOLE64 *) &console_tokens64[0]) == 0);
+	install_file_fixture64(&process, 3, 7, 0);
+	assert(process_file_terminal64(&process.files[0]) == NULL);
+	process_file_set_terminal64(&process, tty);
+	/* One OFD for input, one that stdout and stderr share. */
+	assert(tty->references == 3 && process_file_terminal64(&process.files[3]) == NULL);
+	for (int fd = 0; fd < 3; fd++) {
+		assert(process_file_terminal64(&process.files[fd]) == tty);
+		assert(process_file_tty64(&process.files[fd]));
+	}
+	process_files_close64(&process, 0);
+	assert(tty->references == 1);
+	tty64_put(tty);
 }
 
 static void stdio_cloexec64(void)

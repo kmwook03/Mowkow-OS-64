@@ -11,6 +11,7 @@
 #include "../src64/kernel/gui64.c"
 #include "../src64/kernel/console_render64.c"
 #include "../src64/kernel/console_queue64.c"
+#include "tty_stub64.h"
 
 const uint8_t hankaku64[4096] = { [65 * 16] = 0xff };
 struct MEMMAN64 memman64;

@@ -177,6 +177,12 @@ uintptr_t memman64_alloc_4k(struct MEMMAN64 *man, size_t size)
 /* pipe_peer64 is the other process, run while this one sleeps. */
 static int (*pipe_peer64)(void);
 static const void *slept_on64, *woken_on64;
+int process64_wait_time64(const void *channel, uint64_t ticks)
+{
+	assert(ticks == 0);
+	return process64_wait_on64(channel);
+}
+
 int process64_wait_on64(const void *channel)
 {
 	int status;
@@ -197,6 +203,8 @@ int process64_signal_set64(uintptr_t handler, uintptr_t restorer)
 {
 	(void) handler; (void) restorer; return -38;
 }
+#include "tty_console_stub64.h"
+
 /* signal64.c has its own fixture; these record what reaches it. */
 static uint64_t signal_args64[3], interrupted64[2];
 static int sent64;
@@ -222,6 +230,17 @@ int64_t job64_setpgid(int64_t pid, int64_t pgid)
 int64_t job64_getpgid(int64_t pid) { return signal_call64((uint64_t) pid, 0, 5); }
 int64_t job64_setsid(void) { return signal_call64(0, 0, 6); }
 int64_t job64_getsid(int64_t pid) { return signal_call64((uint64_t) pid, 0, 7); }
+int signal64_send_group(uint32_t pgid, unsigned int number)
+{
+	(void) pgid; (void) number;
+	return 0;
+}
+int signal64_background(const struct PROCESS64 *target, unsigned int number)
+{
+	assert(target == current);
+	return -(int) number;
+}
+int job64_check_group(uint64_t pgid, uint32_t sid) { return pgid == sid ? 0 : -1; }
 void signal64_send(struct PROCESS64 *target, unsigned int number)
 {
 	assert(irq_off64 && target == current);
@@ -1070,17 +1089,6 @@ static int test_unix_bridge64(void)
 	console_read_result = -1;
 	CHECK64((int64_t) call64(UNIX64_SYS_READ, 0, buffer, 8, 0, 0) == -4);
 	CHECK64(pins64 == 0);
-	/* A fork child never sleeps on the owner's console FIFO, via any alias. */
-	uint32_t reads = console_reads;
-
-	process.fork_task = (struct TASK64 *) (void *) &console_token;
-	CHECK64((int64_t) call64(UNIX64_SYS_READ, 0, buffer, 8, 0, 0) == -95);
-	CHECK64(call64(UNIX64_SYS_DUP2, 0, 5, 0, 0, 0) == 5);
-	CHECK64((int64_t) call64(UNIX64_SYS_READ, 5, buffer, 8, 0, 0) == -95);
-	CHECK64(call64(SYS_READ, 5, buffer, 8, 0, 0) == ERROR64);
-	CHECK64(console_reads == reads && pins64 == 0);
-	CHECK64(call64(UNIX64_SYS_CLOSE, 5, 0, 0, 0, 0) == 0);
-	process.fork_task = NULL;
 	io_failure64 = 1;
 	CHECK64((int64_t) call64(UNIX64_SYS_WRITE, 1, buffer, 8, 0, 0) == -12);
 	io_failure64 = 0;
@@ -1234,9 +1242,6 @@ static int test_unix_fcntl64(void)
 		(1ULL << 32) | UNIX64_FL_APPEND, 0, 0) == -22);
 	CHECK64(call64(UNIX64_SYS_FCNTL, 4, UNIX64_F_SETFL, UNIX64_FL_APPEND, 0, 0) == 0);
 	CHECK64(call64(UNIX64_SYS_FCNTL, 3, UNIX64_F_GETFL, 0, 0, 0) == UNIX64_FL_APPEND);
-	/* Console streams accept APPEND, but cannot honor NONBLOCK before A3. */
-	CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, 0, UNIX64_F_SETFL,
-		UNIX64_FL_NONBLOCK, 0, 0) == -95);
 	CHECK64(call64(UNIX64_SYS_FCNTL, 1, UNIX64_F_SETFL, UNIX64_FL_APPEND, 0, 0) == 0);
 	CHECK64(call64(UNIX64_SYS_FCNTL, 2, UNIX64_F_GETFL, 0, 0, 0) ==
 		(UNIX64_FL_WRONLY | UNIX64_FL_APPEND));

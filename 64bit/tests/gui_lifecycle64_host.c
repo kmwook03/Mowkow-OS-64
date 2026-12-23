@@ -13,6 +13,8 @@
 #define STRIDE64 328
 #define MAX_ALLOCATIONS64 64
 
+#include "tty_stub64.h"
+
 static const struct CONSOLE64 *process_busy_console64;
 int process64_reap_console64(const struct CONSOLE64 *con)
 {

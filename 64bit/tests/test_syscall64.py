@@ -43,6 +43,7 @@ class Syscall64Test(unittest.TestCase):
                             str(ROOT / "64bit/src64/kernel/pipe64.c"),
                             str(ROOT / "64bit/src64/kernel/process_file64.c"),
                             str(ROOT / "64bit/src64/kernel/unix_wait64.c"),
+                            str(ROOT / "64bit/src64/kernel/tty64.c"),
                             "-o",
                             str(executable),
                         ],

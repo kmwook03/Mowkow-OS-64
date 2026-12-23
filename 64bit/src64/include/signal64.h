@@ -62,6 +62,11 @@ int signal64_send_group(uint32_t pgid, unsigned int number);
 void signal64_notify_parent(const struct PROCESS64 *child, int job);
 /* `leaver` exited: hang up stopped groups it was the last to look after. */
 void signal64_orphans(const struct PROCESS64 *leaver);
+/* The current process did in the background what `number` (TTIN or TTOU) is
+ * for. Caller holds irq-save. -EINTR once its group has been signalled, -EIO
+ * if that could not stop it, or 0 if it may write anyway.
+ */
+int signal64_background(const struct PROCESS64 *process, unsigned int number);
 /* A user fault. 0 if a handler will run at the coming user return, otherwise
  * the process is terminated with `status` and 1 is returned.
  */
@@ -78,5 +83,7 @@ int64_t job64_setpgid(int64_t pid, int64_t pgid);
 int64_t job64_getpgid(int64_t pid);
 int64_t job64_setsid(void);
 int64_t job64_getsid(int64_t pid);
+/* Caller holds irq-save: 0, -EINVAL or, without a member in `sid`, -EPERM. */
+int job64_check_group(uint64_t pgid, uint32_t sid);
 
 #endif

@@ -5,6 +5,7 @@
 #include <sheet64.h>
 #include <mtask64.h>
 #include <syscall64.h>
+#include <tty64.h>
 #include <utf864.h>
 #include <window64.h>
 
@@ -77,13 +78,13 @@ static void console_flush_dirty64(struct CONSOLE64 *con)
 	con->dirty_valid = 0;
 }
 
-static void serial_putc64(char c)
+void console_serial64(char c)
 {
 #ifdef __aarch64__
 	(void) c;
 #else
 	if (c == '\n') {
-		serial_putc64('\r');
+		console_serial64('\r');
 	}
 	while ((io_in8(0x3f8 + 5) & 0x20) == 0) {
 	}
@@ -140,6 +141,9 @@ static void console_cursor_show64(struct CONSOLE64 *con)
 		x = con->caret_x;
 		y = con->caret_y;
 		width = con->caret_cells * CONSOLE64_FONT_W;
+	} else if (con->tty != NULL) {
+		if (con->overlay_drawn) { width = CONSOLE64_HANGUL_W; }
+		if (x + width > con->width) { x = con->width - width; }
 	} else if (con->composing.state != 0 && x >= CONSOLE64_HANGUL_W) {
 		x -= CONSOLE64_HANGUL_W;
 		width = CONSOLE64_HANGUL_W;
@@ -333,11 +337,58 @@ static void console_draw_preedit_unleased64(struct CONSOLE64 *con)
 		CONSOLE64_HANGUL_W, CONSOLE64_FONT_H);
 }
 
+/* A terminal program owns every cell, so its preedit covers and restores. */
+static void overlay_copy64(struct CONSOLE64 *con, int restore)
+{
+	for (uint32_t i = 0; i < sizeof(con->overlay); i++) {
+		uint8_t *pixel = con->vram + (size_t) (con->overlay_y + i / CONSOLE64_HANGUL_W) *
+			con->stride + con->overlay_x + i % CONSOLE64_HANGUL_W;
+
+		if (restore) { *pixel = con->overlay[i]; }
+		else { con->overlay[i] = *pixel; }
+	}
+}
+
+void console_overlay_show64(struct CONSOLE64 *con)
+{
+	struct SURFACE64 surface;
+
+	if (con->overlay_drawn || hangul_font == NULL || !console_render_begin64(con)) { return; }
+	surface = console_surface64(con);
+	if (surface64_valid(&surface) && con->width >= CONSOLE64_HANGUL_W &&
+		con->cursor_y + CONSOLE64_FONT_H <= con->height) {
+		con->overlay_x = con->cursor_x + CONSOLE64_HANGUL_W <= con->width ?
+			con->cursor_x : (uint16_t) (con->width - CONSOLE64_HANGUL_W);
+		con->overlay_y = con->cursor_y;
+		overlay_copy64(con, 0);
+		con->overlay_drawn = 1;
+		fill_rect64(con, con->overlay_x, con->overlay_y, CONSOLE64_HANGUL_W,
+			CONSOLE64_FONT_H, con->color_bg);
+		hangul64_draw_johab(&surface, con->overlay_x, con->overlay_y, con->color_fg,
+			hangul_font, HANGUL64_FONT_SIZE, hangul64_to_johab(&con->composing));
+		console_flush64(con, con->overlay_x, con->overlay_y, CONSOLE64_HANGUL_W,
+			CONSOLE64_FONT_H);
+	}
+	console_render_end64(con);
+}
+
+void console_overlay_hide64(struct CONSOLE64 *con)
+{
+	if (!con->overlay_drawn || !console_render_begin64(con)) { return; }
+	overlay_copy64(con, 1);
+	con->overlay_drawn = 0;
+	console_flush64(con, con->overlay_x, con->overlay_y, CONSOLE64_HANGUL_W, CONSOLE64_FONT_H);
+	console_render_end64(con);
+}
+
+int console64_tty_lease(struct CONSOLE64 *con) { return console_render_begin64(con); }
+void console64_tty_release(struct CONSOLE64 *con) { console_render_end64(con); }
+
 static void console_newline_unleased64(struct CONSOLE64 *con)
 {
 	con->cursor_x = 0;
 	con->cursor_y += CONSOLE64_FONT_H;
-	serial_putc64('\n');
+	console_serial64('\n');
 	scroll_if_needed64(con);
 }
 
@@ -365,8 +416,7 @@ static void console_put_char_unleased64(struct CONSOLE64 *con, const char *s, in
 		return;
 	}
 	width = CONSOLE64_FONT_W;
-	if ((unicode >= 0xac00 && unicode <= 0xd7a3) ||
-		(unicode >= 0x3131 && unicode <= 0x3163)) {
+	if (utf8_wide64(unicode)) {
 		width = CONSOLE64_HANGUL_W;
 	}
 	if (con->cursor_x + width > con->width) {
@@ -391,13 +441,13 @@ static void console_put_char_unleased64(struct CONSOLE64 *con, const char *s, in
 	}
 	con->cursor_x += width;
 	if (error != 0) {
-		serial_putc64((char) 0xef);
-		serial_putc64((char) 0xbf);
-		serial_putc64((char) 0xbd);
+		console_serial64((char) 0xef);
+		console_serial64((char) 0xbf);
+		console_serial64((char) 0xbd);
 		return;
 	}
 	for (i = 0; i < len; i++) {
-		serial_putc64(s[i]);
+		console_serial64(s[i]);
 	}
 }
 
@@ -437,9 +487,9 @@ static void console_erase_prev_unleased64(struct CONSOLE64 *con, uint16_t width)
 		con->caret_cells = width / CONSOLE64_FONT_W;
 	}
 	fill_rect64(con, con->cursor_x, con->cursor_y, width, CONSOLE64_FONT_H, con->color_bg);
-	serial_putc64('\b');
-	serial_putc64(' ');
-	serial_putc64('\b');
+	console_serial64('\b');
+	console_serial64(' ');
+	console_serial64('\b');
 }
 
 static void console_prompt_unleased64(struct CONSOLE64 *con)
@@ -529,6 +579,10 @@ int console_attach_sheet_checked64(struct CONSOLE64 *con, struct SHEET64 *sht,
 	   시그널 없는 SIGWINCH가 이 이벤트다. */
 	con->size_generation++;
 	con->dirty_valid = 0;
+	con->overlay_drawn = 0;
+	if (con->tty != NULL) {
+		tty64_resize(con->tty, h / CONSOLE64_FONT_H, w / CONSOLE64_FONT_W);
+	}
 	if (con->raw_mode != 0) {
 		console_raw_push64(con, TTY_KIND_RESIZE, 0);
 	}

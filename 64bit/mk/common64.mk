@@ -16,6 +16,7 @@ COMMON64_C_SRCS = \
 	$(SRC64_DIR)/kernel/console_editor64.c \
 	$(SRC64_DIR)/kernel/console_command64.c \
 	$(SRC64_DIR)/kernel/console_queue64.c \
+	$(SRC64_DIR)/kernel/console_tty64.c \
 	$(SRC64_DIR)/kernel/devfs64.c \
 	$(SRC64_DIR)/kernel/elf64_loader.c \
 	$(SRC64_DIR)/kernel/ext2_64.c \
@@ -36,6 +37,7 @@ COMMON64_C_SRCS = \
 	$(SRC64_DIR)/kernel/shutdown64.c \
 	$(SRC64_DIR)/kernel/syscall64.c \
 	$(SRC64_DIR)/kernel/tmpfs64.c \
+	$(SRC64_DIR)/kernel/tty64.c \
 	$(SRC64_DIR)/kernel/unix_bridge64.c \
 	$(SRC64_DIR)/kernel/unix_wait64.c \
 	$(SRC64_DIR)/kernel/user_access64.c \

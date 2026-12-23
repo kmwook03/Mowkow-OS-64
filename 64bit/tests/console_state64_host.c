@@ -585,6 +585,12 @@ static void status_indicator64(void)
 	expect_status64(0);
 	assert(gui64_handle_key(0x57) == 1 && gui64_handle_key(0xd7) == 0);
 	assert(gui64_focused_console() == other); /* F11 preserves keyboard ownership. */
+	/* F12 resizes console 0 whoever has the keyboard. */
+	uint16_t width = console64_active()->width;
+
+	assert(gui64_handle_key(0x58) == 1 && console64_active()->width != width);
+	assert(gui64_handle_key(0xd8) == 0 && gui64_handle_key(0x58) == 1);
+	assert(console64_active()->width == width && gui64_focused_console() == other);
 	expect_status64(0);
 	select64(con);
 	/* Third taskbar entry cannot fit left of the badge; its undrawn prefix

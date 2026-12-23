@@ -50,7 +50,8 @@ SA_ONSTACK은 ENOTSUP이며 `longjmp`로 handler를 벗어날 수 있다.
 SIGCANCEL의 sigaction은 ENOSYS로 upstream의 cancellation opt-out을 선택한다. pthread,
 mmap/munmap, 일반 VFS를 제공하지 않는다. 내부 signal 32의
 등록·전달·커널 snapshot 복귀는 raw UAPI로 검증하며 libc cancellation과 구분한다.
-자식의 콘솔 stdin은 A3의 reader queue 전까지 ENOTSUP다. stdio는 콘솔 OFD이므로
-`dup()`·`dup2()`로 복제·리다이렉션할 수 있다. F_SETFL은 O_APPEND·O_NONBLOCK만
-바꾸며 콘솔의 O_NONBLOCK은 A3 전까지 ENOTSUP다.
+stdio는 창마다 하나인 터미널의 OFD다. tcgetattr·tcsetattr·tcflush·tcflow·tcdrain,
+tcgetpgrp·tcsetpgrp·tcgetsid, TIOCGWINSZ·TIOCSWINSZ, ttyname(항상 `/dev/tty`)을
+제공한다. tcsendbreak은 upstream에서 abort한다. `dup()`·`dup2()`로 복제·리다이렉션할 수 있다. F_SETFL은 O_APPEND·O_NONBLOCK만
+바꾼다.
 8-MiB arena는 image 전체 수명에 매핑되며 free는 재사용을 뜻한다.

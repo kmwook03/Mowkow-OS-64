@@ -94,6 +94,7 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str) -> None:
                 console.modes[index] = console.hangul
                 console._send(["ret"])
                 console.wait_seen(before, f"libc {index + 1}: SIGNAL PASS\n", 90)
+                console.wait_seen(before, f"libc {index + 1}: TTY PASS\n", 20)
                 console.wait_seen(before, f"libc {index + 1}: FORK PASS\n", 90)
                 console.wait_seen(before, f"libc {index + 1}: WAIT\n", 20)
             for index in range(2):

@@ -133,6 +133,7 @@ struct SHEET64 *gui64_init(const struct BOOTINFO64 *info)
 	return &sheet64;
 }
 struct CONSOLE64 *gui64_focused_console(void) { return console64_token(); }
+void console64_tty_pump(struct CONSOLE64 *con) { assert(con == console64_token()); }
 int gui64_handle_key(uint16_t key)
 {
 	system_keys64++;

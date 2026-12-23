@@ -6,7 +6,9 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <termios.h>
 
 namespace {
 int64_t call(uint64_t number, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0,
@@ -32,6 +34,28 @@ static_assert(SA_RESTART == UNIX64_SA_RESTART && SA_NOCLDSTOP == UNIX64_SA_NOCLD
 	SA_RESETHAND == UNIX64_SA_RESETHAND);
 constexpr unsigned long SA_ALL64 = SA_RESTART | SA_NOCLDSTOP | SA_NOCLDWAIT |
 	SA_NODEFER | SA_RESETHAND;
+
+/* As are termios bits, control characters and the window size. */
+static_assert(ICRNL == UNIX64_ICRNL && IXON == UNIX64_IXON && IUTF8 == UNIX64_IUTF8 &&
+	IXANY == UNIX64_IXANY && IXOFF == UNIX64_IXOFF && INLCR == UNIX64_INLCR &&
+	IGNCR == UNIX64_IGNCR && OPOST == UNIX64_OPOST && ONLCR == UNIX64_ONLCR);
+static_assert(ISIG == UNIX64_ISIG && ICANON == UNIX64_ICANON && ECHO == UNIX64_ECHO &&
+	ECHOE == UNIX64_ECHOE && ECHOK == UNIX64_ECHOK && ECHONL == UNIX64_ECHONL &&
+	NOFLSH == UNIX64_NOFLSH && TOSTOP == UNIX64_TOSTOP && ECHOCTL == UNIX64_ECHOCTL &&
+	IEXTEN == UNIX64_IEXTEN && CS8 == UNIX64_CS8 && CREAD == UNIX64_CREAD &&
+	CBAUD == UNIX64_CBAUD && B38400 == UNIX64_B38400);
+static_assert(VINTR == UNIX64_VINTR && VQUIT == UNIX64_VQUIT && VERASE == UNIX64_VERASE &&
+	VKILL == UNIX64_VKILL && VEOF == UNIX64_VEOF && VTIME == UNIX64_VTIME &&
+	VMIN == UNIX64_VMIN && VSTART == UNIX64_VSTART && VSTOP == UNIX64_VSTOP &&
+	VSUSP == UNIX64_VSUSP && VEOL == UNIX64_VEOL && NCCS == UNIX64_NCCS);
+static_assert(TCSAFLUSH == UNIX64_TCSAFLUSH && TCIOFLUSH == UNIX64_TCIOFLUSH &&
+	TCOOFF == UNIX64_TCOOFF && TCION == UNIX64_TCION &&
+	sizeof(struct winsize) == sizeof(UNIX_WINSIZE64));
+
+template<typename T> int tty_control64(int fd, int operation, T argument)
+{
+	return unix64_result_errno(call(UNIX64_SYS_TTY_CONTROL, fd, operation, (uintptr_t) argument));
+}
 
 /* Signals beyond 32 do not exist here, so their set bits are dropped. */
 uint32_t signal_set64(const sigset_t *set) { return (uint32_t) set->sig[0]; }
@@ -352,6 +376,68 @@ int sys_stat(fsfd_target target, int fd, const char *path, int flags, struct sta
 
 int sys_close(int fd) { return unix64_result_errno(call(UNIX64_SYS_CLOSE, fd)); }
 int sys_isatty(int fd) { return unix64_result_errno(call(UNIX64_SYS_ISATTY, fd)); }
+
+/* NOTE: every terminal is its session's, so this name opens the right one. */
+int sys_ttyname(int fd, char *buffer, size_t size)
+{
+	static const char name[] = "/dev/tty";
+
+	if (int error = sys_isatty(fd); error != 0) { return error; }
+	if (size < sizeof(name)) { return ERANGE; }
+	memcpy(buffer, name, sizeof(name));
+	return 0;
+}
+
+int sys_tcgetattr(int fd, struct termios *attributes)
+{
+	UNIX_TERMIOS64 wire;
+	int error = tty_control64(fd, UNIX64_TTY_GETATTR, &wire);
+
+	if (error != 0) { return error; }
+	memset(attributes, 0, sizeof(*attributes));
+	attributes->c_iflag = wire.iflag;
+	attributes->c_oflag = wire.oflag;
+	attributes->c_cflag = wire.cflag;
+	attributes->c_lflag = wire.lflag;
+	memcpy(attributes->c_cc, wire.cc, sizeof(wire.cc));
+	attributes->ibaud = attributes->obaud = wire.cflag & CBAUD;
+	return 0;
+}
+
+int sys_tcsetattr(int fd, int when, const struct termios *attributes)
+{
+	UNIX_TERMIOS64 wire = {attributes->c_iflag, attributes->c_oflag, attributes->c_cflag,
+		attributes->c_lflag, {}};
+
+	memcpy(wire.cc, attributes->c_cc, sizeof(wire.cc));
+	return unix64_result_errno(call(UNIX64_SYS_TTY_CONTROL, fd, UNIX64_TTY_SETATTR,
+		reinterpret_cast<uintptr_t>(&wire), static_cast<uintptr_t>(when)));
+}
+
+int sys_tcflush(int fd, int queue) { return tty_control64(fd, UNIX64_TTY_FLUSH, queue); }
+int sys_tcflow(int fd, int action) { return tty_control64(fd, UNIX64_TTY_FLOW, action); }
+int sys_tcdrain(int fd) { return tty_control64(fd, UNIX64_TTY_DRAIN, 0); }
+
+int sys_ioctl(int fd, unsigned long request, void *argument, int *result)
+{
+	*result = 0;
+	switch (request) {
+	case TIOCGPGRP:
+	case TIOCGSID: {
+		intptr_t value = call(UNIX64_SYS_TTY_CONTROL, fd, request == TIOCGSID ?
+			UNIX64_TTY_GETSID : UNIX64_TTY_GETPGRP);
+
+		if (value < 0) { return unix64_result_errno(value); }
+		*static_cast<pid_t *>(argument) = static_cast<pid_t>(value);
+		return 0;
+	}
+	case TIOCSPGRP:
+		return tty_control64(fd, UNIX64_TTY_SETPGRP, *static_cast<const pid_t *>(argument));
+	case TIOCGWINSZ: return tty_control64(fd, UNIX64_TTY_GETSIZE, argument);
+	case TIOCSWINSZ: return tty_control64(fd, UNIX64_TTY_SETSIZE, argument);
+	default: return EINVAL;
+	}
+}
 
 int sys_read(int fd, void *buffer, size_t size, ssize_t *count)
 {

@@ -1,0 +1,457 @@
+/* Terminal and its console front end: line discipline, job control, keys and
+ * Hangul composition, over a text screen instead of pixels.
+ */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "../src64/kernel/tty64.c"
+#include "../src64/kernel/console_tty64.c"
+
+#define COLUMNS64 40
+#define ROWS64 8
+
+static struct CONSOLE64 con64;
+static struct PROCESS64 process64 = {.pid = 7, .sid = 7, .pgid = 7};
+static uint64_t now64;
+static int irq64, leases64, shown64, hidden64, sent64[8], sends64, background64;
+static char screen64[ROWS64][COLUMNS64 * 4 + 1];
+static void (*sleeper64)(void);
+static const void *sleeping64;
+
+uint64_t platform_irq_save64(void) { uint64_t old = (uint64_t) irq64; irq64 = 1; return old; }
+void platform_irq_restore64(uint64_t value) { irq64 = (int) value; }
+void platform_irq_disable64(void) { irq64 = 1; }
+void platform_irq_enable64(void) { irq64 = 0; }
+struct PROCESS64 *process64_current(void) { return &process64; }
+struct TASK64 *task_now64(void) { return NULL; }
+int task_run64(struct TASK64 *task, int level, int priority)
+{
+	(void) task; (void) level; (void) priority;
+	return 0;
+}
+int task_sleep64(struct TASK64 *task) { (void) task; return 0; }
+struct CONSOLE64 *console_self64(void) { return &con64; }
+int console64_close_requested(const struct CONSOLE64 *con) { return con->close_requested; }
+void console64_process_input_key(struct CONSOLE64 *con, uint16_t key) { (void) con; (void) key; }
+uint64_t unix_ticks64(void) { return now64; }
+void console_serial64(char c) { (void) c; }
+const uint8_t *console64_hangul_font(void) { return (const uint8_t *) screen64; }
+void console_cursor_wait64(struct CONSOLE64 *con, int waiting) { con->caret_wanted = waiting; }
+void console_cursor_activity64(struct CONSOLE64 *con) { (void) con; }
+void console_toggle_language64(struct CONSOLE64 *con) { con->lang_hangul ^= 1; }
+void console64_set_raw_con(struct CONSOLE64 *con, int on) { con->raw_mode = on; }
+void console_overlay_show64(struct CONSOLE64 *con)
+{
+	if (!con->overlay_drawn) { con->overlay_drawn = 1; shown64++; }
+}
+void console_overlay_hide64(struct CONSOLE64 *con)
+{
+	if (con->overlay_drawn) { con->overlay_drawn = 0; hidden64++; }
+}
+int console64_tty_lease(struct CONSOLE64 *con) { (void) con; leases64++; return 1; }
+void console64_tty_release(struct CONSOLE64 *con) { (void) con; leases64--; }
+int copy_from_user64(void *out, const void *in, size_t size) { memcpy(out, in, size); return 0; }
+int copy_to_user64(void *out, const void *in, size_t size) { memcpy(out, in, size); return 0; }
+
+struct TTY64 *process_file_terminal64(const struct PROCESS64_FILE *file)
+{
+	return file->shared->ops == &tty_ops64 ? file->shared->tty : NULL;
+}
+int signal64_send_group(uint32_t pgid, unsigned int number)
+{
+	assert(pgid != 0 && sends64 < 8);
+	sent64[sends64++] = (int) (pgid * 100 + number);
+	return 0;
+}
+int signal64_background(const struct PROCESS64 *process, unsigned int number)
+{
+	assert(irq64 && process == &process64);
+	return background64 != 0 ? background64 : -(int) number;
+}
+int job64_check_group(uint64_t pgid, uint32_t sid)
+{
+	assert(irq64 && sid == 7);
+	return pgid == 9 ? 0 : -1;
+}
+void process64_wake_on64(const void *channel)
+{
+	if (channel == sleeping64) { sleeping64 = NULL; }
+}
+int process64_wait_on64(const void *channel) { return process64_wait_time64(channel, 0); }
+int process64_wait_time64(const void *channel, uint64_t ticks)
+{
+	void (*run)(void) = sleeper64;
+
+	assert(irq64 && channel != NULL);
+	now64 += ticks;
+	if (run == NULL) { return ticks != 0 ? 0 : -4; }
+	sleeper64 = NULL;
+	sleeping64 = channel;
+	irq64 = 0;
+	run();
+	irq64 = 1;
+	assert(sleeping64 == NULL);
+	return 0;
+}
+
+/* A row holds one byte a cell; the second cell of a wide one is '_'. */
+void console_put_char64(struct CONSOLE64 *con, const char *text, int length)
+{
+	uint32_t unicode;
+	size_t used;
+	int column = con->cursor_x / 8;
+
+	assert(leases64 == 1 && !con->overlay_drawn);
+	assert(utf8_decode64(text, (size_t) length, &unicode, &used) == 0 || length == 1);
+	screen64[con->cursor_y / 16][column] = length == 1 ? text[0] : 'H';
+	if (utf8_wide64(unicode)) { screen64[con->cursor_y / 16][column + 1] = '_'; }
+	con->cursor_x += utf8_wide64(unicode) ? 16 : 8;
+}
+void console_newline64(struct CONSOLE64 *con)
+{
+	con->cursor_x = 0;
+	con->cursor_y += 16;
+	assert(con->cursor_y < ROWS64 * 16);
+}
+
+static void clear64(void)
+{
+	memset(screen64, 0, sizeof(screen64));
+	con64.cursor_x = con64.cursor_y = 0;
+}
+
+static void type64(const char *text)
+{
+	assert(tty64_try_lock(con64.tty));
+	tty64_input(con64.tty, text, strlen(text));
+	tty64_unlock(con64.tty);
+	assert(leases64 == 0 && !con64.tty->busy && irq64 == 0);
+}
+
+static struct UNIX_FILE64 file64 = {.ops = &tty_ops64};
+
+static void expect64(size_t size, const char *text)
+{
+	char buffer[2 * TTY64_INPUT] = {0};
+	int64_t count = file64.ops->read(&file64, buffer, size);
+
+	if (count != (int64_t) strlen(text) || memcmp(buffer, text, strlen(text)) != 0) {
+		fprintf(stderr, "read %lld %s, want %s\n", (long long) count, buffer, text);
+		assert(0);
+	}
+}
+
+static int64_t read64(size_t size)
+{
+	char buffer[64];
+
+	return file64.ops->read(&file64, buffer, size);
+}
+
+static int64_t control64(uint64_t operation, uintptr_t argument)
+{
+	struct PROCESS64_FILE file = {.used = 1, .shared = &file64};
+
+	return tty64_control(&file, operation, argument, 0);
+}
+
+static void mode64(uint32_t off, uint32_t on, uint8_t minimum, uint8_t time)
+{
+	struct UNIX_TERMIOS64 termios;
+
+	assert(control64(UNIX64_TTY_GETATTR, (uintptr_t) &termios) == 0);
+	termios.lflag = (termios.lflag & ~off) | on;
+	termios.cc[UNIX64_VMIN] = minimum;
+	termios.cc[UNIX64_VTIME] = time;
+	assert(control64(UNIX64_TTY_SETATTR, (uintptr_t) &termios) == 0);
+}
+
+static void late_line64(void) { type64("late\n"); }
+static void one_byte64(void) { type64("a"); }
+static void slow_byte64(void) { now64 += 100; type64("b"); }
+
+static void lines64(void)
+{
+	char bulk[TTY64_INPUT + 8];
+
+	clear64();
+	type64("ab\177c");
+	assert(read64(8) == -4 && strcmp(screen64[0], "ac") == 0);
+	type64("\r");
+	assert(con64.cursor_x == 0 && con64.cursor_y == 16);
+	expect64(8, "ac\n");
+	/* A Hangul syllable is one character of two cells, a control two. */
+	clear64();
+	type64("x가\177y\003");
+	assert(strcmp(screen64[0], "xy^C") == 0 && sends64 == 1 && sent64[0] == 702);
+	assert(read64(8) == -4);
+	clear64();
+	type64("q\001\177\177z\025w\n");
+	assert(strcmp(screen64[0], "w  ") == 0);
+	expect64(8, "w\n");
+	/* EOF ends a line without a byte, and only one read. */
+	type64("abc\004\004de\nf\n");
+	expect64(3, "abc");
+	assert(read64(8) == 0);
+	expect64(2, "de");
+	expect64(8, "\n");
+	expect64(8, "f\n");
+	sleeper64 = late_line64;
+	expect64(8, "late\n");
+	/* A full line can still be ended. */
+	memset(bulk, 'b', sizeof(bulk));
+	bulk[TTY64_INPUT + 6] = '\n'; bulk[TTY64_INPUT + 7] = '\0';
+	mode64(UNIX64_ECHO, 0, 1, 0);
+	type64(bulk);
+	bulk[TTY64_INPUT - 1] = '\n'; bulk[TTY64_INPUT] = '\0';
+	expect64(sizeof(bulk), bulk);
+	/* Without echo only the wanted newline shows. */
+	clear64();
+	mode64(0, UNIX64_ECHONL, 1, 0);
+	type64("pw\n");
+	assert(screen64[0][0] == 0 && con64.cursor_y == 16);
+	expect64(8, "pw\n");
+	mode64(UNIX64_ECHONL, UNIX64_ECHO, 1, 0);
+	/* Leaving canonical mode hands over what was typed. */
+	type64("half");
+	mode64(UNIX64_ICANON, 0, 1, 0);
+	expect64(8, "half");
+	mode64(0, UNIX64_ICANON, 1, 0);
+}
+
+static void raw64(void)
+{
+	uint64_t start;
+
+	mode64(UNIX64_ICANON | UNIX64_ECHO, 0, 3, 0);
+	type64("ab");
+	assert(read64(8) == -4);
+	sleeper64 = one_byte64;
+	expect64(8, "aba");
+	type64("ab");
+	expect64(2, "ab");
+	mode64(0, 0, 0, 0);
+	assert(read64(8) == 0);
+	type64("ab\n");
+	expect64(1, "a");
+	expect64(8, "b\n");
+	/* VTIME alone limits the whole read; 5 tenths are at least 50 ticks. */
+	mode64(0, 0, 0, 5);
+	start = now64;
+	assert(read64(8) == 0 && now64 - start >= 50 && now64 - start <= 52);
+	sleeper64 = one_byte64;
+	expect64(8, "a");
+	/* With VMIN it runs between bytes, and never before the first. */
+	mode64(0, 0, 3, 5);
+	assert(read64(8) == -4);
+	type64("a");
+	now64 += 1000;
+	start = now64;
+	expect64(8, "a");
+	assert(now64 - start >= 50 && now64 - start <= 52);
+	sleeper64 = slow_byte64;
+	start = now64;
+	expect64(8, "b");
+	assert(now64 - start >= 150 && now64 - start <= 152);
+	file64.flags |= PROCESS_FILE_NONBLOCK64;
+	mode64(0, 0, 1, 0);
+	assert(read64(8) == -11);
+	file64.flags = 0;
+	/* No signals without ISIG. */
+	sends64 = 0;
+	mode64(UNIX64_ISIG, 0, 1, 0);
+	type64("\003\032");
+	expect64(8, "\003\032");
+	assert(sends64 == 0);
+	mode64(0, UNIX64_ISIG | UNIX64_ICANON | UNIX64_ECHO, 1, 0);
+}
+
+static void resume64(void) { type64("\021"); }
+
+static void output64(void)
+{
+	struct UNIX_TERMIOS64 termios;
+
+	clear64();
+	assert(file64.ops->write(&file64, "ab\ncd\tz\b\by", 10) == 10);
+	assert(strcmp(screen64[0], "ab") == 0 && strcmp(screen64[1], "cd") == 0);
+	assert(screen64[1][8] == 'z' && screen64[1][7] == 'y');
+	/* A syllable split between writes is still one. */
+	clear64();
+	assert(file64.ops->write(&file64, "\xea\xb0", 2) == 2 && con64.cursor_x == 0);
+	assert(file64.ops->write(&file64, "\x80!", 2) == 2);
+	assert(strcmp(screen64[0], "H_!") == 0);
+	assert(file64.ops->write(&file64, "\xea" "a", 2) == 2 && screen64[0][4] == 'a');
+	/* Without OPOST a newline only moves down. */
+	assert(control64(UNIX64_TTY_GETATTR, (uintptr_t) &termios) == 0);
+	termios.oflag = 0;
+	assert(control64(UNIX64_TTY_SETATTR, (uintptr_t) &termios) == 0);
+	assert(file64.ops->write(&file64, "\nb", 2) == 2 && screen64[1][5] == 'b');
+	termios.oflag = UNIX64_OPOST | UNIX64_ONLCR; termios.iflag |= 1;
+	assert(control64(UNIX64_TTY_SETATTR, (uintptr_t) &termios) == 0);
+	assert(control64(UNIX64_TTY_GETATTR, (uintptr_t) &termios) == 0 && !(termios.iflag & 1));
+	/* Ctrl-S holds writers until Ctrl-Q. */
+	clear64();
+	type64("\023");
+	assert(file64.ops->write(&file64, "a", 1) == -4);
+	file64.flags = PROCESS_FILE_NONBLOCK64;
+	assert(file64.ops->write(&file64, "a", 1) == -11);
+	file64.flags = 0;
+	sleeper64 = resume64;
+	assert(file64.ops->write(&file64, "a", 1) == 1 && strcmp(screen64[0], "a") == 0);
+	/* The owner takes the keys that came while it held the output. */
+	assert(tty64_try_lock(con64.tty) && !tty64_try_lock(con64.tty));
+	console64_post_key(&con64, 0x1e);
+	assert(con64.tty->count == 0);
+	assert(console64_post_input_key(&con64, 0x1c) == 0);
+	tty64_unlock(con64.tty);
+	expect64(8, "a\n");
+}
+
+static void jobs64(void)
+{
+	struct TTY64 *tty = con64.tty;
+	struct UNIX_WINSIZE64 size;
+	struct UNIX_TERMIOS64 termios;
+
+	sends64 = 0;
+	assert(control64(UNIX64_TTY_GETPGRP, 0) == 7 && control64(UNIX64_TTY_GETSID, 0) == 7);
+	assert(control64(UNIX64_TTY_SETPGRP, 8) == -1);
+	assert(control64(UNIX64_TTY_SETPGRP, 9) == 0 && tty->foreground == 9);
+	type64("\032\034");
+	assert(sends64 == 2 && sent64[0] == 920 && sent64[1] == 903);
+	/* Now in the background. */
+	assert(read64(8) == -UNIX64_SIGTTIN);
+	assert(file64.ops->write(&file64, "a", 1) == 1);
+	assert(control64(UNIX64_TTY_SETPGRP, 9) == -UNIX64_SIGTTOU);
+	assert(control64(UNIX64_TTY_GETATTR, (uintptr_t) &termios) == 0);
+	assert(control64(UNIX64_TTY_SETATTR, (uintptr_t) &termios) == -UNIX64_SIGTTOU);
+	tty->termios.lflag |= UNIX64_TOSTOP;
+	assert(file64.ops->write(&file64, "a", 1) == -UNIX64_SIGTTOU);
+	tty->termios.lflag &= ~UNIX64_TOSTOP;
+	/* Another session has no job control here. */
+	process64.sid = 5;
+	assert(control64(UNIX64_TTY_GETPGRP, 0) == -25 && control64(UNIX64_TTY_SETPGRP, 9) == -25);
+	assert(tty64_controlling() == NULL);
+	assert(control64(UNIX64_TTY_SETATTR, (uintptr_t) &termios) == 0);
+	process64.sid = 7;
+	assert(tty64_controlling() == tty);
+	tty64_put(tty);
+	tty->foreground = 7;
+	assert(control64(99, 0) == -22 && control64(UNIX64_TTY_FLUSH, 3) == -22);
+	type64("gone\n");
+	assert(control64(UNIX64_TTY_FLUSH, UNIX64_TCOFLUSH) == 0 && tty->count == 5);
+	assert(control64(UNIX64_TTY_FLUSH, 0) == 0 && tty->count == 0);
+	sends64 = 0;
+	assert(control64(UNIX64_TTY_GETSIZE, (uintptr_t) &size) == 0);
+	assert(size.rows == ROWS64 && size.columns == COLUMNS64);
+	tty64_resize(tty, ROWS64, COLUMNS64);
+	assert(sends64 == 0);
+	tty64_resize(tty, 5, COLUMNS64);
+	assert(sends64 == 1 && sent64[0] == 728);
+}
+
+static void keys64(const char *codes, size_t size)
+{
+	for (size_t i = 0; i < size; i++) { console64_post_key(&con64, (uint8_t) codes[i]); }
+}
+#define KEYS64(codes) keys64(codes, sizeof(codes) - 1)
+
+static void hangul64(void)
+{
+	clear64();
+	con64.lang_hangul = 1;
+	shown64 = hidden64 = 0;
+	/* ㅎ ㅏ ㄴ ㄱ ㅡ ㄹ: only finished syllables reach the program. */
+	KEYS64("\x22\x25\x1f");
+	assert(con64.tty->count == 0 && screen64[0][0] == 0 && con64.overlay_drawn);
+	KEYS64("\x13\x32\x21");
+	assert(con64.tty->count == 3 && strcmp(screen64[0], "H_") == 0);
+	/* Output of a program slips under the syllable. */
+	assert(file64.ops->write(&file64, "!", 1) == 1 && con64.overlay_drawn);
+	KEYS64("\x0e\x0e");
+	assert(con64.tty->count == 3 && con64.overlay_drawn);
+	KEYS64("\x0e");
+	assert(!con64.overlay_drawn && shown64 == hidden64);
+	KEYS64("\x22\x25\x1c");
+	expect64(16, "한하\n");
+	/* Ctrl-C and language changes finish it first. */
+	sends64 = 0;
+	KEYS64("\x22\x1d\x2e\x9d");
+	assert(sends64 == 1 && sent64[0] == 702 && con64.tty->count == 0 && !con64.overlay_drawn);
+	/* A password shows neither. */
+	mode64(UNIX64_ECHO, 0, 1, 0);
+	shown64 = 0;
+	KEYS64("\x22\x25\x2a\x39\xaa\x1e\x1c");
+	assert(shown64 == 0 && !con64.lang_hangul);
+	expect64(16, "하a\n");
+	/* Raw programs do see the preedit, over their own text. */
+	mode64(UNIX64_ICANON, 0, 1, 0);
+	con64.lang_hangul = 1;
+	KEYS64("\x22");
+	assert(shown64 == 1 && con64.tty->count == 0);
+	console64_post_key(&con64, KEY64_LEFT);
+	expect64(16, "ㅎ\033[D");
+	con64.lang_hangul = 0;
+	mode64(UNIX64_ISIG, 0, 1, 0);
+	KEYS64("\x38\x1e\xb8\x01\x0f\x0e\x1d\x2b\x9d\x1c");
+	expect64(16, "\033a\033\t\177\034\n");
+	mode64(0, UNIX64_ISIG | UNIX64_ICANON | UNIX64_ECHO, 1, 0);
+	console64_post_key(&con64, KEY64_UP);
+	assert(con64.tty->count == 0);
+}
+
+static void hangup64(void)
+{
+	struct TTY64 *tty = con64.tty;
+
+	tty->foreground = 9;
+	sends64 = 0;
+	type64("x\n");
+	con64.hangup = 1;
+	console64_tty_detach(&con64);
+	assert(con64.tty == NULL && con64.close_requested && !con64.caret_wanted);
+	assert(sends64 == 4 && sent64[0] == 701 && sent64[1] == 718);
+	assert(sent64[2] == 901 && sent64[3] == 918);
+	assert(read64(8) == 0 && file64.ops->write(&file64, "a", 1) == -5);
+	assert(control64(UNIX64_TTY_GETPGRP, 0) == -5 && tty64_controlling() == NULL);
+	console64_tty_detach(&con64);
+	tty64_hangup(tty);
+	assert(sends64 == 4 && tty->references == 1);
+	file64.ops->release(&file64);
+	assert(tty->references == 0);
+	/* One group that is both hears it once. */
+	sends64 = 0;
+	tty = tty64_create(3, 3);
+	tty64_hangup(tty);
+	assert(sends64 == 2);
+	tty64_put(tty);
+	for (size_t i = 0; i < TTY64_MAX; i++) { assert(tty64_create(1, 1) != NULL); }
+	assert(tty64_create(1, 1) == NULL);
+}
+
+int main(void)
+{
+	con64.width = COLUMNS64 * 8;
+	con64.height = ROWS64 * 16;
+	con64.slot_state = CONSOLE64_LIVE;
+	console64_input_queue_init(&con64);
+	file64.tty = tty64_create(7, 7);
+	/* Typed before the program had the window. */
+	assert(console64_post_input_key(&con64, 0x1e) == 0);
+	console64_tty_attach(&con64, file64.tty);
+	assert(file64.tty->count == 1 && file64.tty->references == 2 && sends64 == 1);
+	type64("\n");
+	expect64(8, "a\n");
+	sends64 = 0;
+	lines64();
+	raw64();
+	output64();
+	jobs64();
+	hangul64();
+	hangup64();
+	assert(irq64 == 0 && leases64 == 0);
+	puts("tty line discipline, jobs, keys and preedit: PASS");
+	return 0;
+}

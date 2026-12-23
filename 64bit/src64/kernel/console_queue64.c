@@ -4,6 +4,7 @@
 #include <keyboard64.h>
 #include <mtask64.h>
 #include <syscall64.h>
+#include <tty64.h>
 
 static void console_irq_disable64(void)
 {
@@ -104,6 +105,7 @@ int console_raw_pop64(struct CONSOLE64 *con, uint64_t *out)
 void console64_post_key(struct CONSOLE64 *con, uint16_t key)
 {
 	(void) console64_post_input_key(con, key);
+	console64_tty_pump(con);
 }
 
 void console64_input_queue_init(struct CONSOLE64 *con)
