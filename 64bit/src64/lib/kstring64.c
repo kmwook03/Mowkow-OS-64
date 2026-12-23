@@ -7,11 +7,21 @@
 #include <kstring64.h>
 #include <stdint.h>
 
+/* fork copies and exec clears megabytes; a byte at a time that takes most of a
+ * second under emulation. Unaligned access is not an option on AArch64.
+ */
+typedef uint64_t __attribute__((may_alias)) word_t64;
+
 void *memcpy(void *dst, const void *src, size_t n)
 {
 	uint8_t *d = (uint8_t *) dst;
 	const uint8_t *s = (const uint8_t *) src;
 
+	if ((((uintptr_t) d | (uintptr_t) s) & 7) == 0) {
+		for (; n >= 8; n -= 8, d += 8, s += 8) {
+			*(word_t64 *) (void *) d = *(const word_t64 *) (const void *) s;
+		}
+	}
 	while (n-- > 0) {
 		*d++ = *s++;
 	}
@@ -22,6 +32,11 @@ void *memset(void *dst, int c, size_t n)
 {
 	uint8_t *d = (uint8_t *) dst;
 
+	if (((uintptr_t) d & 7) == 0) {
+		for (; n >= 8; n -= 8, d += 8) {
+			*(word_t64 *) (void *) d = (uint8_t) c * 0x0101010101010101ULL;
+		}
+	}
 	while (n-- > 0) {
 		*d++ = (uint8_t) c;
 	}
