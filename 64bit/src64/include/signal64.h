@@ -41,6 +41,9 @@ struct PROCESS64_SIGNALS {
 	/* SIGSUSPEND runs under its own mask; this is the caller's. */
 	uint32_t resume_blocked;
 	int suspended;
+	/* The next call is an interrupted POLL again; it began at poll_start. */
+	int poll_again;
+	uint64_t poll_start;
 	/* A syscall that returned EINTR and may be issued again, else 0. */
 	uint64_t restart_number;
 	uint64_t restart_argument;
@@ -78,6 +81,11 @@ void signal64_interrupted(struct PROCESS64 *process, uint64_t number, uint64_t a
 int64_t signal64_action(uint64_t number, const void *action, void *old);
 int64_t signal64_mask(uint64_t how, uint64_t mask);
 int64_t signal64_suspend(uint64_t mask);
+/* Block `mask` for the time of a wait. After EINTR the return to user mode
+ * takes it back, otherwise signal64_mask_end64() does.
+ */
+void signal64_mask_begin64(uint64_t mask);
+void signal64_mask_end64(void);
 int64_t signal64_kill(int64_t pid, uint64_t number);
 int64_t job64_setpgid(int64_t pid, int64_t pgid);
 int64_t job64_getpgid(int64_t pid);

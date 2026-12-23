@@ -2,11 +2,13 @@
 #include <errno.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mowkow/syscall64.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
+#include <sys/select.h>
 #include <sys/wait.h>
 #include <termios.h>
 
@@ -142,6 +144,87 @@ int sys_clock_get(int clock, time_t *seconds, long *nanoseconds)
 	int error = unix64_result_errno(call(UNIX64_SYS_CLOCK_GET, (uintptr_t) &time));
 	if (!error) { *seconds = time.seconds; *nanoseconds = time.nanoseconds; }
 	return error;
+}
+
+/* Milliseconds for the kernel, rounded up; -1, no limit, also for huge times. */
+static int poll_time64(time_t seconds, long nanoseconds, int64_t *result)
+{
+	if (seconds < 0 || nanoseconds < 0 || nanoseconds >= 1000000000) { return EINVAL; }
+	*result = seconds > INT64_MAX / 1000 - 1 ? -1 :
+		(int64_t) seconds * 1000 + (nanoseconds + 999999) / 1000000;
+	return 0;
+}
+
+int sys_sleep(time_t *seconds, long *nanoseconds)
+{
+	int64_t limit;
+	struct UNIX_TIMESPEC64 start, now;
+	int error = poll_time64(*seconds, *nanoseconds, &limit);
+	if (error) { return error; }
+	(void) call(UNIX64_SYS_CLOCK_GET, (uintptr_t) &start);
+	error = unix64_result_errno(call(UNIX64_SYS_POLL, 0, 0, limit));
+	(void) call(UNIX64_SYS_CLOCK_GET, (uintptr_t) &now);
+	/* What a handler left of it. */
+	*seconds -= now.seconds - start.seconds;
+	*nanoseconds -= now.nanoseconds - start.nanoseconds;
+	if (*nanoseconds < 0) { *seconds -= 1; *nanoseconds += 1000000000; }
+	if (*nanoseconds >= 1000000000) { *seconds += 1; *nanoseconds -= 1000000000; }
+	if (!error || *seconds < 0) { *seconds = *nanoseconds = 0; }
+	return error;
+}
+
+static_assert(sizeof(struct pollfd) == sizeof(struct UNIX_POLL64) &&
+	POLLIN == UNIX64_POLLIN && POLLOUT == UNIX64_POLLOUT && POLLERR == UNIX64_POLLERR &&
+	POLLHUP == UNIX64_POLLHUP && POLLNVAL == UNIX64_POLLNVAL, "poll ABI");
+
+int sys_poll(struct pollfd *files, nfds_t count, int timeout, int *events)
+{
+	int64_t result = call(UNIX64_SYS_POLL, (uintptr_t) files, count, (int64_t) timeout);
+	int error = unix64_result_errno(result);
+	if (!error) { *events = (int) result; }
+	return error;
+}
+
+int sys_pselect(int count, fd_set *read_set, fd_set *write_set, fd_set *except_set,
+	const struct timespec *timeout, const sigset_t *mask, int *events)
+{
+	fd_set *sets[] = {read_set, write_set, except_set};
+	const short bits[] = {POLLIN | POLLHUP | POLLERR, POLLOUT | POLLERR, POLLPRI};
+	struct pollfd files[32];
+	uint64_t wire = 0;
+	int64_t limit = -1;
+	nfds_t used = 0;
+
+	if (count < 0 || count > FD_SETSIZE) { return EINVAL; }
+	if (timeout) {
+		int error = poll_time64(timeout->tv_sec, timeout->tv_nsec, &limit);
+		if (error) { return error; }
+	}
+	for (int fd = 0; fd < count; fd++) {
+		short wanted = 0;
+		for (int i = 0; i < 3; i++) {
+			if (sets[i] && FD_ISSET(fd, sets[i])) { wanted |= bits[i]; }
+		}
+		if (!wanted) { continue; }
+		if (used == 32) { return EBADF; }
+		files[used++] = {.fd = fd, .events = wanted, .revents = 0};
+	}
+	if (mask) { wire = signal_set64(mask); }
+	int error = unix64_result_errno(call(UNIX64_SYS_POLL, (uintptr_t) files, used, limit,
+		mask ? (uintptr_t) &wire : 0));
+	if (error) { return error; }
+	for (nfds_t i = 0; i < used; i++) {
+		if (files[i].revents & POLLNVAL) { return EBADF; }
+	}
+	*events = 0;
+	for (nfds_t i = 0; i < used; i++) {
+		for (int j = 0; j < 3; j++) {
+			if (!sets[j] || !FD_ISSET(files[i].fd, sets[j])) { continue; }
+			if (files[i].revents & bits[j]) { ++*events; }
+			else { FD_CLR(files[i].fd, sets[j]); }
+		}
+	}
+	return 0;
 }
 
 /* 6.3.1's PthreadSignalInstaller explicitly accepts ENOSYS to opt out of

@@ -237,7 +237,7 @@ void signal64_interrupted(struct PROCESS64 *process, uint64_t number, uint64_t a
 	 * FUTEX_WAIT would start its timeout over, so it reports EINTR. */
 	if (number == UNIX64_SYS_READ || number == UNIX64_SYS_WRITE ||
 		number == UNIX64_SYS_WAITPID || number == UNIX64_SYS_SIGSUSPEND ||
-		number == UNIX64_SYS_TTY_CONTROL) {
+		number == UNIX64_SYS_TTY_CONTROL || number == UNIX64_SYS_POLL) {
 		process->signals.restart_number = number;
 		process->signals.restart_argument = argument;
 	}
@@ -255,6 +255,7 @@ static int enter64(struct PROCESS64 *process, unsigned int number, void *frame, 
 	if (status != 0) { return status; }
 	saved->blocked = signals->suspended ? signals->resume_blocked : signals->blocked;
 	signals->suspended = 0;
+	signals->poll_again = 0;
 	signals->depth++;
 	signals->blocked |= action->mask;
 	if (!(action->flags & UNIX64_SA_NODEFER)) { signals->blocked |= SIGNAL_BIT64(number); }
@@ -325,7 +326,7 @@ int process64_native_return64(void *frame, void *fp)
 			continue;
 		}
 		/* The interrupted call is made again after the handler, or fails. */
-		if (restart != 0 && restart != UNIX64_SYS_SIGSUSPEND &&
+		if (restart != 0 && restart != UNIX64_SYS_SIGSUSPEND && restart != UNIX64_SYS_POLL &&
 			(action->flags & UNIX64_SA_RESTART)) {
 			platform_user_restart64(frame, restart, signals->restart_argument);
 		}
@@ -337,8 +338,8 @@ int process64_native_return64(void *frame, void *fp)
 	}
 	/* Nothing ran, for example across a stop: the call never ended. */
 	if (restart != 0) {
-		if (signals->suspended) { signals->blocked = signals->resume_blocked; }
-		signals->suspended = 0;
+		signal64_mask_end64();
+		signals->poll_again = restart == UNIX64_SYS_POLL;
 		platform_user_restart64(frame, restart, signals->restart_argument);
 	}
 	return 0;
@@ -396,17 +397,31 @@ int64_t signal64_mask(uint64_t how, uint64_t mask)
 	return old & ~internal;
 }
 
-int64_t signal64_suspend(uint64_t mask)
+void signal64_mask_begin64(uint64_t mask)
 {
 	struct PROCESS64_SIGNALS *signals = &process64_current()->signals;
-	uint64_t irq;
-	int status;
 
 	signals->resume_blocked = signals->blocked;
 	signals->suspended = 1;
 	(void) signal64_mask(UNIX64_SIG_SETMASK, mask);
+}
+
+void signal64_mask_end64(void)
+{
+	struct PROCESS64_SIGNALS *signals = &process64_current()->signals;
+
+	if (signals->suspended) { signals->blocked = signals->resume_blocked; }
+	signals->suspended = 0;
+}
+
+int64_t signal64_suspend(uint64_t mask)
+{
+	uint64_t irq;
+	int status;
+
+	signal64_mask_begin64(mask);
 	irq = platform_irq_save64();
-	do { status = process64_wait_on64(signals); } while (status == 0);
+	do { status = process64_wait_on64(process64_current()); } while (status == 0);
 	platform_irq_restore64(irq);
 	return status;
 }

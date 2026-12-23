@@ -31,11 +31,13 @@ static int64_t pipe_read64(struct UNIX_FILE64 *file, void *buffer, size_t size);
 static int64_t pipe_write64(struct UNIX_FILE64 *file, const void *buffer, size_t size);
 static int pipe_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info);
 static void pipe_release64(struct UNIX_FILE64 *file);
+static int pipe_poll64(const struct UNIX_FILE64 *file);
 static const struct PROCESS_FILE_OPS64 pipe_ops64 = {
 	.read = pipe_read64,
 	.write = pipe_write64,
 	.stat = pipe_stat64,
 	.release = pipe_release64,
+	.poll = pipe_poll64,
 };
 
 int pipe64_create(struct UNIX_FILE64 *reader, struct UNIX_FILE64 *writer)
@@ -158,4 +160,17 @@ static void pipe_release64(struct UNIX_FILE64 *file)
 
 	file->pipe->open[end] = 0;
 	process64_wake_on64(&file->pipe->open[end]);
+}
+
+/* Writable means that an atomic write would not wait. */
+static int pipe_poll64(const struct UNIX_FILE64 *file)
+{
+	const struct PIPE64 *pipe = file->pipe;
+
+	if (file->flags & PROCESS_FILE_WRITE64) {
+		return (pipe->open[PIPE_READER64] ? 0 : UNIX64_POLLERR) |
+			(PIPE64_CAPACITY - pipe->count >= PIPE64_ATOMIC ? UNIX64_POLLOUT : 0);
+	}
+	return (pipe->open[PIPE_WRITER64] ? 0 : UNIX64_POLLHUP) |
+		(pipe->count > 0 ? UNIX64_POLLIN : 0);
 }

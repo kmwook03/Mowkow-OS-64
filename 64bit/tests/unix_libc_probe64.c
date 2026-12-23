@@ -3,8 +3,11 @@
 #include <fcntl.h>
 #include <mowkow/syscall64.h>
 #include <setjmp.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/ioctl.h>
+#include <sys/select.h>
+#include <time.h>
 #include <termios.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -160,6 +163,76 @@ static void terminal64(void)
 	REQUIRE(tcgetattr(fd, &mode) == -1 && errno == ENOTTY);
 	REQUIRE(tcgetpgrp(fd) == -1 && errno == ENOTTY && close(fd) == 0);
 	printf("libc %d: TTY PASS\n", identifier);
+}
+
+static int64_t elapsed64(const struct timespec *start)
+{
+	struct timespec now;
+
+	REQUIRE(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+	return (now.tv_sec - start->tv_sec) * 1000 + (now.tv_nsec - start->tv_nsec) / 1000000;
+}
+
+static void waits64(void)
+{
+	const struct timespec nap = {0, 200000000};
+	struct timespec start, left;
+	struct timeval limit = {0, 50000};
+	struct sigaction action = {.sa_handler = catch64};
+	struct pollfd files[2];
+	fd_set reads, writes;
+	sigset_t set, none;
+	int ends[2], status;
+	pid_t child;
+
+	REQUIRE(pipe(ends) == 0 && clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+	files[0] = (struct pollfd) {.fd = ends[0], .events = POLLIN};
+	files[1] = (struct pollfd) {.fd = 31, .events = POLLIN};
+	REQUIRE(poll(files, 1, 100) == 0 && elapsed64(&start) >= 100);
+	REQUIRE(poll(files, 2, -1) == 1 && files[1].revents == POLLNVAL);
+	child = fork();
+	if (child == 0) {
+		_exit(nanosleep(&nap, NULL) != 0 || write(ends[1], "x", 1) != 1);
+	}
+	REQUIRE(poll(files, 1, -1) == 1 && files[0].revents == POLLIN);
+	REQUIRE(waitpid(child, &status, 0) == child && status == 0);
+	FD_ZERO(&reads); FD_ZERO(&writes);
+	FD_SET(ends[0], &reads); FD_SET(ends[1], &reads); FD_SET(ends[1], &writes);
+	REQUIRE(select(ends[1] + 1, &reads, &writes, NULL, NULL) == 2);
+	REQUIRE(FD_ISSET(ends[0], &reads) && !FD_ISSET(ends[1], &reads));
+	REQUIRE(FD_ISSET(ends[1], &writes) && read(ends[0], &status, 1) == 1);
+	REQUIRE(select(ends[0] + 1, &reads, NULL, NULL, &limit) == 0 && !FD_ISSET(ends[0], &reads));
+	FD_SET(31, &reads);
+	REQUIRE(select(32, &reads, NULL, NULL, NULL) == -1 && errno == EBADF);
+
+	/* A signal let in only by pselect ends it, before it could be missed. */
+	sigemptyset(&action.sa_mask); sigemptyset(&none);
+	sigemptyset(&set); sigaddset(&set, SIGUSR1);
+	REQUIRE(sigaction(SIGUSR1, &action, NULL) == 0);
+	REQUIRE(sigprocmask(SIG_BLOCK, &set, NULL) == 0 && raise(SIGUSR1) == 0);
+	caught64 = 0;
+	REQUIRE(pselect(0, NULL, NULL, NULL, NULL, &none) == -1 && errno == EINTR);
+	REQUIRE(caught64 == SIGUSR1 && sigprocmask(SIG_BLOCK, NULL, &none) == 0);
+	REQUIRE(sigismember(&none, SIGUSR1) && sigprocmask(SIG_UNBLOCK, &set, NULL) == 0);
+	child = fork();
+	if (child == 0) {
+		(void) nanosleep(&nap, NULL);
+		_exit(kill(getppid(), SIGUSR1) != 0);
+	}
+	REQUIRE(nanosleep(&(struct timespec) {5, 0}, &left) == -1 && errno == EINTR);
+	REQUIRE(left.tv_sec == 4 && waitpid(child, &status, 0) == child && status == 0);
+
+	/* A stop makes a sleep neither shorter nor start over. */
+	REQUIRE(clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+	child = fork();
+	if (child == 0) { _exit((int) sleep(1)); }
+	REQUIRE(nanosleep(&nap, NULL) == 0 && kill(child, SIGSTOP) == 0);
+	REQUIRE(waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status));
+	REQUIRE(nanosleep(&nap, NULL) == 0 && kill(child, SIGCONT) == 0);
+	REQUIRE(waitpid(child, &status, 0) == child && status == 0);
+	REQUIRE(elapsed64(&start) >= 1000 && elapsed64(&start) < 1390);
+	REQUIRE(close(ends[0]) == 0 && close(ends[1]) == 0);
+	printf("libc %d: POLL PASS\n", identifier);
 }
 
 static void fork_probe64(void)
@@ -578,6 +651,7 @@ int main(int argc, char **argv)
 	}
 	posix_signals64();
 	terminal64();
+	waits64();
 	fork_probe64();
 	REQUIRE(atexit(finished) == 0);
 	printf("libc %d: WAIT\n", identifier);

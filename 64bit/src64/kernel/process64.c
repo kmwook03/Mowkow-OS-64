@@ -991,6 +991,11 @@ int process64_wait_time64(const void *channel, uint64_t ticks)
 	return status;
 }
 
+int process64_wait_any64(uint64_t ticks)
+{
+	return process64_wait_time64(process_table, ticks);
+}
+
 void process64_wake_on64(const void *channel)
 {
 	uint64_t irq = platform_irq_save64();
@@ -998,7 +1003,11 @@ void process64_wake_on64(const void *channel)
 	for (size_t i = 0; i < PROCESS64_MAX - 1; i++) {
 		struct PROCESS64 *process = &process_table[i];
 
-		if (process->channel == channel && process->thread.task != NULL) {
+		/* NOTE: pollers wake for every event and look again; with this few
+		 * processes that beats keeping a list for each.
+		 */
+		if ((process->channel == channel || process->channel == process_table) &&
+			process->thread.task != NULL) {
 			(void) task_run64(process->thread.task, -1, 0);
 		}
 	}
