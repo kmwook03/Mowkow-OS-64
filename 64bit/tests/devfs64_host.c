@@ -5,6 +5,7 @@
 
 #include <fd64.h>
 #include <process_file64.h>
+#include <pty64.h>
 #include <vfs64.h>
 
 #define CHECK64(condition) do { \
@@ -24,6 +25,30 @@ int process_file_console64(struct UNIX_FILE64 *file)
 {
 	assert(file->ops == NULL && file->node == NULL);
 	console_opens64++;
+	return console_status64;
+}
+
+/* Terminal 3 is the only pseudoterminal; see the terminal fixture for more. */
+static struct TTY64 pseudo64;
+static int masters64, slaves64;
+
+struct TTY64 *tty64_pseudo(uint32_t number)
+{
+	if (number != 3) { return NULL; }
+	pseudo64.references++;
+	return &pseudo64;
+}
+void tty64_put(struct TTY64 *tty) { tty->references--; }
+int pty64_open_master(struct UNIX_FILE64 *file)
+{
+	assert(file->ops == NULL && file->node == NULL);
+	masters64++;
+	return console_status64;
+}
+int pty64_open(struct UNIX_FILE64 *file, uint32_t number)
+{
+	assert(file->ops == NULL && file->node == NULL && number == 3);
+	slaves64++;
 	return console_status64;
 }
 
@@ -99,7 +124,28 @@ int main(void)
 	CHECK64(vfs_change_path64(NULL, VFS_UNLINK64, "/dev/null", NULL) == -95);
 	CHECK64(open64(&file, "/dev/null", 0) == 0 && file.node->references == 2);
 	vfs_node_put64(file.node);
+	/* Pseudoterminals. */
+	static const char *const absent[] = {"0", "03", "2", "16", "3x", "4294967299", "x"};
+
+	CHECK64(open64(&file, "/dev/ptmx", FILE_WRITING64) == 0 && masters64 == 1);
+	vfs_node_put64(file.node);
+	CHECK64(vfs_stat_path64(NULL, "/dev/pts", &info) == 0 && info.flags64 == FILE_DIRECTORY64);
+	CHECK64(open64(&file, "/dev/pts/", 0) == -21 && open64(&file, "/dev/pts", 0) == -21);
+	CHECK64(open64(&file, "/dev/pts/3", FILE_WRITING64) == 0 && slaves64 == 1);
+	CHECK64(file.node->identity == VFS_TTY_IDENTITY64 + 19 && file.node->references == 2);
+	vfs_node_put64(file.node);
+	CHECK64(vfs_stat_path64(NULL, "/dev/pts/../pts/3", &other) == 0);
+	CHECK64(other.identity64 == VFS_TTY_IDENTITY64 + 19 && other.flags64 == FILE_DEVICE64);
+	for (size_t i = 0; i < sizeof(absent) / sizeof(absent[0]); i++) {
+		char path[40];
+
+		snprintf(path, sizeof(path), "/dev/pts/%s", absent[i]);
+		CHECK64(open64(&file, path, 0) == -2 && file.node == NULL);
+	}
+	console_status64 = -11;
+	CHECK64(open64(&file, "/dev/ptmx", 0) == -11 && file.node == NULL);
+	CHECK64(slaves64 == 1 && pseudo64.references == 0);
 	CHECK64(irq_depth64 == 0);
-	puts("devfs: null, tty, console, identities, open flags and references: PASS");
+	puts("devfs: null, tty, console, pseudoterminals, identities, open flags and references: PASS");
 	return 0;
 }

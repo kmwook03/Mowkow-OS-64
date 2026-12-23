@@ -320,6 +320,8 @@ int sys_setsid(pid_t *sid) { return identity64(call(UNIX64_SYS_SETSID), sid); }
  */
 int sys_open(const char *path, int flags, mode_t, int *fd)
 {
+	/* Opening never takes a terminal, so O_NOCTTY has nothing to add. */
+	flags &= ~O_NOCTTY;
 	if (flags & ~(O_CLOEXEC | O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND)) {
 		return ENOTSUP;
 	}
@@ -460,12 +462,37 @@ int sys_stat(fsfd_target target, int fd, const char *path, int flags, struct sta
 int sys_close(int fd) { return unix64_result_errno(call(UNIX64_SYS_CLOSE, fd)); }
 int sys_isatty(int fd) { return unix64_result_errno(call(UNIX64_SYS_ISATTY, fd)); }
 
-/* NOTE: every terminal is its session's, so this name opens the right one. */
+int sys_ptsname(int fd, char *buffer, size_t size)
+{
+	int64_t number = call(UNIX64_SYS_TTY_CONTROL, fd, UNIX64_TTY_NUMBER);
+	char name[] = "/dev/pts/00";
+	size_t length = sizeof(name) - 1;
+
+	if (number < 0) { return unix64_result_errno(number); }
+	name[length - 1] = static_cast<char>('0' + number % 10);
+	name[length - 2] = static_cast<char>('0' + number / 10);
+	if (number < 10) {
+		name[length - 2] = name[length - 1];
+		name[--length] = '\0';
+	}
+	if (size <= length) { return ERANGE; }
+	memcpy(buffer, name, length + 1);
+	return 0;
+}
+
+/* A pseudoterminal is usable from the start. */
+int sys_unlockpt(int fd)
+{
+	return call(UNIX64_SYS_TTY_CONTROL, fd, UNIX64_TTY_NUMBER) < 0 ? EINVAL : 0;
+}
+
+/* A console window has no other name; it is always its session's terminal. */
 int sys_ttyname(int fd, char *buffer, size_t size)
 {
 	static const char name[] = "/dev/tty";
 
 	if (int error = sys_isatty(fd); error != 0) { return error; }
+	if (int error = sys_ptsname(fd, buffer, size); error != ENOTTY) { return error; }
 	if (size < sizeof(name)) { return ERANGE; }
 	memcpy(buffer, name, sizeof(name));
 	return 0;
@@ -517,6 +544,8 @@ int sys_ioctl(int fd, unsigned long request, void *argument, int *result)
 	case TIOCSPGRP:
 		return tty_control64(fd, UNIX64_TTY_SETPGRP, *static_cast<const pid_t *>(argument));
 	case TIOCGWINSZ: return tty_control64(fd, UNIX64_TTY_GETSIZE, argument);
+	case TIOCSCTTY: return tty_control64(fd, UNIX64_TTY_CONTROL_SET, 0);
+	case TIOCNOTTY: return tty_control64(fd, UNIX64_TTY_CONTROL_LEAVE, 0);
 	case TIOCSWINSZ: return tty_control64(fd, UNIX64_TTY_SETSIZE, argument);
 	default: return EINVAL;
 	}

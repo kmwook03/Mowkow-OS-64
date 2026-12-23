@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "../src64/kernel/tty64.c"
+#include "../src64/kernel/pty64.c"
 #include "../src64/kernel/console_tty64.c"
 #include "../src64/kernel/console_escape64.c"
 
@@ -21,6 +22,14 @@ static char screen64[ROWS64][COLUMNS64 * 4 + 1];
 static uint8_t colors_seen64[ROWS64][COLUMNS64];
 static void (*sleeper64)(void);
 static const void *sleeping64;
+static uint8_t *backing64;
+struct MEMMAN64 memman64;
+
+uintptr_t memman64_alloc_4k(struct MEMMAN64 *man, size_t size)
+{
+	assert(man == &memman64 && size == PTY64_OUTPUT);
+	return (uintptr_t) backing64;
+}
 
 uint64_t platform_irq_save64(void) { uint64_t old = (uint64_t) irq64; irq64 = 1; return old; }
 void platform_irq_restore64(uint64_t value) { irq64 = (int) value; }
@@ -59,7 +68,8 @@ int copy_to_user64(void *out, const void *in, size_t size) { memcpy(out, in, siz
 
 struct TTY64 *process_file_terminal64(const struct PROCESS64_FILE *file)
 {
-	return file->shared->ops == &tty_ops64 ? file->shared->tty : NULL;
+	return file->shared->ops == &tty_ops64 || file->shared->ops == &pty_ops64 ?
+		file->shared->tty : NULL;
 }
 int signal64_send_group(uint32_t pgid, unsigned int number)
 {
@@ -74,7 +84,7 @@ int signal64_background(const struct PROCESS64 *process, unsigned int number)
 }
 int job64_check_group(uint64_t pgid, uint32_t sid)
 {
-	assert(irq64 && sid == 7);
+	assert(irq64 && sid == process64.sid);
 	return pgid == 9 ? 0 : -1;
 }
 void process64_wake_on64(const void *channel)
@@ -590,6 +600,214 @@ static void hangup64(void)
 	tty64_put(tty);
 	for (size_t i = 0; i < TTY64_MAX; i++) { assert(tty64_create(1, 1) != NULL); }
 	assert(tty64_create(1, 1) == NULL);
+	for (size_t i = 0; i < TTY64_MAX; i++) { tty64_put(&ttys64[i]); }
+}
+
+/* Another terminal, whose front end is a second open file. */
+static struct UNIX_FILE64 master64, slave64;
+static struct VFS_NODE64 node64 = {.identity = 77};
+
+static int64_t on64(struct UNIX_FILE64 *file, uint64_t operation, uintptr_t argument)
+{
+	struct PROCESS64_FILE entry = {.used = 1, .shared = file};
+
+	return tty64_control(&entry, operation, argument, 0);
+}
+
+static void master_expect64(const char *text)
+{
+	char buffer[PTY64_OUTPUT + 1] = {0};
+	int64_t count = master64.ops->read(&master64, buffer, PTY64_OUTPUT);
+
+	if (count != (int64_t) strlen(text) || strcmp(buffer, text) != 0) {
+		fprintf(stderr, "master read %lld %s, want %s\n", (long long) count, buffer, text);
+		assert(0);
+	}
+}
+
+static void master_type64(const char *text)
+{
+	assert(master64.ops->write(&master64, text, strlen(text)) == (int64_t) strlen(text));
+}
+
+static void drain_master64(void)
+{
+	char buffer[PTY64_OUTPUT];
+
+	assert(master64.ops->read(&master64, buffer, sizeof(buffer)) > 0);
+}
+static void read_line64(void)
+{
+	char buffer[64];
+
+	assert(slave64.ops->read(&slave64, buffer, sizeof(buffer)) == 10);
+}
+static void write_x64(void) { assert(slave64.ops->write(&slave64, "x", 1) == 1); }
+static void unlock64(void) { tty64_unlock(master64.tty); }
+static void close_slave64(void) { slave64.ops->release(&slave64); }
+static void close_master64(void) { master64.ops->release(&master64); }
+
+static void pseudo64(void)
+{
+	static uint8_t ring[2][PTY64_OUTPUT];
+	static char big[3 * PTY64_OUTPUT];
+	struct TTY64 *tty, *others[TTY64_MAX];
+	struct UNIX_WINSIZE64 size = {.rows = 3, .columns = 9};
+	struct UNIX_FILE64 again = {.flags = PROCESS_FILE_NONBLOCK64};
+	struct FILE_INFO64 info;
+	uint32_t number;
+	size_t count = 0;
+
+	memset(big, 'b', sizeof(big));
+	sends64 = background64 = 0;
+	assert(pty64_open_master(&master64) == -12 && master64.ops == NULL);
+	backing64 = ring[0];
+	assert(pty64_open_master(&master64) == 0 && master64.ops == &pty_ops64);
+	tty = master64.tty;
+	backing64 = ring[1];
+	number = (uint32_t) on64(&master64, UNIX64_TTY_NUMBER, 0);
+	assert(tty == tty64_pseudo(number) && tty64_number(tty) == number);
+	tty64_put(tty);
+	assert(tty64_pseudo(TTY64_MAX) == NULL && pty64_open(&slave64, TTY64_MAX) == -2);
+	master64.node = &node64;
+	assert(master64.ops->stat(&master64, &info) == 0 && info.identity64 == 77);
+	/* Before the first open the master waits; afterwards none left is EIO. */
+	assert(master64.ops->poll(&master64) == UNIX64_POLLOUT);
+	assert(master64.ops->read(&master64, big, 1) == -4);
+	assert(pty64_open(&slave64, number) == 0 && slave64.tty == tty && tty->references == 2);
+
+	/* Session: only a leader, only once each way. */
+	process64.sid = process64.pid = process64.pgid = 20;
+	process64.pid = 21;
+	assert(on64(&slave64, UNIX64_TTY_CONTROL_SET, 0) == -1);
+	assert(on64(&slave64, UNIX64_TTY_CONTROL_LEAVE, 0) == -25);
+	process64.pid = 20;
+	assert(on64(&slave64, UNIX64_TTY_GETPGRP, 0) == -25);
+	assert(on64(&slave64, UNIX64_TTY_CONTROL_SET, 0) == 0);
+	assert(on64(&slave64, UNIX64_TTY_CONTROL_SET, 0) == 0);
+	assert(tty64_controlling() == tty && tty->foreground == 20);
+	tty64_put(tty);
+	process64.sid = process64.pid = 30;
+	assert(on64(&slave64, UNIX64_TTY_CONTROL_SET, 0) == -1);
+	assert(on64(&master64, UNIX64_TTY_GETPGRP, 0) == 20);
+	assert(on64(&slave64, UNIX64_TTY_NUMBER, 0) == number);
+
+	/* Lines, echo, output, signals and size through the master. */
+	master_type64("hi\n");
+	master_expect64("hi\r\n");
+	process64.sid = process64.pid = process64.pgid = 20;
+	assert(slave64.ops->read(&slave64, big, 9) == 3 && memcmp(big, "hi\n", 3) == 0);
+	big[0] = big[1] = big[2] = 'b';
+	assert(slave64.ops->write(&slave64, "a\nb", 3) == 3);
+	assert(master64.ops->poll(&master64) == (UNIX64_POLLIN | UNIX64_POLLOUT));
+	assert(master64.ops->read(&master64, big, 2) == 2 && memcmp(big, "a\r", 2) == 0);
+	big[0] = big[1] = 'b';
+	master_expect64("\nb");
+	master_type64("\003");
+	assert(sends64 == 1 && sent64[0] == 2002);
+	master_expect64("^C");
+	assert(on64(&master64, UNIX64_TTY_SETSIZE, (uintptr_t) &size) == 0);
+	assert(sends64 == 2 && sent64[1] == 2028 && tty->rows == 3 && tty->columns == 9);
+
+	/* A full ring stops the writer, not the echo, until it is read. */
+	slave64.flags = PROCESS_FILE_NONBLOCK64;
+	while (slave64.ops->write(&slave64, big, 256) == 256) { count += 256; }
+	assert(count == PTY64_OUTPUT - 768 && slave64.ops->write(&slave64, big, 1) == -11);
+	assert(!(slave64.ops->poll(&slave64) & UNIX64_POLLOUT));
+	slave64.flags = 0;
+	for (count = 0; count < 900; count++) { master_type64("e"); }
+	assert(tty->out_count == PTY64_OUTPUT);
+	assert(slave64.ops->write(&slave64, big, 1) == -4);
+	sleeper64 = drain_master64;
+	assert(slave64.ops->write(&slave64, big, 1) == 1);
+	assert(slave64.ops->poll(&slave64) == UNIX64_POLLOUT);
+	master_expect64("b");
+	sleeper64 = write_x64;
+	master_expect64("x");
+
+	/* Busy output is only waited for, whatever the flags. */
+	tty->head = tty->count = 0;
+	master64.flags = PROCESS_FILE_NONBLOCK64;
+	assert(tty64_try_lock(tty));
+	sleeper64 = unlock64;
+	master_type64("y");
+	master_expect64("y");
+	tty->count = 0;
+
+	/* A full queue stops typing while there is a line to read. */
+	tty->termios.lflag &= ~UNIX64_ECHO;
+	master_type64("123456789\n");
+	master64.flags = PROCESS_FILE_NONBLOCK64;
+	assert(master64.ops->write(&master64, big, 2000) == TTY64_INPUT - 1 - 10);
+	assert(master64.ops->write(&master64, big, 1) == -11);
+	assert(master64.ops->poll(&master64) == 0);
+	assert(master64.ops->read(&master64, big, 1) == -11);
+	master64.flags = 0;
+	sleeper64 = read_line64;
+	assert(master64.ops->write(&master64, big, 1) == 1 && tty->ready == 0);
+	/* An endless line loses its end instead of waiting for ever. */
+	assert(master64.ops->write(&master64, big, 2000) == 2000 && tty->count == TTY64_INPUT - 1);
+	master_type64("\n");
+	assert(tty->ready == TTY64_INPUT);
+	assert(slave64.ops->read(&slave64, big, 2000) == TTY64_INPUT);
+
+	/* The last program leaves: what it wrote, then EIO; another may come. */
+	assert(slave64.ops->write(&slave64, "end", 3) == 3);
+	close_slave64();
+	assert(master64.ops->poll(&master64) == (UNIX64_POLLIN | UNIX64_POLLHUP | UNIX64_POLLOUT));
+	master_expect64("end");
+	assert(master64.ops->read(&master64, big, 1) == -5);
+	assert(pty64_open(&slave64, number) == 0);
+	sleeper64 = close_slave64;
+	assert(master64.ops->read(&master64, big, 1) == -5);
+	assert(pty64_open(&slave64, number) == 0);
+
+	/* The leader leaves, by request or by its end. */
+	sends64 = 0;
+	tty->foreground = 22;
+	assert(on64(&slave64, UNIX64_TTY_CONTROL_LEAVE, 0) == 0);
+	assert(sends64 == 2 && sent64[0] == 2201 && sent64[1] == 2218 && tty->session == 0);
+	assert(tty64_controlling() == NULL && on64(&slave64, UNIX64_TTY_CONTROL_SET, 0) == 0);
+	tty64_session_end(&(struct PROCESS64) {.pid = 21, .sid = 20});
+	assert(tty->session == 20);
+	tty64_session_end(&process64);
+	assert(tty->session == 0 && sends64 == 4 && sent64[2] == 2001);
+	tty64_session_end(&process64);
+	assert(sends64 == 4 && on64(&slave64, UNIX64_TTY_CONTROL_SET, 0) == 0);
+
+	/* One terminal a session; a console's stays until its program hangs it up. */
+	others[0] = tty64_create(40, 40);
+	assert(pty64_open_master(&again) == 0 && on64(&again, UNIX64_TTY_CONTROL_SET, 0) == -1);
+	again.ops->release(&again);
+	tty64_session_end(&(struct PROCESS64) {.pid = 40, .sid = 40});
+	assert(others[0]->session == 40);
+	tty64_put(others[0]);
+
+	/* The master closes under a waiting writer. */
+	while (pty64_room(tty)) { assert(slave64.ops->write(&slave64, big, 256) == 256); }
+	sends64 = 0;
+	sleeper64 = close_master64;
+	assert(slave64.ops->write(&slave64, big, 1) == -5);
+	assert(sends64 == 2 && sent64[0] == 2001 && tty64_pseudo(number) == NULL);
+	assert(slave64.ops->read(&slave64, big, 1) == 0);
+	assert(on64(&slave64, UNIX64_TTY_CONTROL_SET, 0) == -5);
+	assert(tty->references == 1);
+	close_slave64();
+	assert(tty->references == 0);
+
+	/* The slot's next user starts empty with the same buffer. */
+	assert(pty64_open_master(&again) == 0 && again.tty == tty && tty->output == ring[0]);
+	assert(again.ops->read(&again, big, 1) == -11);
+	for (count = 0; count < TTY64_MAX; count++) {
+		others[count] = tty64_create(0, 0);
+		if (others[count] == NULL) { break; }
+		assert(tty64_pseudo(tty64_number(others[count])) == NULL);
+	}
+	slave64.ops = NULL;
+	assert(pty64_open_master(&slave64) == -11 && slave64.ops == NULL);
+	while (count > 0) { tty64_put(others[--count]); }
+	again.ops->release(&again);
+	process64.sid = process64.pid = process64.pgid = 7;
 }
 
 int main(void)
@@ -613,7 +831,8 @@ int main(void)
 	hangul64();
 	escapes64();
 	hangup64();
+	pseudo64();
 	assert(irq64 == 0 && leases64 == 0);
-	puts("tty line discipline, jobs, keys and preedit: PASS");
+	puts("tty line discipline, jobs, keys, preedit and pseudoterminals: PASS");
 	return 0;
 }

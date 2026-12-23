@@ -1,6 +1,7 @@
 /* Terminal line discipline, settings and job control. */
 #include <arch/platform64.h>
 #include <kstring64.h>
+#include <pty64.h>
 #include <signal64.h>
 #include <tty64.h>
 #include <unix_wait64.h>
@@ -9,7 +10,6 @@
 #include <vfs64.h>
 
 #define TTY_END64 0x100
-#define TTY_CHUNK64 256
 
 #define IFLAGS64 (UNIX64_INLCR | UNIX64_IGNCR | UNIX64_ICRNL | UNIX64_IXON | UNIX64_IXANY | \
 	UNIX64_IXOFF | UNIX64_IUTF8)
@@ -54,7 +54,10 @@ struct TTY64 *tty64_create(uint32_t session, uint32_t foreground)
 		if (ttys64[i].references == 0) { tty = &ttys64[i]; }
 	}
 	if (tty != NULL) {
+		uint8_t *output = tty->output;
+
 		memset(tty, 0, sizeof(*tty));
+		tty->output = output;
 		tty->references = 1;
 		tty->termios = defaults64;
 		tty->session = session;
@@ -72,20 +75,47 @@ void tty64_put(struct TTY64 *tty)
 	platform_irq_restore64(irq);
 }
 
+/* Caller holds irq-save. */
+static struct TTY64 *session_tty64(uint32_t session)
+{
+	for (size_t i = 0; i < TTY64_MAX; i++) {
+		if (ttys64[i].references != 0 && ttys64[i].session == session) { return &ttys64[i]; }
+	}
+	return NULL;
+}
+
 struct TTY64 *tty64_controlling(void)
 {
-	uint32_t session = process64_current()->sid;
 	uint64_t irq = platform_irq_save64();
-	struct TTY64 *tty = NULL;
+	struct TTY64 *tty = session_tty64(process64_current()->sid);
 
-	for (size_t i = 0; i < TTY64_MAX && tty == NULL; i++) {
-		if (ttys64[i].references != 0 && ttys64[i].session == session) {
-			tty = &ttys64[i];
-			tty->references++;
-		}
-	}
+	if (tty != NULL) { tty->references++; }
 	platform_irq_restore64(irq);
 	return tty;
+}
+
+struct TTY64 *tty64_pseudo(uint32_t number)
+{
+	uint64_t irq = platform_irq_save64();
+	struct TTY64 *tty = number < TTY64_MAX ? &ttys64[number] : NULL;
+
+	if (tty != NULL && (tty->references == 0 || !tty->pseudo || tty->hung)) { tty = NULL; }
+	if (tty != NULL) { tty->references++; }
+	platform_irq_restore64(irq);
+	return tty;
+}
+
+uint32_t tty64_number(const struct TTY64 *tty) { return (uint32_t) (tty - ttys64); }
+
+void tty64_stream(struct UNIX_FILE64 *file, struct TTY64 *tty)
+{
+	uint64_t irq = platform_irq_save64();
+
+	file->ops = &tty_ops64;
+	file->tty = tty;
+	tty->streams++;
+	tty->opened = 1;
+	platform_irq_restore64(irq);
 }
 
 int tty64_try_lock(struct TTY64 *tty)
@@ -127,7 +157,7 @@ void tty64_unlock(struct TTY64 *tty)
 /* OPOST and on to the front end. The caller owns the output. */
 static void emit64(struct TTY64 *tty, const char *bytes, size_t size)
 {
-	char out[2 * TTY_CHUNK64];
+	char out[2 * TTY64_CHUNK];
 	size_t length = 0;
 	int newlines = (tty->termios.oflag & UNIX64_OPOST) && (tty->termios.oflag & UNIX64_ONLCR);
 
@@ -136,6 +166,7 @@ static void emit64(struct TTY64 *tty, const char *bytes, size_t size)
 		out[length++] = bytes[i];
 	}
 	if (tty->leased != NULL) { console64_tty_write(tty->leased, tty, out, length); }
+	else if (tty->pseudo) { pty64_output(tty, out, length); }
 }
 
 static void echo64(struct TTY64 *tty, uint8_t byte)
@@ -188,6 +219,7 @@ static void flush_input64(struct TTY64 *tty)
 	uint64_t irq = platform_irq_save64();
 
 	tty->head = tty->count = tty->ready = 0;
+	process64_wake_on64(&tty->head);
 	platform_irq_restore64(irq);
 }
 
@@ -272,6 +304,11 @@ void tty64_input(struct TTY64 *tty, const char *bytes, size_t size)
 	for (size_t i = 0; i < size; i++) { input_byte64(tty, (uint8_t) bytes[i]); }
 }
 
+int tty64_input_full(const struct TTY64 *tty)
+{
+	return tty->ready > 0 && tty->count >= TTY64_INPUT - 1;
+}
+
 void tty64_hangup(struct TTY64 *tty)
 {
 	uint64_t irq = platform_irq_save64();
@@ -289,8 +326,26 @@ void tty64_hangup(struct TTY64 *tty)
 			(void) signal64_send_group(groups[i], UNIX64_SIGCONT);
 		}
 		process64_wake_on64(&tty->ready);
+		process64_wake_on64(&tty->out_head);
 	}
 	platform_irq_restore64(irq);
+}
+
+/* Give up the session. Caller holds irq-save. */
+static void leave64(struct TTY64 *tty)
+{
+	uint32_t group = tty->foreground;
+
+	tty->session = tty->foreground = 0;
+	(void) signal64_send_group(group, UNIX64_SIGHUP);
+	(void) signal64_send_group(group, UNIX64_SIGCONT);
+}
+
+void tty64_session_end(const struct PROCESS64 *leader)
+{
+	struct TTY64 *tty = leader->pid == leader->sid ? session_tty64(leader->sid) : NULL;
+
+	if (tty != NULL && tty->pseudo) { leave64(tty); }
 }
 
 void tty64_resize(struct TTY64 *tty, uint32_t rows, uint32_t columns)
@@ -339,6 +394,7 @@ static size_t take64(struct TTY64 *tty, uint8_t *buffer, size_t size)
 		buffer[done++] = (uint8_t) entry;
 		if (lines && (entry == '\n' || is64(tty, (uint8_t) entry, UNIX64_VEOL))) { break; }
 	}
+	process64_wake_on64(&tty->head);
 	return done;
 }
 
@@ -397,16 +453,19 @@ static int64_t tty_write64(struct UNIX_FILE64 *file, const void *buffer, size_t 
 
 	while (done < size) {
 		uint64_t irq = platform_irq_save64();
-		size_t chunk = size - done < TTY_CHUNK64 ? size - done : TTY_CHUNK64;
+		size_t chunk = size - done < TTY64_CHUNK ? size - done : TTY64_CHUNK;
 		int status = tty->hung ? -5 : tty->termios.lflag & UNIX64_TOSTOP ?
-			foreground64(tty, UNIX64_SIGTTOU) : 0, locked = 0;
+			foreground64(tty, UNIX64_SIGTTOU) : 0, locked = 0, room = pty64_room(tty);
 
-		if (status == 0 && tty->flow_stopped && (file->flags & PROCESS_FILE_NONBLOCK64)) {
+		if (status == 0 && (tty->flow_stopped || !room) &&
+			(file->flags & PROCESS_FILE_NONBLOCK64)) {
 			status = -11;
 		}
 		if (status == 0) {
-			locked = !tty->flow_stopped && tty64_try_lock(tty);
-			if (!locked) { status = process64_wait_on64(&tty->busy); }
+			locked = !tty->flow_stopped && room && tty64_try_lock(tty);
+			if (!locked) {
+				status = process64_wait_on64(room ? (const void *) &tty->busy : &tty->out_head);
+			}
 		}
 		platform_irq_restore64(irq);
 		if (status != 0) { return done != 0 ? (int64_t) done : status; }
@@ -429,6 +488,7 @@ static int tty_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info)
 
 static void tty_release64(struct UNIX_FILE64 *file)
 {
+	if (--file->tty->streams == 0) { process64_wake_on64(&file->tty->out_count); }
 	tty64_put(file->tty);
 }
 
@@ -442,7 +502,7 @@ static int tty_poll64(const struct UNIX_FILE64 *file)
 
 	if (tty->hung) { return UNIX64_POLLIN | UNIX64_POLLHUP; }
 	return (tty->ready >= minimum ? UNIX64_POLLIN : 0) |
-		(tty->flow_stopped ? 0 : UNIX64_POLLOUT);
+		(tty->flow_stopped || !pty64_room(tty) ? 0 : UNIX64_POLLOUT);
 }
 
 static void set_termios64(struct TTY64 *tty, const struct UNIX_TERMIOS64 *wire)
@@ -510,6 +570,29 @@ static int64_t change64(struct TTY64 *tty, uint64_t operation, uint64_t argument
 	return 0;
 }
 
+/* Only a session leader takes or leaves a terminal for its session. */
+static int64_t control_session64(struct TTY64 *tty, int take)
+{
+	const struct PROCESS64 *process = process64_current();
+	uint64_t irq = platform_irq_save64();
+	int64_t status = process->pid == process->sid ? 0 : -1;
+
+	if (!take) {
+		if (tty->session != process->sid) { status = -25; }
+		if (status == 0) { leave64(tty); }
+	} else if (tty->hung) {
+		status = -5;
+	} else if (status == 0 && tty->session != process->sid) {
+		if (tty->session != 0 || session_tty64(process->sid) != NULL) { status = -1; }
+		else {
+			tty->session = process->sid;
+			tty->foreground = process->pgid;
+		}
+	}
+	platform_irq_restore64(irq);
+	return status;
+}
+
 int64_t tty64_control(const struct PROCESS64_FILE *file, uint64_t operation,
 	uint64_t argument, uint64_t when)
 {
@@ -518,6 +601,7 @@ int64_t tty64_control(const struct PROCESS64_FILE *file, uint64_t operation,
 	struct UNIX_WINSIZE64 size;
 
 	if (tty == NULL) { return -25; }
+	if (operation == UNIX64_TTY_NUMBER) { return tty->pseudo ? (int64_t) tty64_number(tty) : -25; }
 	if (tty->hung) { return -5; }
 	switch (operation) {
 	case UNIX64_TTY_GETATTR:
@@ -528,7 +612,9 @@ int64_t tty64_control(const struct PROCESS64_FILE *file, uint64_t operation,
 		return copy_to_user64((void *) argument, &size, sizeof(size));
 	case UNIX64_TTY_GETPGRP:
 	case UNIX64_TTY_GETSID:
-		if (tty->session != process64_current()->sid) { return -25; }
+		if (tty->session != process64_current()->sid && file->shared->ops != &pty_ops64) {
+			return -25;
+		}
 		return operation == UNIX64_TTY_GETSID ? tty->session : tty->foreground;
 	case UNIX64_TTY_SETATTR:
 	case UNIX64_TTY_SETSIZE:
@@ -537,6 +623,9 @@ int64_t tty64_control(const struct PROCESS64_FILE *file, uint64_t operation,
 	case UNIX64_TTY_FLOW:
 	case UNIX64_TTY_DRAIN:
 		return change64(tty, operation, argument, when);
+	case UNIX64_TTY_CONTROL_SET:
+	case UNIX64_TTY_CONTROL_LEAVE:
+		return control_session64(tty, operation == UNIX64_TTY_CONTROL_SET);
 	default: return -22;
 	}
 }

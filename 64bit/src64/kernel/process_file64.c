@@ -3,7 +3,7 @@
 #include <kstring64.h>
 #include <pipe64.h>
 #include <process_file64.h>
-#include <tty64.h>
+#include <pty64.h>
 #include <vfs64.h>
 
 static int64_t fat_read64(struct UNIX_FILE64 *file, void *buffer, size_t size);
@@ -490,8 +490,7 @@ int process_file_console64(struct UNIX_FILE64 *file)
 	struct TTY64 *tty = tty64_controlling();
 
 	if (tty == NULL) { return -6; }
-	file->ops = &tty_ops64;
-	file->tty = tty;
+	tty64_stream(file, tty);
 	return 0;
 }
 
@@ -526,9 +525,8 @@ void process_file_set_terminal64(struct PROCESS64 *process, struct TTY64 *tty)
 
 		/* Once for all descriptors of an OFD: they see the new kind. */
 		if (!process->files[i].used || shared->ops != &console_ops64) { continue; }
-		shared->ops = &tty_ops64;
-		shared->tty = tty;
 		tty->references++;
+		tty64_stream(shared, tty);
 	}
 }
 
@@ -537,7 +535,7 @@ int process_file_tty64(const struct PROCESS64_FILE *file)
 	uint64_t irq = platform_irq_save64();
 	const struct UNIX_FILE64 *shared = file != NULL && file->used ? file->shared : NULL;
 	int tty = shared != NULL &&
-		(shared->ops == &console_ops64 || shared->ops == &tty_ops64);
+		(shared->ops == &console_ops64 || process_file_terminal64(file) != NULL);
 
 	platform_irq_restore64(irq);
 	return tty;
@@ -545,7 +543,8 @@ int process_file_tty64(const struct PROCESS64_FILE *file)
 
 struct TTY64 *process_file_terminal64(const struct PROCESS64_FILE *file)
 {
-	return file->used && file->shared->ops == &tty_ops64 ? file->shared->tty : NULL;
+	return file->used && (file->shared->ops == &tty_ops64 || file->shared->ops == &pty_ops64) ?
+		file->shared->tty : NULL;
 }
 
 /* Access bits are immutable, so callers may test them without irq-save. */

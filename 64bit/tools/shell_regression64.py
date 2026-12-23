@@ -159,6 +159,17 @@ class ShellConsole(ProcessConsole):
         self.ready(before, "resized prompt")
         self.expect("echo 3", "3\n")
 
+    def pseudoterminal(self) -> None:
+        """A second shell on a pseudoterminal, run by a program here."""
+        before = self.begin("/boot/ioprobe pseudo")
+        # Its prompts look like the ones here.
+        self.wait_seen(before, "tty: PASS pseudo\n", 20)
+        output = self.ready(before, "a shell on a pseudoterminal")
+        for part in ("$ echo 하나 둘 | cat | wc\n1 2 11\n", "$ sleep 100 | cat\n^C\n",
+                     "$ echo $?\n130\n", "$ exit 3\n!\ntty: PASS pseudo\n"):
+            if part not in output:
+                raise AssertionError(f"{part!r} is missing in {output!r}")
+
     def leave(self) -> None:
         before = self.begin("exit 9")
         self.wait_seen(before, "종료 코드: 9\n", 20)
@@ -196,7 +207,8 @@ class ShellConsole(ProcessConsole):
 PARTS = {
     "commands": (ShellConsole.commands, ShellConsole.directories),
     "jobs": (ShellConsole.interrupts, ShellConsole.hasty, ShellConsole.recovery),
-    "windows": (ShellConsole.leave, ShellConsole.crashes, ShellConsole.windows),
+    "windows": (ShellConsole.pseudoterminal, ShellConsole.leave, ShellConsole.crashes,
+                ShellConsole.windows),
 }
 
 

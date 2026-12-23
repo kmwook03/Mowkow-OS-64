@@ -13,6 +13,7 @@
 #include "../src64/kernel/process_file64.c"
 #include "../src64/kernel/pipe64.c"
 #include "../src64/kernel/tty64.c"
+#include "../src64/kernel/pty64.c"
 #include "tty_console_stub64.h"
 #include "../src64/lib/utf864.c"
 

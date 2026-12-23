@@ -239,6 +239,17 @@
 #define UNIX64_TTY_GETSIZE 8     /* struct UNIX_WINSIZE64 * */
 #define UNIX64_TTY_SETSIZE 9
 #define UNIX64_TTY_GETSID 10     /* -> session */
+/* A session leader without a terminal takes one that no session has; EPERM
+ * otherwise. Leaving sends SIGHUP and SIGCONT to the foreground group. The end of
+ * the leader leaves a pseudoterminal too. Opening a terminal never takes it.
+ */
+#define UNIX64_TTY_CONTROL_SET 11
+#define UNIX64_TTY_CONTROL_LEAVE 12
+/* -> N of /dev/pts/N, on it or on the master that opening /dev/ptmx made. The
+ * master reads what programs write and types what it writes; EIO when they have
+ * all closed the terminal. Closing it hangs the terminal up. ENOTTY for others.
+ */
+#define UNIX64_TTY_NUMBER 13
 #define UNIX64_TCSAFLUSH 2
 #define UNIX64_TCOFLUSH 1
 #define UNIX64_TCIOFLUSH 2
