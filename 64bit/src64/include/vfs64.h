@@ -180,9 +180,8 @@ int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char
  * and MKDIR name `text`; RENAME moves `text` to `target`, LINK names the
  * file `text` as `target`, both on one mount (EXDEV). A path without a plain
  * last name ("/", ".", "..", a trailing slash) is EISDIR for UNLINK, EEXIST
- * for MKDIR and a LINK target, else EINVAL. Then the backend's errors.
- * NOTE: the backend sees names, not mounts; refuse covered directories here
- * once a mount can sit inside a writable backend.
+ * for MKDIR and a LINK target, else EINVAL. RMDIR and either name of RENAME
+ * are EBUSY when a mount covers them. Then the backend's errors.
  */
 int vfs_change_path64(struct VFS_NODE64 *cwd, unsigned int op, const char *text,
 	const char *target);

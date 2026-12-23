@@ -243,6 +243,28 @@ int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char
 	return status;
 }
 
+/* EBUSY when a mount covers the directory `name` in `dir`. A covered name
+ * cannot move or vanish, so the answer holds until the backend runs. A
+ * missing name is left for the backend to report.
+ */
+static int uncovered64(struct VFS_NODE64 *dir, const char *name)
+{
+	struct VFS_NODE64 *node;
+	size_t i;
+	int status;
+
+	for (i = 0; i < VFS_MOUNTS64 && vfs_mounts64[i] != NULL; i++) {
+		if (vfs_mounts64[i]->covered != NULL &&
+			vfs_mounts64[i]->covered->mount == dir->mount) { break; }
+	}
+	if (i == VFS_MOUNTS64 || vfs_mounts64[i] == NULL) { return 0; }
+	status = dir->ops->lookup(dir, name, &node);
+	if (status != 0) { return status == -2 ? 0 : status; }
+	status = covering64(node) != NULL ? -16 : 0;
+	vfs_node_put64(node);
+	return status;
+}
+
 /* For LINK, `dir` is the file; RENAME and LINK need `to`. */
 static int change64(unsigned int op, struct VFS_NODE64 *dir, const char *name,
 	struct VFS_NODE64 *to, const char *target)
@@ -296,6 +318,10 @@ int vfs_change_path64(struct VFS_NODE64 *cwd, unsigned int op, const char *text,
 			op == VFS_LINK64 ? -17 : -22);
 		if (status == 0 && to->mount != dir->mount) { status = -18; }
 	}
+	if (status == 0 && (op == VFS_RMDIR64 || op == VFS_RENAME64)) {
+		status = uncovered64(dir, name);
+	}
+	if (status == 0 && op == VFS_RENAME64) { status = uncovered64(to, last); }
 	if (status == 0) { status = change64(op, dir, name, to, last); }
 	if (to != NULL) { vfs_node_put64(to); }
 	if (dir != NULL) { vfs_node_put64(dir); }
