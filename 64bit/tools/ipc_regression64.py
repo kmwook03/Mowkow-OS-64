@@ -26,7 +26,7 @@ class IpcConsole(ProcessConsole):
         for _ in range(2):
             before = self.start_app(3, "iolaunch block", "ipc: WAIT\nipc: WAIT\n")
             self.click_close(3)
-            self.wait_seen(before, "종료 코드: 143\n", 20)
+            self.wait_seen(before, "종료 코드: 129\n", 20)
             self.reopen_last()
         self.focus(0)
         self.probe("pipes")

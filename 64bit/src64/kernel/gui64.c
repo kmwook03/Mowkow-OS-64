@@ -1004,9 +1004,13 @@ static void gui64_raise_bottom_window_locked64(void)
 int gui64_handle_key(uint16_t key)
 {
 	uint64_t state = platform_irq_save64();
-	int handled = key == 0x57; /* F11 raises a window without changing input ownership. */
+	int handled = key == 0x57 || key == 0x58;
 
-	if (handled) { gui64_raise_bottom_window_locked64(); }
+	/* F11 raises a window without changing input ownership. F12 switches
+	 * console 0 to full screen and back, also under a running program.
+	 */
+	if (key == 0x57) { gui64_raise_bottom_window_locked64(); }
+	if (key == 0x58) { gui64_toggle_window(); }
 	platform_irq_restore64(state);
 	return handled;
 }

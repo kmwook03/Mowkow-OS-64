@@ -56,6 +56,11 @@ void unix_wait_tick64(uint64_t ticks)
 	platform_irq_restore64(irq);
 }
 
+uint64_t unix_ticks64(void)
+{
+	return __atomic_load_n(&ticks64, __ATOMIC_RELAXED);
+}
+
 int unix_clock_get64(uintptr_t output)
 {
 	uint64_t irq = platform_irq_save64();

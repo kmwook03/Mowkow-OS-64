@@ -89,8 +89,8 @@ static int devfs_open64(struct VFS_NODE64 *dir, const char *name, unsigned int f
 	} else if (node == &devfs_files64[0].node) {
 		file->ops = &null_ops64;
 	} else {
-		/* NOTE: every process has one terminal, its console, so "console" is
-		 * the same one; A3's sessions and TTYs tell them apart.
+		/* NOTE: "console" is the session's terminal too; no other exists that
+		 * the whole system shares.
 		 */
 		status = process_file_console64(file);
 	}

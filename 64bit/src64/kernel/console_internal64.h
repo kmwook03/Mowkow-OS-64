@@ -16,6 +16,7 @@
 #define CONSOLE64_RAW_QUEUE_SIZE 64
 #define CONSOLE64_KEY_BUF 64
 #define CONSOLE64_MAX 4
+#define CONSOLE64_HANGUP_TICKS 100
 /* Preserve the parser recursion budget of the existing console task. */
 #define CONSOLE64_STACK_SIZE (256 * 1024)
 
@@ -104,6 +105,20 @@ struct CONSOLE64 {
 	 */
 	int close_requested;
 	int close_ready;
+	/* Terminal of the UNIX program that has this window, see tty64.h. Closing
+	 * the window hangs it up; close_requested follows when the program ends or
+	 * CONSOLE64_HANGUP_TICKS after `hangup_start`.
+	 */
+	struct TTY64 *tty;
+	int hangup;
+	uint64_t hangup_start;
+	/* Bytes of a character whose end has not been written yet. */
+	char term_text[4];
+	int term_length;
+	/* Preedit drawn over the terminal, and what it covers. */
+	int overlay_drawn;
+	uint16_t overlay_x, overlay_y;
+	uint8_t overlay[CONSOLE64_HANGUL_W * CONSOLE64_FONT_H];
 };
 
 /* Checked GUI/lifecycle bridges run under irq-save and never sleep. */
@@ -121,6 +136,8 @@ void console_prompt64(struct CONSOLE64 *con);
 void console_draw_preedit64(struct CONSOLE64 *con);
 void console_erase_preedit64(struct CONSOLE64 *con);
 void console_reserve_preedit64(struct CONSOLE64 *con);
+void console_overlay_show64(struct CONSOLE64 *con);
+void console_overlay_hide64(struct CONSOLE64 *con);
 /* These short transactions never sleep. Tick/focus defer pixel access while
  * a renderer is preempted. Caller holds the GUI guard before lifecycle changes.
  */
@@ -129,6 +146,8 @@ void console_cursor_wait64(struct CONSOLE64 *con, int waiting);
 void console_cursor_activity64(struct CONSOLE64 *con);
 void console_cursor_tick64(struct CONSOLE64 *con, uint64_t ticks);
 void console_cursor_detach64(struct CONSOLE64 *con);
+/* The serial copy of the text on screen. */
+void console_serial64(char c);
 void console_toggle_language64(struct CONSOLE64 *con);
 /* line aliases the editor buffer; callees must snapshot it before readline. */
 void console_dispatch_command64(struct CONSOLE64 *con, const char *line);

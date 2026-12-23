@@ -102,6 +102,9 @@ struct PROCESS64 {
 	struct TASK64 *waiter;
 	/* What process64_wait_on64() sleeps on, else NULL. */
 	const void *channel;
+	/* When that sleep began and how long it may last, 0 without limit. */
+	uint64_t channel_start;
+	uint64_t channel_ticks;
 	int started;
 	int orphan;
 	int auto_reap;
@@ -157,6 +160,8 @@ int process64_native_return64(void *frame, void *fp);
  * signal or a console close is pending. Current process, task context.
  */
 int process64_wait_on64(const void *channel);
+/* The same, but wakes after `ticks` at the latest unless that is 0. */
+int process64_wait_time64(const void *channel, uint64_t ticks);
 /* Wake every process sleeping on channel. IRQ-safe, never sleeps. */
 void process64_wake_on64(const void *channel);
 /* IRQ-safe retry of internal-signal/close wakes for fork runners and waiters. */

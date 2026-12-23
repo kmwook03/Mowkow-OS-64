@@ -182,6 +182,19 @@ static int orphaned64(uint32_t pgid, uint32_t sid)
 	return 1;
 }
 
+int signal64_background(const struct PROCESS64 *process, unsigned int number)
+{
+	uint32_t bit = SIGNAL_BIT64(number);
+
+	if ((process->signals.blocked | process->signals.ignored) & bit) {
+		return number == UNIX64_SIGTTOU ? 0 : -5;
+	}
+	/* The stop would be void, and trying again would never end. */
+	if (orphaned64(process->pgid, process->sid)) { return -5; }
+	(void) signal64_send_group(process->pgid, number);
+	return -4;
+}
+
 void signal64_orphans(const struct PROCESS64 *leaver)
 {
 	uint64_t irq = platform_irq_save64();
@@ -220,9 +233,11 @@ int signal64_fault(int status, unsigned int number)
 
 void signal64_interrupted(struct PROCESS64 *process, uint64_t number, uint64_t argument)
 {
-	/* FUTEX_WAIT would start its timeout over, so it reports EINTR. */
+	/* A background TTY_CONTROL is stopped by SIGTTOU before it does anything.
+	 * FUTEX_WAIT would start its timeout over, so it reports EINTR. */
 	if (number == UNIX64_SYS_READ || number == UNIX64_SYS_WRITE ||
-		number == UNIX64_SYS_WAITPID || number == UNIX64_SYS_SIGSUSPEND) {
+		number == UNIX64_SYS_WAITPID || number == UNIX64_SYS_SIGSUSPEND ||
+		number == UNIX64_SYS_TTY_CONTROL) {
 		process->signals.restart_number = number;
 		process->signals.restart_argument = argument;
 	}
@@ -524,6 +539,17 @@ int64_t job64_setpgid(int64_t pid, int64_t pgid)
 	return status;
 }
 
+int job64_check_group(uint64_t pgid, uint32_t sid)
+{
+	if (pgid == 0 || pgid > INT32_MAX) { return -22; }
+	for (size_t i = 0; i < PROCESS64_MAX - 1; i++) {
+		struct PROCESS64 *process = process64_slot64(i);
+
+		if (process != NULL && process->pgid == pgid && process->sid == sid) { return 0; }
+	}
+	return -1;
+}
+
 static int64_t identity64(int64_t pid, int session)
 {
 	uint64_t irq = platform_irq_save64();
@@ -550,7 +576,11 @@ int64_t job64_setsid(void)
 
 		if (process != NULL && process->pgid == self->pid) { status = -1; }
 	}
-	if (status > 0) { self->sid = self->pgid = self->pid; }
+	if (status > 0) {
+		self->sid = self->pgid = self->pid;
+		/* It leaves the window with the session, and outlives both. */
+		self->console = NULL;
+	}
 	platform_irq_restore64(irq);
 	return status;
 }

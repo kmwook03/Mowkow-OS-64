@@ -9,6 +9,8 @@
 #include <mtask64.h>
 #include <process64.h>
 #include <sheet64.h>
+#include <tty64.h>
+#include <unix_wait64.h>
 
 /* Slot 0 is reused after all consoles finish teardown; slot_state also
  * reserves resources retained by incomplete cleanup.
@@ -134,7 +136,14 @@ void console64_request_close(struct CONSOLE64 *con)
 {
 	uint64_t irq_state = platform_irq_save64();
 
-	if (con != NULL && con->task != NULL && con->close_requested == 0) {
+	/* UNIX programs get a hangup and time to act on it; asking again does not
+	 * wait. Whatever still belongs to the window then ends with it.
+	 */
+	if (con != NULL && con->tty != NULL && !con->hangup) {
+		con->hangup = 1;
+		con->hangup_start = unix_ticks64();
+		tty64_hangup(con->tty);
+	} else if (con != NULL && con->task != NULL && con->close_requested == 0) {
 		con->close_requested = 1;
 		/* Keep the full-FIFO overrun visible, but do not lose the close wake. */
 		if (console64_post_input_key(con, 0) != 0) {
@@ -156,6 +165,12 @@ void console64_reap_closed(void)
 		process_busy[i] = process64_reap_console64(&console_table[i]);
 	}
 	irq_state = platform_irq_save64();
+	for (uint32_t i = 0; i < CONSOLE64_MAX; i++) {
+		if (console_table[i].hangup && !console_table[i].close_requested &&
+			unix_ticks64() - console_table[i].hangup_start >= CONSOLE64_HANGUP_TICKS) {
+			console64_request_close(&console_table[i]);
+		}
+	}
 	(void) gui_reclaim64();
 	for (uint32_t i = 0; i < CONSOLE64_MAX; i++) {
 		struct CONSOLE64 *con = &console_table[i];

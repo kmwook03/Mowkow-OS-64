@@ -6,6 +6,7 @@
 #include <bootinfo64.h>
 #include <block64.h>
 #include <console64.h>
+#include <tty64.h>
 #include <fd64.h>
 #include <vfs64.h>
 #include <fifo64.h>
@@ -834,6 +835,7 @@ mouse_port64:
 						arch64_dbg_puts("M7j: console task FIFO failed\n");
 						arch64_panic_blink(38);
 					}
+					if (focused_console != NULL) { console64_tty_pump(focused_console); }
 				}
 				if (xhci64_keyboard_arm(rp1_base, xhci_slot.slot_id, &xhci_hid) != 0) {
 					arch64_dbg_puts("DEGRADED: USB keyboard rearm failed\n");

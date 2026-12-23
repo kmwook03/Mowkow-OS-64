@@ -3,6 +3,7 @@
 #include <process64.h>
 #include <process_file64.h>
 #include <syscall64.h>
+#include <tty64.h>
 #include <uapi/unix64.h>
 #include <unix_wait64.h>
 #include <user_access64.h>
@@ -370,6 +371,9 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_ISATTY:
 		if (!valid_fd64(process, a0)) { return -9; }
 		return process_file_tty64(&process->files[a0]) ? 0 : -25;
+	case UNIX64_SYS_TTY_CONTROL:
+		if (!valid_fd64(process, a0)) { return -9; }
+		return tty64_control(&process->files[a0], a1, a2, a3);
 	case UNIX64_SYS_SEEK:
 		if (!valid_fd64(process, a0)) { return -9; }
 		if (a2 > 2) { return -22; }

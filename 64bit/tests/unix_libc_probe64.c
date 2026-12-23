@@ -4,6 +4,8 @@
 #include <mowkow/syscall64.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <sys/ioctl.h>
+#include <termios.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -124,6 +126,35 @@ static void posix_signals64(void)
 	REQUIRE(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
 	REQUIRE(getsid(0) == getpid() && kill(child, 0) == -1 && errno == ESRCH);
 	printf("libc %d: SIGNAL PASS\n", identifier);
+}
+
+static void terminal64(void)
+{
+	struct termios mode, raw;
+	struct winsize size;
+	char name[16], byte;
+
+	REQUIRE(tcgetattr(0, &mode) == 0 && (mode.c_lflag & (ICANON | ECHO | ISIG)) ==
+		(ICANON | ECHO | ISIG) && mode.c_cc[VINTR] == 3 && mode.c_cc[VMIN] == 1);
+	REQUIRE(cfgetospeed(&mode) == B38400);
+	raw = mode;
+	cfmakeraw(&raw);
+	raw.c_cc[VMIN] = 0;
+	REQUIRE(tcsetattr(0, TCSAFLUSH, &raw) == 0 && read(0, &byte, 1) == 0);
+	REQUIRE(tcgetattr(1, &raw) == 0 && !(raw.c_lflag & ICANON) && !(raw.c_oflag & OPOST));
+	REQUIRE(tcsetattr(0, TCSADRAIN, &mode) == 0 && tcdrain(1) == 0 && tcflush(0, TCIFLUSH) == 0);
+	REQUIRE(tcflow(1, TCOOFF) == 0 && tcflow(1, TCOON) == 0);
+	REQUIRE(tcsetattr(0, 7, &mode) == -1 && errno == EINVAL);
+	REQUIRE(ioctl(1, TIOCGWINSZ, &size) == 0 && size.ws_row > 1 && size.ws_col > 1);
+	REQUIRE(tcgetpgrp(0) == getpgrp() && tcgetsid(0) == getsid(0));
+	REQUIRE(tcsetpgrp(0, getpgrp()) == 0 && tcsetpgrp(0, 99999) == -1 && errno == EPERM);
+	REQUIRE(ttyname_r(0, name, sizeof(name)) == 0 && strcmp(name, "/dev/tty") == 0);
+	REQUIRE(ttyname_r(0, name, 4) == ERANGE);
+	int fd = open("/dev/null", O_RDONLY);
+
+	REQUIRE(tcgetattr(fd, &mode) == -1 && errno == ENOTTY);
+	REQUIRE(tcgetpgrp(fd) == -1 && errno == ENOTTY && close(fd) == 0);
+	printf("libc %d: TTY PASS\n", identifier);
 }
 
 static void fork_probe64(void)
@@ -304,11 +335,12 @@ int main(int argc, char **argv)
 
 	REQUIRE(copy > fd && fcntl(copy, F_GETFD) == 0);
 	REQUIRE(lseek(copy, 0, SEEK_CUR) == 11);
-	/* Status flags belong to the shared OFD; console NONBLOCK awaits A3. */
+	/* Status flags belong to the shared OFD. */
 	REQUIRE(fcntl(copy, F_SETFL, O_RDWR | O_APPEND | O_NONBLOCK) == 0);
 	REQUIRE(fcntl(fd, F_GETFL) == (O_RDONLY | O_APPEND | O_NONBLOCK));
 	REQUIRE(fcntl(fd, F_SETFL, 0) == 0 && fcntl(copy, F_GETFL) == O_RDONLY);
-	REQUIRE(fcntl(0, F_SETFL, O_NONBLOCK) == -1 && errno == ENOTSUP);
+	REQUIRE(fcntl(0, F_SETFL, O_NONBLOCK) == 0 && read(0, buffer, 1) == -1);
+	REQUIRE(errno == EAGAIN && fcntl(0, F_SETFL, 0) == 0);
 	REQUIRE(fcntl(1, F_GETFL) == O_WRONLY);
 	REQUIRE(fcntl(copy, F_SETFD, FD_CLOEXEC) == 0 && fcntl(copy, F_GETFD) == FD_CLOEXEC);
 	REQUIRE(dup2(fd, copy) == copy && fcntl(copy, F_GETFD) == 0);
@@ -540,6 +572,7 @@ int main(int argc, char **argv)
 		REQUIRE(0);
 	}
 	posix_signals64();
+	terminal64();
 	fork_probe64();
 	REQUIRE(atexit(finished) == 0);
 	printf("libc %d: WAIT\n", identifier);

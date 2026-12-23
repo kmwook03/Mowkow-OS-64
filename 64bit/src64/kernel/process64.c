@@ -18,7 +18,9 @@
 #include <mtask64.h>
 #include <process64.h>
 #include <process_file64.h>
+#include <tty64.h>
 #include <uapi/unix64.h>
+#include <unix_wait64.h>
 #include <user_access64.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -721,6 +723,7 @@ int process64_run_prepared(struct PROCESS64 *process)
 		return 0;
 	}
 	console64_set_raw_con(process->console, 0);
+	console64_tty_detach(process->console);
 	process_files_close64(process, 0);
 	if (process_finish64(process) != 0) {
 		irq = platform_irq_save64();
@@ -965,6 +968,11 @@ int64_t process64_wait_user64(int64_t pid, void *output, uint64_t options)
 
 int process64_wait_on64(const void *channel)
 {
+	return process64_wait_time64(channel, 0);
+}
+
+int process64_wait_time64(const void *channel, uint64_t ticks)
+{
 	struct PROCESS64 *process = process64_current();
 	struct TASK64 *task = task_now64();
 	int status;
@@ -974,6 +982,8 @@ int process64_wait_on64(const void *channel)
 		return -4;
 	}
 	/* IRQs stay off from the caller's check to the switch: no lost wake. */
+	process->channel_start = unix_ticks64();
+	process->channel_ticks = ticks;
 	process->channel = channel;
 	status = task_sleep_prepare64(task);
 	if (status == 0) { status = task_sleep_commit64(task); }
@@ -1004,6 +1014,8 @@ void process64_wake_tick64(void)
 
 		if (process->state != PROCESS_RUNNING64 || process->thread.task == NULL) { continue; }
 		if ((process64_signal_pending64(process) && !process->stopped) ||
+			(process->channel != NULL && process->channel_ticks != 0 &&
+			unix_ticks64() - process->channel_start >= process->channel_ticks) ||
 			(process->fork_task != NULL && console64_close_requested(process->console))) {
 			(void) task_run64(process->thread.task, -1, 0);
 		}
