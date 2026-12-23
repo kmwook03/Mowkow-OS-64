@@ -74,6 +74,7 @@ help :
 	@echo "    make test64-ext2[-ahci]      ext2 재부팅 확인·디스크 오류 주입 검사"
 	@echo "    make test64-ipc[-ahci]       파이프·시그널·다단 실행·대기 중 창 닫기 검사"
 	@echo "    make test64-tty[-ahci]       터미널 입력·작업 제어·한글 조합·창 크기·끊김 검사"
+	@echo "    make test64-shell[-ahci]     UNIX 셸의 명령·파이프·작업 제어·창 닫기 검사"
 	@echo ""
 	@echo "  그 밖에"
 	@echo "    make info       찾아낸 소스와 앱 목록 보기"
@@ -94,7 +95,7 @@ style64 :
 test64-host :
 	$(PYTHON) -m unittest discover -s 64bit/tests -p 'test_*.py'
 
-check64 : style64 test64-host x86_64 aarch64 nano64-compat nano64-apps unix64-sdk
+check64 : style64 test64-host x86_64 aarch64 nano64-compat nano64-apps unix64-sdk unix64-bin
 
 test64-qemu : $(IMG64_FILE)
 	$(PYTHON) $(TOOL64PATH)/app_regression64.py --image $(IMG64_FILE)
@@ -134,6 +135,15 @@ test64-tty : $(IMG64_FILE) unix64-sdk
 
 test64-tty-ahci : $(IMG64_FILE) unix64-sdk
 	$(PYTHON) $(TOOL64PATH)/tty_regression64.py --ahci $(if $(TTY_LOG64),--log $(TTY_LOG64))
+
+# The bundled shell: commands, pipelines, job control and closed windows.
+.PHONY : test64-shell test64-shell-ahci
+test64-shell : $(IMG64_FILE) unix64-sdk
+	$(PYTHON) $(TOOL64PATH)/shell_regression64.py $(if $(SHELL_LOG64),--log $(SHELL_LOG64))
+
+test64-shell-ahci : $(IMG64_FILE) unix64-sdk
+	$(PYTHON) $(TOOL64PATH)/shell_regression64.py --ahci \
+		$(if $(SHELL_LOG64),--log $(SHELL_LOG64))
 
 # Concurrent private processes, user-copy boundaries and isolated protection faults.
 .PHONY : test64-process test64-process-ahci

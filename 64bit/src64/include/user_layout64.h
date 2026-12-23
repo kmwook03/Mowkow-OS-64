@@ -14,10 +14,10 @@
 #define USER_STACK_GUARD_END64 0x100301000ULL
 #define UNIX_HEAP_BASE64 0x110000000ULL
 #define UNIX_HEAP_SIZE64 0x800000ULL
-/* A shell, a pipeline of several children and the image each one's exec
- * prepares beside its old one.
+/* Init, a shell, a pipeline of eight and the image that each one's exec
+ * prepares beside its old one, with some left for other windows.
  */
-#define USER_SPACE_LIMIT64 16U
+#define USER_SPACE_LIMIT64 24U
 
 _Static_assert(UNIX_HEAP_BASE64 >= USER_STACK_GUARD_END64 &&
 	UNIX_HEAP_SIZE64 % USER_PAGE_SIZE64 == 0 &&

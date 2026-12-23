@@ -44,6 +44,39 @@ $(eval $(call UNIX64_SDK_RULES,aarch64,A64_CC,-mgeneral-regs-only))
 .PHONY : unix64-sdk
 unix64-sdk : unix64-sdk-x86_64 unix64-sdk-aarch64
 
+# Programs of the system itself: no libc, only the SDK seed above.
+UNIX64_BIN_NAMES = init sh tools
+UNIX64_TOOL_NAMES = cat wc sleep mkdir rmdir rm
+UNIX64_BIN_FLAGS = $(UNIX64_FLAGS) -fno-tree-loop-distribute-patterns
+
+define UNIX64_BIN_RULES
+$(UNIX64_BUILD)/$(1)/bin/%.elf : $(UNIX64_DIR)/bin/%.c $(UNIX64_DIR)/bin/lib.c \
+	$(UNIX64_DIR)/bin/lib.h $$(UNIX64_$(1)_LIB)/crt1.o \
+	$$(UNIX64_$(1)_LIB)/syscall64.o $$(UNIX64_$(1)_LIB)/unix64.ld
+	@$$(MKDIR) $$(dir $$@)
+	$$($(2)) $$(UNIX64_BIN_FLAGS) $(3) -I$$(UNIX64_$(1)_INCLUDE) -nostdlib -static \
+		-Wl,-z,noexecstack -Wl,-T,$$(UNIX64_$(1)_LIB)/unix64.ld \
+		-o $$@ $$(UNIX64_$(1)_LIB)/crt1.o $$< $(UNIX64_DIR)/bin/lib.c \
+		$$(UNIX64_$(1)_LIB)/syscall64.o
+endef
+
+$(eval $(call UNIX64_BIN_RULES,x86_64,X64_CC,-mno-red-zone))
+$(eval $(call UNIX64_BIN_RULES,aarch64,A64_CC,-mgeneral-regs-only))
+
+.PHONY : unix64-bin
+unix64-bin : $(foreach a,x86_64 aarch64,$(UNIX64_BIN_NAMES:%=$(UNIX64_BUILD)/$(a)/bin/%.elf))
+
+# What the x86_64 image's ext2 root starts with, besides empty directories.
+ROOTFS64 = $(BUILD64_DIR)/rootfs
+ROOTFS64_FILES = $(addprefix $(ROOTFS64)/bin/,init sh $(UNIX64_TOOL_NAMES))
+$(ROOTFS64)/bin/init $(ROOTFS64)/bin/sh : $(ROOTFS64)/bin/% : $(UNIX64_BUILD)/x86_64/bin/%.elf
+	@$(MKDIR) $(dir $@)
+	cp $< $@
+$(addprefix $(ROOTFS64)/bin/,$(UNIX64_TOOL_NAMES)) : $(UNIX64_BUILD)/x86_64/bin/tools.elf
+	@$(MKDIR) $(dir $@)
+	cp $< $@
+$(IMG64_FILE) : $(ROOTFS64_FILES)
+
 .PHONY : test64-unix-exec test64-unix-exec-ahci
 test64-unix-exec : $(IMG64_FILE) unix64-sdk
 	$(PYTHON) 64bit/tools/unix_exec_regression64.py \
