@@ -121,10 +121,13 @@ def check_disk(image: Path, state: str) -> None:
     if wrong:
         raise AssertionError(f"host readback differs: {wrong}")
     for path, mode, links in (("/keep", "0755", 3), ("/keep/moved", "0755", 2),
-                              ("/keep/link", "0644", 2), ("/keep/big", "0644", 1)):
+                              ("/keep/link", "0644", 2), ("/keep/big", "0644", 1),
+                              ("/keep/cut", "01751", 1)):
         text = debugfs(image, f"stat {path}")
         if f"Mode:  {mode}" not in text or f"Links: {links} " not in text:
             raise AssertionError(f"metadata of {path}: {text}")
+    if "User: 70001   Group: 80000 " not in text:
+        raise AssertionError(f"owner of {path}: {text}")
 
 
 def repair(image: Path) -> None:

@@ -29,6 +29,8 @@ int pty64_open_master(struct UNIX_FILE64 *file)
 			return -12;
 		}
 	}
+	/* The opener's, for others to write to only through the group. */
+	vfs_attr_new64(&tty->attr, &(struct VFS_ATTR64) {0}, UNIX64_S_IFCHR | 0620);
 	tty->pseudo = 1;
 	file->ops = &pty_ops64;
 	file->tty = tty;

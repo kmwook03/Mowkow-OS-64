@@ -105,6 +105,12 @@ static void exec_transaction64(void)
 	exec_open_error64 = -2; assert(exec_fixture64(owner) == -2);
 	exec_open_error64 = -21; assert(exec_fixture64(owner) == -13);
 	exec_open_error64 = 0;
+	/* A set-ID program that would change an ID; the file is closed again. */
+	exec_attr64 = (struct VFS_ATTR64) {.mode = 04755, .uid = 5};
+	assert(exec_fixture64(owner) == -95 && exec_node64.references == 0);
+	exec_attr64 = (struct VFS_ATTR64) {.mode = 02755, .gid = 5};
+	assert(exec_fixture64(owner) == -95 && exec_node64.references == 0);
+	exec_attr64.mode = 0;
 	exec_stat_error64 = -5; assert(exec_fixture64(owner) == -5);
 	exec_stat_error64 = 0;
 	exec_short_read64 = 1; assert(exec_fixture64(owner) == -5);

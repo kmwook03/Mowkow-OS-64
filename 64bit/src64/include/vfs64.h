@@ -53,6 +53,26 @@ int vfs_path_join64(char *out, const char *base, const char *text);
 #define VFS_DEV_IDENTITY64 (1ULL << 61)
 #define VFS_TTY_IDENTITY64 (VFS_DEV_IDENTITY64 + 2)
 
+/* Permission bits, as access() has them. */
+#define VFS_READ64 4U
+#define VFS_WRITE64 2U
+#define VFS_EXEC64 1U
+/* "Leave it" for change_attr. */
+#define VFS_KEEP64 UINT32_MAX
+
+/* What a node has beyond FILE_INFO64. mode is a whole UNIX64_S_* word; 0 says
+ * the backend keeps no attributes. Times are seconds since 1970.
+ */
+struct VFS_ATTR64 {
+	uint32_t mode;
+	uint32_t uid;
+	uint32_t gid;
+	uint32_t links;
+	int64_t accessed;
+	int64_t modified;
+	int64_t changed;
+};
+
 struct VFS_NODE64;
 struct VFS_MOUNT64;
 struct UNIX_FILE64;
@@ -71,7 +91,9 @@ struct UNIX_FILE64;
  * and errors in one backend transaction, so EXCL creation cannot race; an
  * existing directory is EISDIR (EEXIST with EXCL). On success it may replace
  * file->ops and store a node reference in file->node that the OFD releases;
- * failure leaves the OFD unchanged. Missing open is ENOTSUP.
+ * failure leaves the OFD unchanged. Missing open is ENOTSUP. The OFD's access
+ * bits, or FD64_OPEN_EXEC64, say what vfs_permit64() must allow (EACCES), and
+ * CREATE needs write permission on the directory.
  * The name operations change one directory, or two of the same mount, in one
  * backend transaction; names follow lookup's rules and missing ones are
  * ENOTSUP. mkdir makes an empty directory (EEXIST). remove drops a name:
@@ -81,7 +103,11 @@ struct UNIX_FILE64;
  * for a directory, EEXIST, EMLINK). rename moves `name` to `target` in `to`,
  * replacing a file, or an empty directory with a directory: ENOTDIR, EISDIR,
  * ENOTEMPTY, EBUSY, EINVAL for a directory into itself or below; a second
- * name of the same file is left alone.
+ * name of the same file is left alone. Each asks vfs_permit64() or
+ * vfs_may_remove64() about the directories it changes; the walk to them has
+ * already asked for search permission.
+ * attr fills in what the backend stores; missing means root's 0755.
+ * change_attr applies vfs_attr_change64(); missing is ENOTSUP.
  */
 struct VFS_NODE_OPS64 {
 	int (*lookup)(struct VFS_NODE64 *dir, const char *name, struct VFS_NODE64 **out);
@@ -89,11 +115,13 @@ struct VFS_NODE_OPS64 {
 	void (*release)(struct VFS_NODE64 *node);
 	int (*open)(struct VFS_NODE64 *dir, const char *name, unsigned int flags,
 		struct UNIX_FILE64 *file);
-	int (*mkdir)(struct VFS_NODE64 *dir, const char *name);
+	int (*mkdir)(struct VFS_NODE64 *dir, const char *name, uint32_t mode);
 	int (*remove)(struct VFS_NODE64 *dir, const char *name, int directory);
 	int (*link)(struct VFS_NODE64 *node, struct VFS_NODE64 *dir, const char *name);
 	int (*rename)(struct VFS_NODE64 *dir, const char *name, struct VFS_NODE64 *to,
 		const char *target);
+	int (*attr)(struct VFS_NODE64 *node, struct VFS_ATTR64 *attr);
+	int (*change_attr)(struct VFS_NODE64 *node, uint32_t mode, uint32_t uid, uint32_t gid);
 };
 
 /* A referenced handle to one backend object. `identity` is unique and stable
@@ -158,16 +186,50 @@ int vfs_walk64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text
  */
 int vfs_walk_parent64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text,
 	struct VFS_NODE64 **parent, char *name);
+/* Permission rules, for the IDs of credentials64_current(). Pure functions of
+ * `attr`: a backend calls them under the lock that guards it.
+ */
+/* 0 or EACCES for VFS_READ64 | VFS_WRITE64 | VFS_EXEC64 bits. Root needs an
+ * execute bit to run a file and nothing else.
+ */
+int vfs_permit64(const struct VFS_ATTR64 *attr, unsigned int want);
+/* The same for opening `attr` into `file` with an open callback's flags. */
+int vfs_permit_open64(const struct VFS_ATTR64 *attr, const struct UNIX_FILE64 *file,
+	unsigned int flags);
+/* `dir` may lose its name for `attr`: EACCES, or EPERM for another's file in a
+ * sticky directory.
+ */
+int vfs_may_remove64(const struct VFS_ATTR64 *dir, const struct VFS_ATTR64 *attr);
+/* A new object of `mode` (type and permission bits) in `dir`. */
+void vfs_attr_new64(struct VFS_ATTR64 *attr, const struct VFS_ATTR64 *dir, uint32_t mode);
+/* The data changed: times, and set-ID bits go unless root did it. */
+void vfs_attr_written64(struct VFS_ATTR64 *attr);
+/* chmod (mode, permission bits only) or chown (uid, gid), VFS_KEEP64 leaving a
+ * field: EPERM unless the owner or root; only root gives a file away, an owner
+ * may pick one of its groups.
+ */
+int vfs_attr_change64(struct VFS_ATTR64 *attr, uint32_t mode, uint32_t uid, uint32_t gid);
+/* Attributes of a node of any backend, for checks: never mode 0. */
+int vfs_attr64(struct VFS_NODE64 *node, struct VFS_ATTR64 *attr);
+
 /* Process-path helpers: absolute paths start at "/", relative ones at cwd,
  * a borrowed reference or NULL for "/". Before "/" is mounted they are EIO.
  */
-/* Resolve and stat: 0 or errno, *info only on success. */
-int vfs_stat_path64(struct VFS_NODE64 *cwd, const char *text, struct FILE_INFO64 *info);
+/* Resolve and stat: 0 or errno, outputs only valid on success. attr, unless
+ * NULL, has mode 0 when the backend keeps no attributes.
+ */
+int vfs_stat_path64(struct VFS_NODE64 *cwd, const char *text, struct FILE_INFO64 *info,
+	struct VFS_ATTR64 *attr);
+/* change_attr of the node `text` names. */
+int vfs_change_attr_path64(struct VFS_NODE64 *cwd, const char *text, uint32_t mode,
+	uint32_t uid, uint32_t gid);
+int vfs_change_attr64(struct VFS_NODE64 *node, uint32_t mode, uint32_t uid, uint32_t gid);
 /* Make the directory `text` names the new working directory. *cwd and
  * cwd_path (VFS_PATH_MAX64 bytes, "" for "/") are the caller's pair; on
  * success the old reference is released and cwd_path holds the canonical
- * text. ENOTDIR for a non-directory, ENAMETOOLONG if that text would not
- * fit, else walk errors. Failure changes neither.
+ * text. ENOTDIR for a non-directory, EACCES without search permission,
+ * ENAMETOOLONG if that text would not fit, else walk errors. Failure changes
+ * neither.
  */
 int vfs_chdir64(struct VFS_NODE64 **cwd, char *cwd_path, const char *text);
 /* UNIX OPEN: resolve `text` like the process-path helpers and let the parent
@@ -185,6 +247,8 @@ int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char
 #define VFS_MKDIR64 2U
 #define VFS_RENAME64 3U
 #define VFS_LINK64 4U
+/* Or-ed into MKDIR: the permission bits, umask applied. */
+#define VFS_MKDIR_MODE64(mode) ((unsigned int) (mode) << 16)
 /* UNIX name changes, resolved like the process-path helpers: UNLINK, RMDIR
  * and MKDIR name `text`; RENAME moves `text` to `target`, LINK names the
  * file `text` as `target`, both on one mount (EXDEV). A path without a plain

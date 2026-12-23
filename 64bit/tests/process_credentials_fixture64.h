@@ -92,7 +92,7 @@ static void credentials_test64(void)
 	size_t empty = live_pages64;
 
 	fixture64(); assert(prepare64(&process) == 0 && prepare64(&other) == 0);
-	assert(credentials64_current()->uid[1] == 0);
+	assert(credentials64_current()->uid[1] == 0 && process->umask == 022);
 	process->state = PROCESS_RUNNING64; process->thread.task = &task;
 	task.process = process; current_task64 = &task;
 	irq_off64 = 1; assert(address_space_activate64(process->memory->space) == 0); irq_off64 = 0;

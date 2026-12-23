@@ -1,5 +1,6 @@
 /* FAT32 root directory as a VFS mount. FAT has no subdirectory walk yet. */
 #include <arch/platform64.h>
+#include <credentials64.h>
 #include <fd64.h>
 #include <kstring64.h>
 #include <process_file64.h>
@@ -91,11 +92,20 @@ int vfs_fat_mount64(const char *path)
 	return vfs_mount_at64(&fat_mount64, &fat_root64.node, path);
 }
 
-/* The reserved OFD already carries the FAT ops; only the handle changes. */
+/* The reserved OFD already carries the FAT ops; only the handle changes. The
+ * files are root's 0755.
+ */
 static int fat_open64(struct VFS_NODE64 *dir, const char *name, unsigned int flags,
 	struct UNIX_FILE64 *file)
 {
 	if (dir->identity != FAT_ROOT_IDENTITY64) { return -95; }
 	if (strlen(name) >= FD64_NAME_MAX) { return -36; }
+	flags &= 0xffff & ~FD64_OPEN_EXEC64;
+	if ((flags & FILE_WRITING64) &&
+		credentials64_current()->uid[UNIX64_ID_EFFECTIVE] != 0) {
+		int status = fd64_lookup_entry_checked(&file->handle, name);
+
+		return status == 0 || (flags & FILE_CREATE64) ? -13 : status;
+	}
 	return fd64_open_checked(&file->handle, name, flags);
 }

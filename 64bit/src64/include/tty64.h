@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <uapi/unix64.h>
+#include <vfs64.h>
 
 /* Input entries, a line being edited included; one is kept for its end. */
 #define TTY64_INPUT 1024
@@ -48,6 +49,8 @@ struct TTY64 {
 	 * the buffer once allocated.
 	 */
 	int pseudo;
+	/* Of its name in /dev/pts, under irq-save. */
+	struct VFS_ATTR64 attr;
 	uint8_t *output;
 	uint32_t out_head, out_count;
 };

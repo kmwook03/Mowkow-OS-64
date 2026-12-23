@@ -10,6 +10,8 @@
 #include "../src64/kernel/vfs_fat64.c"
 #include "../src64/kernel/vfs_path64.c"
 
+#include "vfs_user64.h"
+
 #define CHECK64(condition) do { \
 	if (!(condition)) { \
 		fprintf(stderr, "directory check failed at line %d\n", __LINE__); \
@@ -748,19 +750,32 @@ static int test_vfs_fat_paths64(void)
 	CHECK64(open_path64(&fh, name, create) == -36);
 	CHECK64(memcmp(&fh, &untouched, sizeof(fh)) == 0);
 	/* STAT resolves the same way; the root has identity 0. */
-	CHECK64(vfs_stat_path64(NULL, "/", &info) == 0);
+	CHECK64(vfs_stat_path64(NULL, "/", &info, NULL) == 0);
 	CHECK64(info.flags64 == FILE_DIRECTORY64 && info.identity64 == 0);
-	CHECK64(vfs_stat_path64(NULL, "sub/..", &info) == 0 && info.identity64 == 0);
-	CHECK64(vfs_stat_path64(NULL, "./sub/", &info) == 0 && (info.flags64 & FILE_DIRECTORY64));
+	CHECK64(vfs_stat_path64(NULL, "sub/..", &info, NULL) == 0 && info.identity64 == 0);
+	CHECK64(vfs_stat_path64(NULL, "./sub/", &info, NULL) == 0 && (info.flags64 & FILE_DIRECTORY64));
 	CHECK64(info.identity64 == (((uint64_t) sub.dir.cluster << 32) | sub.dir.offset));
 	CHECK64(open_path64(&fh, "new.txt", FILE_WRITING64) == 0);
 	CHECK64(fd64_write_checked(&fh, "wxyz", 4) == 4);
-	CHECK64(vfs_stat_path64(NULL, "/new.txt", &info) == 0 && info.size64 == 4);
+	CHECK64(vfs_stat_path64(NULL, "/new.txt", &info, NULL) == 0 && info.size64 == 4);
 	CHECK64(info.flags64 == 0 && info.identity64 ==
 		(((uint64_t) fh.dir.cluster << 32) | fh.dir.offset));
 	memset(&info, 0x5a, sizeof(info));
-	CHECK64(vfs_stat_path64(NULL, "new.txt/", &info) == -20);
-	CHECK64(vfs_stat_path64(NULL, "/missing", &info) == -2);
+	CHECK64(vfs_stat_path64(NULL, "new.txt/", &info, NULL) == -20);
+	CHECK64(vfs_stat_path64(NULL, "/missing", &info, NULL) == -2);
+	/* FAT is root's: others read and run it. */
+	{
+		struct UNIX_FILE64 file = {.references = 1, .flags = PROCESS_FILE_READ64};
+		const unsigned int create = FILE_WRITING64 | FILE_CREATE64;
+
+		become64(501, 501, 0);
+		CHECK64(vfs_open_path64(NULL, &file, "/new.txt", FD64_OPEN_EXEC64) == 0);
+		CHECK64(vfs_open_path64(NULL, &file, "/new.txt", FILE_WRITING64) == -13);
+		CHECK64(vfs_open_path64(NULL, &file, "/other.txt", create) == -13);
+		CHECK64(vfs_open_path64(NULL, &file, "/other.txt", FILE_WRITING64) == -2);
+		become64(0, 0, 0);
+		CHECK64(vfs_stat_path64(NULL, "/other.txt", &info, NULL) == -2);
+	}
 	CHECK64(((uint8_t *) &info)[0] == 0x5a);
 	for (i = 0; i < FAT_NODES64; i++) { CHECK64(fat_nodes64[i].node.references == 0); }
 	CHECK64(fat_root64.node.references == 2 && irq_depth64 == 0 && mutex_depth == 0);

@@ -17,6 +17,8 @@ int unix_clock_get64(uintptr_t output, uint64_t clock);
  * starts at 1970.
  */
 void unix_clock_start64(int64_t seconds);
+/* Wall time for file times. IRQ-safe. */
+int64_t unix_seconds64(void);
 /* Both platforms call once per 100-Hz IRQ, before scheduler selection. */
 void unix_wait_tick64(uint64_t ticks);
 /* The latest such tick; IRQ-safe. */

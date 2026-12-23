@@ -79,4 +79,7 @@ tcgetpgrp·tcsetpgrp·tcgetsid, TIOCGWINSZ·TIOCSWINSZ, ttyname(창은 `/dev/tty
 바꾼다.
 getuid·setuid·seteuid·setreuid·setresuid와 GID 대응, getgroups·setgroups는 프로세스의 모든
 스레드에 함께 적용된다. kill은 실제·유효 UID를 대상의 실제·저장 UID와 비교한다.
+open·mkdir의 mode, umask, chmod·fchmod·fchmodat, chown·lchown·fchown·fchownat, access·faccessat을
+제공한다(dirfd는 AT_FDCWD만). FAT 파일은 모두 root의 0755이고 바꿀 수 없으며(ENOTSUP), 읽기는
+접근 시각을 바꾸지 않는다. UID나 GID가 바뀔 set-ID 프로그램의 실행은 ENOTSUP이다.
 malloc은 익명 mmap을 쓰며 프로세스의 매핑 합계 64 MiB를 넘으면 NULL과 ENOMEM이다.

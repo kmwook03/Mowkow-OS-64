@@ -73,7 +73,8 @@ static int64_t unix_fat_time64(uint16_t date, uint16_t time)
 	return days * 86400 + hour * 3600 + minute * 60 + second;
 }
 
-static void unix_stat_fill64(struct UNIX_STAT64 *wire, const struct FILE_INFO64 *info)
+static void unix_stat_fill64(struct UNIX_STAT64 *wire, const struct FILE_INFO64 *info,
+	const struct VFS_ATTR64 *attr)
 {
 	int64_t time = unix_fat_time64(info->date64, info->time64);
 
@@ -88,12 +89,21 @@ static void unix_stat_fill64(struct UNIX_STAT64 *wire, const struct FILE_INFO64 
 	wire->blocks = ((int64_t) info->size64 + 511) / 512;
 	wire->mode = info->flags64 & FILE_DIRECTORY64 ? UNIX64_S_IFDIR | 0755 :
 		info->flags64 & FILE_DEVICE64 ? UNIX64_S_IFCHR | 0666 :
-		info->flags64 & FILE_PIPE64 ? UNIX64_S_IFIFO | 0600 : UNIX64_S_IFREG | 0644;
+		info->flags64 & FILE_PIPE64 ? UNIX64_S_IFIFO | 0600 : UNIX64_S_IFREG | 0755;
 	if (info->flags64 & FILE_DEVICE64) { wire->special_device = wire->inode; }
-	if (info->flags64 & FILE_READONLY64) { wire->mode &= ~0222U; }
-	wire->block_size = 512;
 	wire->access_time.seconds = wire->modify_time.seconds =
 		wire->change_time.seconds = time;
+	if (attr->mode != 0) {
+		wire->mode = attr->mode;
+		wire->uid = attr->uid;
+		wire->gid = attr->gid;
+		wire->links = attr->links;
+		wire->access_time.seconds = attr->accessed;
+		wire->modify_time.seconds = attr->modified;
+		wire->change_time.seconds = attr->changed;
+	}
+	if (info->flags64 & FILE_READONLY64) { wire->mode &= ~0222U; }
+	wire->block_size = 512;
 }
 
 /* FSTAT of `file`, or STAT of `path` if that is NULL. The output lease spans
@@ -105,6 +115,7 @@ static int64_t unix_stat64(struct PROCESS64 *process, struct PROCESS64_FILE *fil
 	struct VFS_NODE64 *cwd = NULL;
 	struct USER_ACCESS64 access = {0};
 	struct FILE_INFO64 info;
+	struct VFS_ATTR64 attr;
 	struct UNIX_STAT64 wire;
 	char name[VFS_PATH_MAX64];
 	int64_t status;
@@ -117,16 +128,82 @@ static int64_t unix_stat64(struct PROCESS64 *process, struct PROCESS64_FILE *fil
 	}
 	status = user_access_begin64(&access, buffer, sizeof(wire), USER_WRITE64);
 	if (status != 0) { goto out; }
-	status = file == NULL ? vfs_stat_path64(cwd, name, &info) :
+	status = file == NULL ? vfs_stat_path64(cwd, name, &info, &attr) :
 		process_file_stat64(file, &info);
+	if (status == 0 && file != NULL) {
+		struct VFS_NODE64 *node = file->shared->node;
+
+		attr.mode = 0;
+		if (node != NULL && node->ops->attr != NULL) { status = node->ops->attr(node, &attr); }
+	}
 	if (status == 0) {
-		unix_stat_fill64(&wire, &info);
+		unix_stat_fill64(&wire, &info, &attr);
 		status = copy_to_user_access64(&access, &wire, sizeof(wire));
 	}
 	user_access_end64(&access);
 out:
 	if (cwd != NULL) { vfs_node_put64(cwd); }
 	return status;
+}
+
+/* CHMOD and CHOWN of `path`, or of `file` if that is not NULL. */
+static int64_t unix_change_attr64(struct PROCESS64 *process, struct PROCESS64_FILE *file,
+	const char *path, uint64_t mode, uint64_t uid, uint64_t gid)
+{
+	char name[VFS_PATH_MAX64];
+	int64_t status;
+
+	if (mode != VFS_KEEP64 && (mode & ~(uint64_t) 07777)) { return -22; }
+	if ((uid | gid) > UINT32_MAX) { return -22; }
+	if (file != NULL) {
+		return file->shared->node == NULL ? -95 : vfs_change_attr64(file->shared->node,
+			(uint32_t) mode, (uint32_t) uid, (uint32_t) gid);
+	}
+	status = copy_string_from_user64(name, sizeof(name), path);
+	if (status < 0) { return status; }
+	if (status == 0) { return -2; }
+	struct VFS_NODE64 *cwd = process_file_cwd64(process);
+
+	status = vfs_change_attr_path64(cwd, name, (uint32_t) mode, (uint32_t) uid, (uint32_t) gid);
+	if (cwd != NULL) { vfs_node_put64(cwd); }
+	return status;
+}
+
+static int64_t unix_access64(struct PROCESS64 *process, const char *path, uint64_t mode)
+{
+	char name[VFS_PATH_MAX64];
+	struct FILE_INFO64 info;
+	struct VFS_ATTR64 attr;
+	int64_t status;
+
+	if (mode & ~(uint64_t) (UNIX64_ACCESS_EFFECTIVE | 7)) { return -22; }
+	status = copy_string_from_user64(name, sizeof(name), path);
+	if (status < 0) { return status; }
+	if (status == 0) { return -2; }
+	if (!(mode & UNIX64_ACCESS_EFFECTIVE)) { credentials64_use_real64(); }
+	struct VFS_NODE64 *cwd = process_file_cwd64(process);
+
+	status = vfs_stat_path64(cwd, name, &info, &attr);
+	if (cwd != NULL) { vfs_node_put64(cwd); }
+	if (status != 0) { return status; }
+	if ((mode & UNIX64_ACCESS_WRITE) && (info.flags64 & FILE_VOLUME_READONLY64)) { return -30; }
+	if (attr.mode == 0) {
+		/* Root's, as FAT opens it. */
+		attr = (struct VFS_ATTR64) {
+			.mode = 0755 | (info.flags64 & FILE_DIRECTORY64 ? UNIX64_S_IFDIR : UNIX64_S_IFREG),
+		};
+	}
+	return vfs_permit64(&attr, (unsigned int) mode & 7);
+}
+
+static int64_t unix_umask64(struct PROCESS64 *process, uint64_t mask)
+{
+	uint64_t irq = platform_irq_save64();
+	uint32_t old = process->umask;
+
+	process->umask = (uint32_t) mask & 0777;
+	platform_irq_restore64(irq);
+	return old;
 }
 
 /* A transient handle owns nothing, so it needs no close. The lookup and the
@@ -166,7 +243,7 @@ static int64_t unix_change64(struct PROCESS64 *process, unsigned int op, const c
 	if (length < 0) { return length; }
 	if (length == 0) { return -2; }
 	/* "dir/" names the directory itself; "/" keeps its slash. */
-	if (op == VFS_MKDIR64 || op == VFS_RMDIR64) {
+	if ((op & 0xffff) == VFS_MKDIR64 || op == VFS_RMDIR64) {
 		while (length > 1 && name[length - 1] == '/') { name[--length] = '\0'; }
 	}
 	if (two) {
@@ -218,14 +295,16 @@ static int64_t unix_setfl64(struct PROCESS64 *process, int fd, uint64_t wire)
 		(wire & UNIX64_FL_NONBLOCK ? PROCESS_FILE_NONBLOCK64 : 0));
 }
 
-static int64_t unix_open64(struct PROCESS64 *process, const char *path, uint64_t flags)
+static int64_t unix_open64(struct PROCESS64 *process, const char *path, uint64_t flags,
+	uint64_t permissions)
 {
 	char name[VFS_PATH_MAX64];
 	int64_t length;
 	int status;
 	int fd;
 	const uint64_t known = UNIX64_OPEN_CLOEXEC | UNIX64_OPEN_WRONLY | UNIX64_OPEN_RDWR |
-		UNIX64_OPEN_CREAT | UNIX64_OPEN_TRUNC | UNIX64_OPEN_APPEND | UNIX64_OPEN_EXCL;
+		UNIX64_OPEN_CREAT | UNIX64_OPEN_TRUNC | UNIX64_OPEN_APPEND | UNIX64_OPEN_EXCL |
+		UNIX64_OPEN_MODE;
 	const uint64_t writing = flags & (UNIX64_OPEN_WRONLY | UNIX64_OPEN_RDWR);
 	unsigned int backend = 0;
 	unsigned int mode;
@@ -237,7 +316,11 @@ static int64_t unix_open64(struct PROCESS64 *process, const char *path, uint64_t
 		(writing ? PROCESS_FILE_READ64 | PROCESS_FILE_WRITE64 : PROCESS_FILE_READ64);
 	if (flags & UNIX64_OPEN_APPEND) { mode |= PROCESS_FILE_APPEND64; }
 	if (writing) { backend |= FILE_WRITING64; }
-	if (flags & UNIX64_OPEN_CREAT) { backend |= FILE_CREATE64; }
+	if (flags & UNIX64_OPEN_CREAT) {
+		if (!(flags & UNIX64_OPEN_MODE)) { permissions = 0666; }
+		backend |= FILE_CREATE64 |
+			FD64_OPEN_MODE64(permissions & 07777 & ~(uint64_t) process->umask);
+	}
 	if (flags & UNIX64_OPEN_TRUNC) { backend |= FILE_TRUNCATE64; }
 	if (flags & UNIX64_OPEN_EXCL) { backend |= FD64_OPEN_EXCL; }
 	length = copy_string_from_user64(name, sizeof(name), path);
@@ -395,6 +478,10 @@ static int64_t file_call64(struct PROCESS64 *process, struct PROCESS64_FILE *fil
 	case UNIX64_SYS_TTY_CONTROL: return tty64_control(file, a1, a2, a3);
 	case UNIX64_SYS_SEEK:
 		return a2 > 2 ? -22 : process_file_seek64(file, (int64_t) a1, (int) a2);
+	case UNIX64_SYS_FCHMOD:
+		return unix_change_attr64(process, file, NULL, a1, VFS_KEEP64, VFS_KEEP64);
+	case UNIX64_SYS_FCHOWN:
+		return unix_change_attr64(process, file, NULL, VFS_KEEP64, a1, a2);
 	case UNIX64_SYS_FTRUNCATE: return process_file_truncate64(file, (int64_t) a1);
 	default: return process_file_sync64(file);
 	}
@@ -434,20 +521,22 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_READ: case UNIX64_SYS_WRITE: case UNIX64_SYS_PREAD:
 	case UNIX64_SYS_PWRITE: case UNIX64_SYS_FSTAT: case UNIX64_SYS_ISATTY:
 	case UNIX64_SYS_TTY_CONTROL: case UNIX64_SYS_SEEK: case UNIX64_SYS_FTRUNCATE:
-	case UNIX64_SYS_FSYNC:
+	case UNIX64_SYS_FSYNC: case UNIX64_SYS_FCHMOD: case UNIX64_SYS_FCHOWN:
 		status = process_file_hold64(process, a0, &held);
 		if (status != 0) { return status; }
 		result = file_call64(process, &held, number, a1, a2, a3);
 		process_file_close64(&held);
 		return result;
-	case UNIX64_SYS_OPEN: return unix_open64(process, (const char *) a0, a1);
+	case UNIX64_SYS_OPEN: return unix_open64(process, (const char *) a0, a1, a2);
 	case UNIX64_SYS_STAT: return unix_stat64(process, NULL, (const char *) a0, (void *) a1);
 	case UNIX64_SYS_TRUNCATE: return unix_truncate64(process, (const char *) a0, (int64_t) a1);
 	case UNIX64_SYS_CHDIR: return unix_chdir64(process, (const char *) a0);
 	case UNIX64_SYS_GETCWD: return unix_getcwd64(process, (void *) a0, a1);
 	case UNIX64_SYS_UNLINK: return unix_change64(process, VFS_UNLINK64, (const char *) a0, NULL);
 	case UNIX64_SYS_RMDIR: return unix_change64(process, VFS_RMDIR64, (const char *) a0, NULL);
-	case UNIX64_SYS_MKDIR: return unix_change64(process, VFS_MKDIR64, (const char *) a0, NULL);
+	case UNIX64_SYS_MKDIR:
+		return unix_change64(process, VFS_MKDIR64 |
+			VFS_MKDIR_MODE64(a1 & 07777 & ~(uint64_t) process->umask), (const char *) a0, NULL);
 	case UNIX64_SYS_RENAME:
 		return unix_change64(process, VFS_RENAME64, (const char *) a0, (const char *) a1);
 	case UNIX64_SYS_LINK:
@@ -485,6 +574,12 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_MPROTECT: return unix_mprotect64(process, a0, a1, a2);
 	case UNIX64_SYS_CREDENTIALS: return credentials64_get((void *) a0);
 	case UNIX64_SYS_SET_IDS: return credentials64_set_ids(a0, a1, a2, a3);
+	case UNIX64_SYS_UMASK: return unix_umask64(process, a0);
+	case UNIX64_SYS_CHMOD:
+		return unix_change_attr64(process, NULL, (const char *) a0, a1, VFS_KEEP64, VFS_KEEP64);
+	case UNIX64_SYS_CHOWN:
+		return unix_change_attr64(process, NULL, (const char *) a0, VFS_KEEP64, a1, a2);
+	case UNIX64_SYS_ACCESS: return unix_access64(process, (const char *) a0, a1);
 	case UNIX64_SYS_SET_GROUPS: return credentials64_set_groups(a0, (const void *) a1);
 	case UNIX64_SYS_MSYNC: return unix_msync64(process, a0, a1, a2);
 	case UNIX64_SYS_CLOSE:

@@ -32,7 +32,7 @@
 #define UNIX64_SYS_TCB_SET 0x108     /* aligned writable user thread pointer */
 #define UNIX64_SYS_ANON_ALLOC 0x109  /* page-multiple size -> zeroed RW address */
 #define UNIX64_SYS_ANON_FREE 0x10a   /* exact address, size; internal libc arena */
-#define UNIX64_SYS_OPEN 0x10b        /* path, UNIX64_OPEN_* flags -> fd */
+#define UNIX64_SYS_OPEN 0x10b        /* path, UNIX64_OPEN_* flags, mode -> fd */
 #define UNIX64_SYS_CLOSE 0x10c       /* fd */
 #define UNIX64_SYS_SEEK 0x10d        /* fd, signed offset, whence -> offset */
 #define UNIX64_SYS_ISATTY 0x10e      /* fd -> 0 or negative errno */
@@ -82,10 +82,10 @@
 #define UNIX64_SYS_PREAD 0x11b
 #define UNIX64_SYS_PWRITE 0x11c
 /* fd or path, struct UNIX_STAT64 * -> 0. FAT has no owners
- * or permission bits: uid/gid are 0 and mode is S_IFREG 0644 or S_IFDIR 0755,
- * minus write bits for the read-only attribute. All three times are the FAT
- * modification time read as UTC (0 if absent); links is 1 and blocks counts
- * 512-byte units. FAT's root directory is inode 1. Devices and console
+ * or permission bits: uid/gid are 0 and mode is 0755, minus write bits for the
+ * read-only attribute. All three times are the FAT modification time read as
+ * UTC (0 if absent), links is 1. Elsewhere reading leaves the access time.
+ * blocks counts 512-byte units of the size. FAT's root directory is inode 1. Devices and console
  * stdio are S_IFCHR 0666; stdio reports /dev/tty's inode.
  */
 #define UNIX64_SYS_FSTAT 0x11d
@@ -95,6 +95,9 @@
 #define UNIX64_S_IFCHR 0020000
 #define UNIX64_S_IFDIR 0040000
 #define UNIX64_S_IFREG 0100000
+#define UNIX64_S_ISUID 04000
+#define UNIX64_S_ISGID 02000
+#define UNIX64_S_ISVTX 01000
 /* path, signed length -> 0. FTRUNCATE semantics without an
  * fd: a directory is EISDIR, a read-only file or volume EACCES, as for a
  * writable OPEN. Every open handle to the file sees the new size.
@@ -110,7 +113,7 @@
 #define UNIX64_SYS_GETCWD 0x121
 /* path -> 0. UNLINK drops a file's name; an open file keeps its data until
  * closed. RMDIR removes an empty directory. MKDIR (path, mode) makes one;
- * mode is ignored: new directories are 0755. RENAME (old, new) replaces a
+ * the umask applies to mode. RENAME (old, new) replaces a
  * file, or an empty directory with a directory, atomically for other
  * callers. LINK (old, new) adds a name for a file; both paths of RENAME and
  * LINK must be on one filesystem (EXDEV). MKDIR and RMDIR accept trailing
@@ -206,6 +209,38 @@
 /* count, const uint32_t *groups -> 0; for effective user ID 0 only (EPERM). */
 #define UNIX64_SYS_SET_GROUPS 0x13e
 #define UNIX64_GROUPS_MAX 16
+/* Files belong to a user and a group; mode has rwx for the owner, the group
+ * and the rest, and of these the first that fits a caller decides. Opening,
+ * running, searching directories and changing names in them need permission
+ * (EACCES) of the effective IDs. In a sticky directory only the owner of the
+ * file or directory removes a name (EPERM). User ID 0 passes, but runs only
+ * what somebody may run. Set-ID programs that would change an ID do not run
+ * (ENOTSUP).
+ */
+/* new mask -> old mask, 022 at first; fork copies it, exec keeps it. Its bits
+ * are off in the mode of what OPEN and MKDIR create.
+ */
+#define UNIX64_SYS_UMASK 0x13f
+/* path or fd, mode (07777 bits) -> 0 for the owner or user ID 0 (EPERM).
+ * ENOTSUP where modes do not exist: FAT, pipes, standard streams.
+ */
+#define UNIX64_SYS_CHMOD 0x140
+#define UNIX64_SYS_FCHMOD 0x141
+/* path or fd, uid, gid, 32-bit all ones to keep one -> 0. Only user ID 0 gives
+ * a file away; its owner may choose among its own groups (EPERM). Clears the
+ * set-ID bits. ENOTSUP as above.
+ */
+#define UNIX64_SYS_CHOWN 0x142
+#define UNIX64_SYS_FCHOWN 0x143
+/* path, UNIX64_ACCESS_* bits or 0 for existence -> 0, EACCES, or EROFS for
+ * writing to a read-only volume. Goes by the real IDs, with
+ * UNIX64_ACCESS_EFFECTIVE by the effective ones.
+ */
+#define UNIX64_SYS_ACCESS 0x144
+#define UNIX64_ACCESS_READ 4
+#define UNIX64_ACCESS_WRITE 2
+#define UNIX64_ACCESS_EXEC 1
+#define UNIX64_ACCESS_EFFECTIVE 0x200
 #define UNIX64_PROT_READ 1
 #define UNIX64_PROT_WRITE 2
 #define UNIX64_PROT_EXEC 4
@@ -283,6 +318,8 @@
  * CREAT/TRUNC need write access;
  * CREAT alone opens an existing file; CREAT|EXCL makes an existing name
  * EEXIST, and EXCL without CREAT is EINVAL. APPEND sets UNIX64_FL_APPEND.
+ * With MODE the third argument has the permission bits of a file that CREAT
+ * makes, else they are 0666; the umask applies.
  * Other bits are EINVAL.
  */
 #define UNIX64_OPEN_CLOEXEC 1
@@ -292,6 +329,7 @@
 #define UNIX64_OPEN_TRUNC 16
 #define UNIX64_OPEN_APPEND 32
 #define UNIX64_OPEN_EXCL 64
+#define UNIX64_OPEN_MODE 256
 #define UNIX64_TTY_GETATTR 1     /* struct UNIX_TERMIOS64 * */
 /* struct UNIX_TERMIOS64 *, when: TCSANOW, TCSADRAIN, TCSAFLUSH. Bits that are
  * not supported are dropped and read back as 0.

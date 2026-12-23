@@ -21,6 +21,7 @@
  */
 struct TMPFS_FILE64 {
 	struct VFS_NODE64 node;
+	struct VFS_ATTR64 attr;
 	int used;
 	char name[VFS_NAME_MAX64 + 1];
 	uint8_t *data;
@@ -34,12 +35,17 @@ static int tmpfs_stat64(struct VFS_NODE64 *node, struct FILE_INFO64 *info);
 static int tmpfs_open64(struct VFS_NODE64 *dir, const char *name, unsigned int flags,
 	struct UNIX_FILE64 *file);
 static int tmpfs_remove64(struct VFS_NODE64 *dir, const char *name, int directory);
+static int tmpfs_attr64(struct VFS_NODE64 *node, struct VFS_ATTR64 *attr);
+static int tmpfs_change_attr64(struct VFS_NODE64 *node, uint32_t mode, uint32_t uid,
+	uint32_t gid);
 static void tmpfs_release64(struct VFS_NODE64 *node);
 static const struct VFS_NODE_OPS64 tmpfs_ops64 = {
 	.lookup = tmpfs_lookup64,
 	.stat = tmpfs_stat64,
 	.open = tmpfs_open64,
 	.remove = tmpfs_remove64,
+	.attr = tmpfs_attr64,
+	.change_attr = tmpfs_change_attr64,
 	.release = tmpfs_release64,
 };
 
@@ -64,7 +70,7 @@ static const struct PROCESS_FILE_OPS64 tmpfs_file_ops64 = {
 	.write_at = tmpfs_write_at64,
 };
 
-/* Guards names, data and sizes; taken after an OFD mutex, never before. */
+/* Guards names, data, sizes and attributes; taken after an OFD mutex, never before. */
 static struct MUTEX64 tmpfs_mutex64;
 static struct VFS_MOUNT64 tmpfs_mount64;
 static struct TMPFS_FILE64 tmpfs_files64[TMPFS_FILES64];
@@ -76,6 +82,17 @@ static struct VFS_NODE64 tmpfs_root64 = {
 	.mount = &tmpfs_mount64,
 	.ops = &tmpfs_ops64,
 };
+
+/* Anybody makes files, and removes their own. */
+static struct VFS_ATTR64 tmpfs_root_attr64 = {
+	.mode = UNIX64_S_IFDIR | UNIX64_S_ISVTX | 0777, .links = 2,
+};
+
+/* Caller holds the mutex. */
+static struct VFS_ATTR64 *attr64(struct VFS_NODE64 *node)
+{
+	return node == &tmpfs_root64 ? &tmpfs_root_attr64 : &((struct TMPFS_FILE64 *) node)->attr;
+}
 
 /* Caller holds the mutex; the root is the only directory. */
 static struct TMPFS_FILE64 *find64(const char *name)
@@ -155,18 +172,43 @@ static int tmpfs_stat64(struct VFS_NODE64 *node, struct FILE_INFO64 *info)
 	return 0;
 }
 
+static int tmpfs_attr64(struct VFS_NODE64 *node, struct VFS_ATTR64 *attr)
+{
+	if (mutex64_lock(&tmpfs_mutex64) != 0) { return -5; }
+	*attr = *attr64(node);
+	(void) mutex64_unlock(&tmpfs_mutex64);
+	return 0;
+}
+
+static int tmpfs_change_attr64(struct VFS_NODE64 *node, uint32_t mode, uint32_t uid,
+	uint32_t gid)
+{
+	int status;
+
+	if (mutex64_lock(&tmpfs_mutex64) != 0) { return -5; }
+	status = vfs_attr_change64(attr64(node), mode, uid, gid);
+	(void) mutex64_unlock(&tmpfs_mutex64);
+	return status;
+}
+
 static int tmpfs_remove64(struct VFS_NODE64 *dir, const char *name, int directory)
 {
 	struct TMPFS_FILE64 *file;
+	int status;
 
 	(void) dir;
 	if (mutex64_lock(&tmpfs_mutex64) != 0) { return -5; }
 	file = find64(name);
-	if (file != NULL && !directory) { file->name[0] = '\0'; }
+	status = file == NULL ? -2 : vfs_may_remove64(&tmpfs_root_attr64, &file->attr);
+	if (status == 0 && directory) { status = -20; }
+	if (status == 0) {
+		file->name[0] = '\0';
+		file->attr.links = 0;
+		vfs_attr_written64(&tmpfs_root_attr64);
+	}
 	(void) mutex64_unlock(&tmpfs_mutex64);
-	if (file == NULL || directory) { return file == NULL ? -2 : -20; }
-	vfs_node_put64(&file->node);
-	return 0;
+	if (status == 0) { vfs_node_put64(&file->node); }
+	return status;
 }
 
 /* Nobody else can reach the file; the slot is free only at the end. */
@@ -186,10 +228,12 @@ static int tmpfs_open64(struct VFS_NODE64 *dir, const char *name, unsigned int f
 	struct UNIX_FILE64 *ofd)
 {
 	struct TMPFS_FILE64 *file;
+	uint32_t mode = flags >> 16;
 	int status = 0;
 
 	(void) dir;
-	if ((flags & ~15U) || ((flags & 3U) && !(flags & FILE_WRITING64)) ||
+	flags &= 0xffff;
+	if ((flags & ~31U) || ((flags & 3U) && !(flags & FILE_WRITING64)) ||
 		((flags & FD64_OPEN_EXCL) && !(flags & FILE_CREATE64))) { return -22; }
 	if (mutex64_lock(&tmpfs_mutex64) != 0) { return -5; }
 	file = find64(name);
@@ -197,7 +241,9 @@ static int tmpfs_open64(struct VFS_NODE64 *dir, const char *name, unsigned int f
 		status = -17;
 	} else if (file == NULL && !(flags & FILE_CREATE64)) {
 		status = -2;
-	} else if (file == NULL) {
+	} else if (file != NULL) {
+		status = vfs_permit_open64(&file->attr, ofd, flags);
+	} else if ((status = vfs_permit64(&tmpfs_root_attr64, VFS_WRITE64 | VFS_EXEC64)) == 0) {
 		/* No inodes left is ENOSPC, as on a full disk. */
 		status = -28;
 		for (size_t i = 0; i < TMPFS_FILES64 && file == NULL; i++) {
@@ -209,10 +255,15 @@ static int tmpfs_open64(struct VFS_NODE64 *dir, const char *name, unsigned int f
 				&tmpfs_mount64, &tmpfs_ops64,
 			};
 			memcpy(file->name, name, strlen(name) + 1);
+			vfs_attr_new64(&file->attr, &tmpfs_root_attr64, UNIX64_S_IFREG | mode);
+			vfs_attr_written64(&tmpfs_root_attr64);
 			status = 0;
 		}
 	}
-	if (status == 0 && (flags & FILE_TRUNCATE64)) { (void) resize64(file, 0); }
+	if (status == 0 && (flags & FILE_TRUNCATE64)) {
+		(void) resize64(file, 0);
+		vfs_attr_written64(&file->attr);
+	}
 	if (status == 0) {
 		vfs_node_get64(&file->node);
 		ofd->node = &file->node;
@@ -243,6 +294,7 @@ static int64_t transfer64(struct UNIX_FILE64 *ofd, void *read_buffer,
 		}
 		if (result == 0) {
 			memcpy(file->data + start, write_buffer, size);
+			vfs_attr_written64(&file->attr);
 			result = (int64_t) size;
 		}
 	} else if (start < file->size) {
@@ -305,6 +357,7 @@ static int tmpfs_truncate64(struct UNIX_FILE64 *file, int64_t size)
 	if ((uint64_t) size > TMPFS_SIZE_MAX64) { return -27; }
 	if (mutex64_lock(&tmpfs_mutex64) != 0) { return -5; }
 	status = resize64((struct TMPFS_FILE64 *) file->node, (size_t) size);
+	if (status == 0) { vfs_attr_written64(attr64(file->node)); }
 	(void) mutex64_unlock(&tmpfs_mutex64);
 	return status;
 }

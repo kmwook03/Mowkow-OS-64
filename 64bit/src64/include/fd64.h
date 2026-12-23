@@ -76,6 +76,10 @@ int fd64_stat_checked(struct FDHANDLE64 *fh, const char *name,
  * share one filesystem-mutex hold, so concurrent EXCL opens cannot both create.
  */
 #define FD64_OPEN_EXCL 8U
+/* VFS only: opens to run, so execute permission replaces reading. */
+#define FD64_OPEN_EXEC64 16U
+/* VFS only: permission bits of a file CREATE makes, umask applied. */
+#define FD64_OPEN_MODE64(mode) ((unsigned int) (mode) << 16)
 int fd64_open_checked(struct FDHANDLE64 *fh, const char *name, unsigned int flags);
 /* Task context. Find a root entry, file or directory, without opening or
  * mutating it. Returns 0, -EINVAL (NULL or invalid FAT name), -ENOENT or -EIO;

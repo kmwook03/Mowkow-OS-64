@@ -25,6 +25,24 @@ const struct UNIX_CREDENTIALS64 *credentials64_current(void)
 	return thread != NULL ? &thread->credentials : &root64;
 }
 
+void credentials64_use_real64(void)
+{
+	struct UNIX_CREDENTIALS64 *self = &process64_current_thread()->credentials;
+
+	self->uid[UNIX64_ID_EFFECTIVE] = self->uid[UNIX64_ID_REAL];
+	self->gid[UNIX64_ID_EFFECTIVE] = self->gid[UNIX64_ID_REAL];
+}
+
+int credentials64_in_group(uint32_t gid)
+{
+	const struct UNIX_CREDENTIALS64 *self = credentials64_current();
+
+	for (uint32_t i = 0; i < self->group_count; i++) {
+		if (self->groups[i] == gid) { return 1; }
+	}
+	return self->gid[UNIX64_ID_EFFECTIVE] == gid;
+}
+
 int credentials64_may_signal(const struct PROCESS64 *target, unsigned int number)
 {
 	const struct UNIX_CREDENTIALS64 *self = credentials64_current();
