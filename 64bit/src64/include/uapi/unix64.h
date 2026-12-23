@@ -141,6 +141,17 @@
  * has hung up. A background group that changes a terminal gets SIGTTOU.
  */
 #define UNIX64_SYS_TTY_CONTROL 0x131
+/* struct UNIX_POLL64 *, count, milliseconds (< 0 for no limit), const uint64_t *
+ * signal set for the time of the wait or NULL -> entries with results. Files
+ * that never block are always ready. A handler ends it with EINTR, whatever
+ * its flags; a stop does not. At most 32 entries; none makes it a sleep.
+ */
+#define UNIX64_SYS_POLL 0x132
+#define UNIX64_POLLIN 1
+#define UNIX64_POLLOUT 4
+#define UNIX64_POLLERR 8         /* these three come unasked */
+#define UNIX64_POLLHUP 16
+#define UNIX64_POLLNVAL 32
 
 #define UNIX64_SIGHUP 1
 #define UNIX64_SIGINT 2
@@ -300,6 +311,11 @@ struct UNIX_TERMIOS64 {
 	uint32_t lflag;
 	/* 0 disables a control character. */
 	uint8_t cc[UNIX64_NCCS];
+};
+
+struct UNIX_POLL64 {
+	int32_t fd;         /* negative: skipped */
+	int16_t events, results;
 };
 
 struct UNIX_WINSIZE64 {

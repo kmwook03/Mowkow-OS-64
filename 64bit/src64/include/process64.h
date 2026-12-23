@@ -162,6 +162,8 @@ int process64_native_return64(void *frame, void *fp);
 int process64_wait_on64(const void *channel);
 /* The same, but wakes after `ticks` at the latest unless that is 0. */
 int process64_wait_time64(const void *channel, uint64_t ticks);
+/* The same until a wake on whatever channel. */
+int process64_wait_any64(uint64_t ticks);
 /* Wake every process sleeping on channel. IRQ-safe, never sleeps. */
 void process64_wake_on64(const void *channel);
 /* IRQ-safe retry of internal-signal/close wakes for fork runners and waiters. */

@@ -63,7 +63,8 @@ def build(archives: Path, work: Path, architecture: str, jobs: int, sdk: Path) -
         run([tool, "--version"], work, env)
     run(["patch", "--batch", "--fuzz=0", "-p1", "-d", str(source), "-i",
          str(INPUTS / "0001-puts-newline-result.patch")], work, env)
-    for patch in ("0001-bare-metal-fast-types.patch", "0002-path-truncate.patch"):
+    for patch in ("0001-bare-metal-fast-types.patch", "0002-path-truncate.patch",
+                  "0003-nanosleep-remaining.patch"):
         run(["patch", "--batch", "--fuzz=0", "-p1", "-d", str(source), "-i",
              str(PORT / patch)], work, env)
     output = work / "build"

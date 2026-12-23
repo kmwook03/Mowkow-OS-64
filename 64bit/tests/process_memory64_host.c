@@ -144,6 +144,7 @@ int task_run64(struct TASK64 *task, int level, int priority)
 	return wake_fail64 ? -12 : 0;
 }
 static const void *channel_sleep64;
+static int poller_sleep64;
 static void (*stop_sleep64)(struct PROCESS64 *process);
 int task_sleep_prepare64(struct TASK64 *task)
 {
@@ -163,9 +164,9 @@ int task_sleep_commit64(struct TASK64 *task)
 
 		assert(irq_off64 && task->process->channel == channel_sleep64);
 		process64_wake_on64(&channel_sleep64);
-		assert(waiter_wakes64 == wakes);
+		assert(waiter_wakes64 == wakes + poller_sleep64);
 		process64_wake_on64(channel_sleep64);
-		assert(waiter_wakes64 == wakes + 1);
+		assert(waiter_wakes64 == wakes + 1 + poller_sleep64);
 		return 0;
 	}
 	assert(!irq_off64 && task == current_task64 && collect_on_sleep64);
@@ -505,6 +506,10 @@ static void channels64(void)
 	irq_off64 = 1;
 	assert(process64_wait_on64(NULL) == -22);
 	assert(process64_wait_on64(&token) == 0 && irq_off64 && process->channel == NULL);
+	/* A poller hears of every channel. */
+	channel_sleep64 = process_table; poller_sleep64 = 1;
+	assert(process64_wait_any64(5) == 0 && process->channel == NULL);
+	channel_sleep64 = &token; poller_sleep64 = 0;
 	closing_console64 = process->console;
 	assert(process64_wait_on64(&token) == -4 && process->channel == NULL);
 	closing_console64 = NULL;

@@ -31,11 +31,12 @@ PYTHONDONTWRITEBYTECODE=1 make test64-unix-libc-ahci \
 이 선택적 외부 libc 빌드를 자동 실행하지 않는다. libc probe도 disposable image에만
 설치한다. AArch64 probe는 cross-link만 검사하며 Pi 5 실행 결과를 뜻하지 않는다.
 
-세 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
+네 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
 오류 판정을 고친다. `0001-bare-metal-fast-types.patch`는 `__mowkow__`에서
 bare-metal GCC의 fast integer types와 libc 정의를 맞춘다.
 `0002-path-truncate.patch`는 6.3.1에서 abort하던 `truncate()`를 weak
-`sys_truncate` hook으로 연결한다. 버전·패치를 임의로
+`sys_truncate` hook으로 연결한다. `0003-nanosleep-remaining.patch`는 EINTR 때
+`nanosleep()`이 남은 시간을 돌려주게 한다. 버전·패치를 임의로
 갱신하거나 최신 mlibc sysdeps 인터페이스를 이 6.3.1 포트에 섞지 않는다.
 
 지원 범위는 단일 실행 흐름의 startup/exit, TLS/errno, allocation, console stdio,
@@ -47,6 +48,8 @@ mlibc 계약으로 변환한다.
 sigaction·signal·sigprocmask·sigpending·sigsuspend·kill·raise와 setpgid·getpgid·
 setsid·getsid, waitpid의 WUNTRACED·WCONTINUED를 제공한다. SA_SIGINFO와
 SA_ONSTACK은 ENOTSUP이며 `longjmp`로 handler를 벗어날 수 있다.
+poll·select·pselect(최대 32개, 10 ms 단위로 올림)와 sleep·nanosleep·usleep을
+제공한다. 정지·재개는 남은 시간을 바꾸지 않는다. POLLPRI는 생기지 않는다.
 SIGCANCEL의 sigaction은 ENOSYS로 upstream의 cancellation opt-out을 선택한다. pthread,
 mmap/munmap, 일반 VFS를 제공하지 않는다. 내부 signal 32의
 등록·전달·커널 snapshot 복귀는 raw UAPI로 검증하며 libc cancellation과 구분한다.

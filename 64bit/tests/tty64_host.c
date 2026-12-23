@@ -211,6 +211,15 @@ static void lines64(void)
 	type64("q\001\177\177z\025w\n");
 	assert(strcmp(screen64[0], "w  ") == 0);
 	expect64(8, "w\n");
+	assert(tty_poll64(&file64) == UNIX64_POLLOUT);
+	type64("abc");
+	assert(tty_poll64(&file64) == UNIX64_POLLOUT);
+	type64("\n");
+	assert(tty_poll64(&file64) == (UNIX64_POLLIN | UNIX64_POLLOUT));
+	con64.tty->flow_stopped = 1;
+	assert(tty_poll64(&file64) == UNIX64_POLLIN);
+	con64.tty->flow_stopped = 0;
+	expect64(8, "abc\n");
 	/* EOF ends a line without a byte, and only one read. */
 	type64("abc\004\004de\nf\n");
 	expect64(3, "abc");
@@ -275,6 +284,15 @@ static void raw64(void)
 	start = now64;
 	expect64(8, "b");
 	assert(now64 - start >= 150 && now64 - start <= 152);
+	mode64(0, 0, 2, 0);
+	type64("a");
+	assert(tty_poll64(&file64) == UNIX64_POLLOUT);
+	mode64(0, 0, 2, 1);
+	assert(tty_poll64(&file64) & UNIX64_POLLIN);
+	mode64(0, 0, 0, 0);
+	assert(tty_poll64(&file64) & UNIX64_POLLIN);
+	expect64(8, "a");
+	assert(tty_poll64(&file64) == UNIX64_POLLOUT);
 	file64.flags |= PROCESS_FILE_NONBLOCK64;
 	mode64(0, 0, 1, 0);
 	assert(read64(8) == -11);
@@ -557,6 +575,7 @@ static void hangup64(void)
 	assert(sends64 == 4 && sent64[0] == 701 && sent64[1] == 718);
 	assert(sent64[2] == 901 && sent64[3] == 918);
 	assert(read64(8) == 0 && file64.ops->write(&file64, "a", 1) == -5);
+	assert(tty_poll64(&file64) == (UNIX64_POLLIN | UNIX64_POLLHUP));
 	assert(control64(UNIX64_TTY_GETPGRP, 0) == -5 && tty64_controlling() == NULL);
 	console64_tty_detach(&con64);
 	tty64_hangup(tty);

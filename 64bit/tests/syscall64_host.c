@@ -183,6 +183,23 @@ int process64_wait_time64(const void *channel, uint64_t ticks)
 	return process64_wait_on64(channel);
 }
 
+/* Time passes, or the peer runs, and the poller looks again. */
+static uint64_t poll_ticks64;
+static int polls64;
+int process64_wait_any64(uint64_t ticks)
+{
+	int status = 0;
+
+	assert(irq_off64);
+	polls64++;
+	irq_off64 = 0;
+	if (pipe_peer64 != NULL) { status = pipe_peer64(); }
+	else { assert(ticks > 0); poll_ticks64 += ticks - (ticks > 1); }
+	unix_wait_tick64(poll_ticks64);
+	irq_off64 = 1;
+	return status;
+}
+
 int process64_wait_on64(const void *channel)
 {
 	int status;
@@ -217,6 +234,10 @@ int64_t signal64_action(uint64_t number, const void *action, void *old)
 {
 	return signal_call64(number, (uintptr_t) action, (uintptr_t) old);
 }
+static uint64_t mask_begun64;
+static int mask_active64;
+void signal64_mask_begin64(uint64_t mask) { mask_begun64 = mask; mask_active64 = 1; }
+void signal64_mask_end64(void) { mask_active64 = 0; }
 int64_t signal64_mask(uint64_t how, uint64_t mask) { return signal_call64(how, mask, 1); }
 int64_t signal64_suspend(uint64_t mask) { (void) signal_call64(mask, 0, 2); return -4; }
 int64_t signal64_kill(int64_t pid, uint64_t number)
@@ -2168,6 +2189,72 @@ static int test_unix_pipe64(void)
 	return 0;
 }
 
+static int64_t poll64(struct UNIX_POLL64 *entries, uint64_t count, int64_t timeout,
+	const uint64_t *mask)
+{
+	int64_t result;
+
+	memcpy(user_buffer, entries, count * sizeof(*entries));
+	if (mask != NULL) { memcpy(user_buffer + 40, mask, sizeof(*mask)); }
+	result = (int64_t) call64(UNIX64_SYS_POLL, (uintptr_t) user_buffer, count,
+		(uint64_t) timeout, mask != NULL ? (uintptr_t) user_buffer + 40 : 0, 0);
+	memcpy(entries, user_buffer, count * sizeof(*entries));
+	return result;
+}
+
+static int test_unix_poll64(void)
+{
+	const int16_t both = UNIX64_POLLIN | UNIX64_POLLOUT;
+	struct UNIX_POLL64 entries[4] = {{3, both, 9}, {4, both, 9}, {-1, both, 9}, {9, 0, 9}};
+	const uint64_t mask = 0x55;
+
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	CHECK64(pipe64(0) == 0);
+	CHECK64(poll64(entries, 4, -1, NULL) == 2 && entries[0].results == 0);
+	CHECK64(entries[1].results == UNIX64_POLLOUT && entries[2].results == 0);
+	CHECK64(entries[3].results == UNIX64_POLLNVAL);
+	/* Nothing: at once, after the time and a tick, or once there is data. */
+	poll_ticks64 = 1000; unix_wait_tick64(poll_ticks64);
+	pipe_peer64 = NULL; polls64 = 0;
+	CHECK64(poll64(entries, 1, 0, NULL) == 0 && polls64 == 0);
+	CHECK64(poll64(entries, 1, 11, NULL) == 0 && poll_ticks64 == 1003 && polls64 == 2);
+	CHECK64(poll64(entries, 0, 10, NULL) == 0 && poll_ticks64 == 1005);
+	pipe_peer64 = peer_write64;
+	CHECK64(poll64(entries, 1, -1, &mask) == 1 && entries[0].results == UNIX64_POLLIN);
+	CHECK64(mask_begun64 == mask && !mask_active64);
+	entries[0].events = UNIX64_POLLOUT;
+	pipe_peer64 = peer_signal64;
+	CHECK64(poll64(entries, 1, -1, &mask) == -4 && mask_active64);
+	mask_active64 = 0;
+	/* Resumed after a stop, it keeps its start. */
+	process.signals.poll_again = 1; process.signals.poll_start = poll_ticks64;
+	poll_ticks64 += 5; unix_wait_tick64(poll_ticks64);
+	pipe_peer64 = NULL; polls64 = 0;
+	CHECK64(poll64(entries, 1, 40, NULL) == 0 && polls64 == 0 && !process.signals.poll_again);
+	/* Full enough that an atomic write would wait; then ends that are gone. */
+	CHECK64(pipe_ends64[1]->ops->write(pipe_ends64[1], pipe_data64,
+		PIPE64_CAPACITY - PIPE64_ATOMIC - 3) == PIPE64_CAPACITY - PIPE64_ATOMIC - 3);
+	CHECK64(poll64(entries + 1, 1, 0, NULL) == 0);
+	CHECK64(pipe_ends64[0]->ops->read(pipe_ends64[0], pipe_sink64, 1) == 1);
+	CHECK64(poll64(entries + 1, 1, 0, NULL) == 1 && entries[1].results == UNIX64_POLLOUT);
+	entries[0].events = UNIX64_POLLIN;
+	CHECK64(peer_close_writer64() == 0 && poll64(entries, 1, -1, NULL) == 1);
+	CHECK64(entries[0].results == (UNIX64_POLLIN | UNIX64_POLLHUP));
+	CHECK64(peer_close_reader64() == 0 && pipe64(0) == 0 && peer_close_reader64() == 0);
+	entries[1].events = 0;
+	CHECK64(poll64(entries + 1, 1, -1, NULL) == 1 && entries[1].results == UNIX64_POLLERR);
+	CHECK64(peer_close_writer64() == 0);
+	/* Bad arguments wait for nothing. */
+	CHECK64((int64_t) call64(UNIX64_SYS_POLL, (uintptr_t) user_buffer, 33, 0, 0, 0) == -22);
+	CHECK64((int64_t) call64(UNIX64_SYS_POLL, 0, 1, 0, 0, 0) == -14);
+	CHECK64((int64_t) call64(UNIX64_SYS_POLL, 0, 0, 0, 8, 0) == -14);
+	readonly64 = 1; CHECK64(poll64(entries, 1, 0, NULL) == -14); readonly64 = 0;
+	CHECK64(!irq_off64 && pins64 == 0 && abi_error == 0);
+	return 0;
+}
+
 static int test_open_ownership64(void)
 {
 	static struct PROCESS64 owners[PROCESS_FILE_POOL64 / PROCESS64_MAX_FILES];
@@ -2263,6 +2350,7 @@ int main(void)
 	CHECK64(test_unix_dup264() == 0);
 	CHECK64(test_unix_signals64() == 0);
 	CHECK64(test_unix_pipe64() == 0);
+	CHECK64(test_unix_poll64() == 0);
 	CHECK64(test_unix_seek64() == 0);
 	CHECK64(test_file_ops64() == 0);
 	CHECK64(test_unix_wait64() == 0);

@@ -1,0 +1,20 @@
+--- a/options/ansi/generic/time.cpp
++++ b/options/ansi/generic/time.cpp
+@@ -922,7 +922,7 @@
+
+ // POSIX extensions.
+
+-int nanosleep(const struct timespec *req, struct timespec *) {
++int nanosleep(const struct timespec *req, struct timespec *rem) {
+ 	if (req->tv_sec < 0 || req->tv_nsec > 999999999 || req->tv_nsec < 0) {
+ 		errno = EINVAL;
+ 		return -1;
+@@ -939,6 +939,8 @@
+ 	if (!e) {
+ 		return 0;
+ 	} else {
++		if (e == EINTR && rem)
++			*rem = tmp;
+ 		errno = e;
+ 		return -1;
+ 	}

@@ -302,6 +302,24 @@ static void signal_delivery64(struct PROCESS64 *process)
 	frame.FRAME_SP64 = signals->frames[0].return_sp;
 	assert(process64_signal_user64(UNIX64_SYS_SIGNAL_RETURN, &frame, fp) == 0);
 	assert(signals->blocked == BITS64(TERM) && frame.FRAME_PC64 == 0x401100);
+	/* POLL's mask likewise, and it is not restarted after a handler... */
+	signal64_send(process, UNIX64_SIGTERM);
+	signal64_mask_begin64(0);
+	signal64_interrupted(process, UNIX64_SYS_POLL, 0);
+	signals->poll_again = 1;
+	frame = start; frame.FRAME_RESULT64 = (uint64_t) -4;
+	assert(deliver64(&frame, fp) == 0 && signals->depth == 1 && !signals->poll_again);
+	frame.FRAME_SP64 = signals->frames[0].return_sp;
+	assert(process64_signal_user64(UNIX64_SYS_SIGNAL_RETURN, &frame, fp) == 0);
+	assert(signals->blocked == BITS64(TERM) && frame.FRAME_PC64 == start.FRAME_PC64);
+	assert(frame.FRAME_RESULT64 == (uint64_t) -4);
+	/* ...but goes on, with its own start, when none ran. */
+	signal64_mask_begin64(0);
+	signal64_interrupted(process, UNIX64_SYS_POLL, 0);
+	frame = start;
+	assert(deliver64(&frame, fp) == 0 && signals->poll_again && !signals->suspended);
+	assert(signals->blocked == BITS64(TERM) && frame.FRAME_PC64 != start.FRAME_PC64);
+	signals->poll_again = 0;
 	signals->blocked = 0;
 
 	/* A fault is handled once; blocked, ignored or default it is fatal. */

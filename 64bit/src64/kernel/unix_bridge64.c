@@ -1,5 +1,7 @@
 /* Temporary v1 FAT-root file and libc-arena boundary until VFS/VM. */
+#include <arch/platform64.h>
 #include <kstring64.h>
+#include <signal64.h>
 #include <process64.h>
 #include <process_file64.h>
 #include <syscall64.h>
@@ -261,6 +263,71 @@ static int64_t unix_pipe64(struct PROCESS64 *process, void *output, uint64_t fla
 	return status;
 }
 
+/* Caller holds irq-save. */
+static int poll_ready64(const struct PROCESS64 *process, struct UNIX_POLL64 *entries,
+	uint64_t count)
+{
+	int ready = 0;
+
+	for (uint64_t i = 0; i < count; i++) {
+		int found = UNIX64_POLLNVAL;
+
+		entries[i].results = 0;
+		if (entries[i].fd < 0) { continue; }
+		if (valid_fd64(process, (uint64_t) entries[i].fd)) {
+			const struct UNIX_FILE64 *file = process->files[entries[i].fd].shared;
+
+			found = file->ops->poll != NULL ? file->ops->poll(file) :
+				UNIX64_POLLIN | UNIX64_POLLOUT;
+			found &= entries[i].events | UNIX64_POLLERR | UNIX64_POLLHUP;
+		}
+		entries[i].results = (int16_t) found;
+		ready += found != 0;
+	}
+	return ready;
+}
+
+static int64_t unix_poll64(struct PROCESS64 *process, void *user, uint64_t count,
+	int64_t timeout, const void *mask)
+{
+	struct UNIX_POLL64 entries[PROCESS64_MAX_FILES];
+	struct USER_ACCESS64 access = {0};
+	struct PROCESS64_SIGNALS *signals = &process->signals;
+	uint64_t set = 0, irq, elapsed, limit = 0;
+	int64_t status = 0;
+
+	if (!signals->poll_again) { signals->poll_start = unix_ticks64(); }
+	signals->poll_again = 0;
+	if (count > PROCESS64_MAX_FILES) { return -22; }
+	if (mask != NULL) { status = copy_from_user64(&set, mask, sizeof(set)); }
+	if (status == 0 && count != 0) {
+		status = user_access_begin64(&access, user, count * sizeof(entries[0]), USER_WRITE64);
+	}
+	if (status == 0 && count != 0) {
+		status = copy_from_user64(entries, user, count * sizeof(entries[0]));
+	}
+	if (status != 0) { goto out; }
+	/* The current tick is partly over, so one more. */
+	if (timeout > 0) { limit = (uint64_t) timeout / 10 + (timeout % 10 != 0) + 1; }
+	if (mask != NULL) { signal64_mask_begin64(set); }
+	irq = platform_irq_save64();
+	do {
+		status = poll_ready64(process, entries, count);
+		elapsed = unix_ticks64() - signals->poll_start;
+		if (status != 0 || (timeout >= 0 && elapsed >= limit)) { break; }
+		status = process64_wait_any64(timeout < 0 ? 0 : limit - elapsed);
+	} while (status == 0);
+	platform_irq_restore64(irq);
+	if (status != -4) { signal64_mask_end64(); }
+	if (status >= 0 && count != 0 &&
+		copy_to_user_access64(&access, entries, count * sizeof(entries[0])) != 0) {
+		status = -14;
+	}
+out:
+	user_access_end64(&access);
+	return status;
+}
+
 static int64_t unix_anon64(struct PROCESS_IMAGE64 *memory,
 	uint64_t pointer, uint64_t size, int freeing)
 {
@@ -340,6 +407,8 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_LINK:
 		return unix_change64(process, VFS_LINK64, (const char *) a0, (const char *) a1);
 	case UNIX64_SYS_PIPE: return unix_pipe64(process, (void *) a0, a1);
+	case UNIX64_SYS_POLL:
+		return unix_poll64(process, (void *) a0, a1, (int64_t) a2, (const void *) a3);
 	case UNIX64_SYS_DUP2:
 		if (!valid_fd64(process, a0) || a1 >= PROCESS64_MAX_FILES) { return -9; }
 		status = process_file_dup264(process, (int) a0, (int) a1);

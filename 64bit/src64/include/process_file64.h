@@ -19,7 +19,9 @@ struct TTY64;
  * return 0 or errno. Failed seek must preserve backend state. Stat writes only its
  * snapshot. Truncate keeps the cursor; FAT, which has no holes, clamps it to
  * a shrunken EOF. Release, optional, runs once under irq-save when the last
- * reference goes; it must not sleep.
+ * reference goes; it must not sleep. Poll, optional, returns UNIX64_POLL* bits
+ * under irq-save; whatever changes them ends in process64_wake_on64(). Files
+ * without it never block.
  */
 struct PROCESS_FILE_OPS64 {
 	int64_t (*read)(struct UNIX_FILE64 *file, void *buffer, size_t size);
@@ -33,6 +35,7 @@ struct PROCESS_FILE_OPS64 {
 	int64_t (*write_at)(struct UNIX_FILE64 *file, const void *buffer, size_t size,
 		int64_t offset);
 	void (*release)(struct UNIX_FILE64 *file);
+	int (*poll)(const struct UNIX_FILE64 *file);
 };
 
 #define PROCESS_FILE_READ64 1U

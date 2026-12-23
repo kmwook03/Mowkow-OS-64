@@ -36,11 +36,13 @@ static int64_t tty_read64(struct UNIX_FILE64 *file, void *buffer, size_t size);
 static int64_t tty_write64(struct UNIX_FILE64 *file, const void *buffer, size_t size);
 static int tty_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info);
 static void tty_release64(struct UNIX_FILE64 *file);
+static int tty_poll64(const struct UNIX_FILE64 *file);
 const struct PROCESS_FILE_OPS64 tty_ops64 = {
 	.read = tty_read64,
 	.write = tty_write64,
 	.stat = tty_stat64,
 	.release = tty_release64,
+	.poll = tty_poll64,
 };
 
 struct TTY64 *tty64_create(uint32_t session, uint32_t foreground)
@@ -428,6 +430,19 @@ static int tty_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info)
 static void tty_release64(struct UNIX_FILE64 *file)
 {
 	tty64_put(file->tty);
+}
+
+/* Whether a read would find something; VMIN counts when nothing times out. */
+static int tty_poll64(const struct UNIX_FILE64 *file)
+{
+	const struct TTY64 *tty = file->tty;
+	const uint8_t *cc = tty->termios.cc;
+	uint32_t minimum = !(tty->termios.lflag & UNIX64_ICANON) && cc[UNIX64_VTIME] == 0 &&
+		cc[UNIX64_VMIN] != 0 ? cc[UNIX64_VMIN] : 1;
+
+	if (tty->hung) { return UNIX64_POLLIN | UNIX64_POLLHUP; }
+	return (tty->ready >= minimum ? UNIX64_POLLIN : 0) |
+		(tty->flow_stopped ? 0 : UNIX64_POLLOUT);
 }
 
 static void set_termios64(struct TTY64 *tty, const struct UNIX_TERMIOS64 *wire)
