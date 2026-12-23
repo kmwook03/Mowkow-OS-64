@@ -4,6 +4,8 @@
 
 #include <vfs64.h>
 
+#include "vfs_user64.h"
+
 #define CHECK64(condition) do { \
 	if (!(condition)) { \
 		fprintf(stderr, "VFS check failed at line %d\n", __LINE__); \

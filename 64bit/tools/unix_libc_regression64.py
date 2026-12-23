@@ -95,8 +95,8 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str, part: str) ->
         tree = folder / "ext2"
         (tree / "dir").mkdir(parents=True)
         (tree / "bin").mkdir()
-        shutil.copyfile(probe, tree / "bin" / "libcprobe")
-        shutil.copyfile(threads, tree / "bin" / "pthreadprobe")
+        shutil.copy(probe, tree / "bin" / "libcprobe")
+        shutil.copy(threads, tree / "bin" / "pthreadprobe")
         (tree / "hello.txt").write_bytes(b"hello\n")
         (tree / "dir" / "note.txt").write_bytes(b"ext2\n")
         image = folder / "disk.img"

@@ -25,6 +25,12 @@ static const void *sleeping64;
 static uint8_t *backing64;
 struct MEMMAN64 memman64;
 
+void vfs_attr_new64(struct VFS_ATTR64 *attr, const struct VFS_ATTR64 *dir, uint32_t mode)
+{
+	assert(dir->mode == 0);
+	*attr = (struct VFS_ATTR64) {.mode = mode, .uid = 9};
+}
+
 uintptr_t memman64_alloc_4k(struct MEMMAN64 *man, size_t size)
 {
 	assert(man == &memman64 && size == PTY64_OUTPUT);
@@ -663,6 +669,7 @@ static void pseudo64(void)
 	assert(pty64_open_master(&master64) == -12 && master64.ops == NULL);
 	backing64 = ring[0];
 	assert(pty64_open_master(&master64) == 0 && master64.ops == &pty_ops64);
+	assert(master64.tty->attr.uid == 9 && master64.tty->attr.mode == (UNIX64_S_IFCHR | 0620));
 	tty = master64.tty;
 	backing64 = ring[1];
 	number = (uint32_t) on64(&master64, UNIX64_TTY_NUMBER, 0);

@@ -64,6 +64,11 @@ void unix_clock_start64(int64_t seconds)
 	boot_time64 = seconds;
 }
 
+int64_t unix_seconds64(void)
+{
+	return boot_time64 + (int64_t) (unix_ticks64() / 100);
+}
+
 int unix_clock_get64(uintptr_t output, uint64_t clock)
 {
 	uint64_t now = unix_ticks64();

@@ -177,6 +177,8 @@ struct PROCESS64 {
 	 * it stale; derive it from dentries once rename exists.
 	 */
 	struct VFS_NODE64 *cwd;
+	/* Set under irq-save, UNIX64_SYS_UMASK. */
+	uint32_t umask;
 	char cwd_path[VFS_PATH_MAX64];
 	/* stdin/stdout이 향할 콘솔. 앱을 띄운 콘솔이지 그때그때 활성인 콘솔이
 	   아니다 -- 콘솔 2에서 띄운 앱이 콘솔 1에 찍으면 안 된다. */

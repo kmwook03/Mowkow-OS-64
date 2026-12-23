@@ -8,6 +8,8 @@
 #include <pty64.h>
 #include <vfs64.h>
 
+#include "vfs_user64.h"
+
 #define CHECK64(condition) do { \
 	if (!(condition)) { \
 		fprintf(stderr, "devfs check failed at line %d\n", __LINE__); \
@@ -75,6 +77,17 @@ static int open64(struct UNIX_FILE64 *file, const char *path, unsigned int flags
 	return vfs_open_path64(NULL, file, path, flags);
 }
 
+/* Open for `access` (PROCESS_FILE_* bits, or 0 to run it) and close. */
+static int try64(const char *path, unsigned int access)
+{
+	struct UNIX_FILE64 file = {.flags = access};
+	int status = vfs_open_path64(NULL, &file, path, access == 0 ? FD64_OPEN_EXEC64 :
+		access & PROCESS_FILE_WRITE64 ? FILE_WRITING64 : 0);
+
+	if (status == 0) { vfs_node_put64(file.node); }
+	return status;
+}
+
 int main(void)
 {
 	const unsigned int create = FILE_WRITING64 | FILE_CREATE64;
@@ -85,7 +98,7 @@ int main(void)
 	CHECK64(vfs_devfs_mount64() == -5);
 	CHECK64(vfs_mount64(&fake_mount64, &fake_root64, NULL) == 0);
 	CHECK64(vfs_devfs_mount64() == 0 && vfs_devfs_mount64() == -16);
-	CHECK64(vfs_stat_path64(NULL, "/dev", &info) == 0 && info.flags64 == FILE_DIRECTORY64);
+	CHECK64(vfs_stat_path64(NULL, "/dev", &info, NULL) == 0 && info.flags64 == FILE_DIRECTORY64);
 	CHECK64(info.identity64 == 1ULL << 61);
 	/* `> /dev/null`: CREATE and TRUNCATE are harmless. */
 	CHECK64(open64(&file, "/dev/null", create | FILE_TRUNCATE64) == 0);
@@ -96,14 +109,14 @@ int main(void)
 	CHECK64(file.ops->seek(&file, 100, 0) == 0 && file.ops->seek(&file, 0, 2) == 0);
 	CHECK64(file.ops->truncate == NULL && file.ops->sync == NULL);
 	CHECK64(file.ops->stat(&file, &info) == 0 && info.flags64 == FILE_DEVICE64);
-	CHECK64(vfs_stat_path64(NULL, "/dev/null", &other) == 0);
+	CHECK64(vfs_stat_path64(NULL, "/dev/null", &other, NULL) == 0);
 	CHECK64(info.identity64 == other.identity64 && info.size64 == 0);
 	vfs_node_put64(file.node);
 	/* tty is the terminal stdio reports; console has its own name. */
-	CHECK64(vfs_stat_path64(NULL, "/dev/tty", &info) == 0);
+	CHECK64(vfs_stat_path64(NULL, "/dev/tty", &info, NULL) == 0);
 	CHECK64(info.identity64 == VFS_TTY_IDENTITY64 && info.flags64 == FILE_DEVICE64);
 	CHECK64(info.identity64 != other.identity64);
-	CHECK64(vfs_stat_path64(NULL, "/dev/console", &other) == 0);
+	CHECK64(vfs_stat_path64(NULL, "/dev/console", &other, NULL) == 0);
 	CHECK64(info.identity64 != other.identity64 && other.flags64 == FILE_DEVICE64);
 	CHECK64(open64(&file, "/dev/tty", FILE_WRITING64) == 0 && console_opens64 == 1);
 	CHECK64(file.node->identity == VFS_TTY_IDENTITY64 && file.node->references == 2);
@@ -129,12 +142,12 @@ int main(void)
 
 	CHECK64(open64(&file, "/dev/ptmx", FILE_WRITING64) == 0 && masters64 == 1);
 	vfs_node_put64(file.node);
-	CHECK64(vfs_stat_path64(NULL, "/dev/pts", &info) == 0 && info.flags64 == FILE_DIRECTORY64);
+	CHECK64(vfs_stat_path64(NULL, "/dev/pts", &info, NULL) == 0 && info.flags64 == FILE_DIRECTORY64);
 	CHECK64(open64(&file, "/dev/pts/", 0) == -21 && open64(&file, "/dev/pts", 0) == -21);
 	CHECK64(open64(&file, "/dev/pts/3", FILE_WRITING64) == 0 && slaves64 == 1);
 	CHECK64(file.node->identity == VFS_TTY_IDENTITY64 + 19 && file.node->references == 2);
 	vfs_node_put64(file.node);
-	CHECK64(vfs_stat_path64(NULL, "/dev/pts/../pts/3", &other) == 0);
+	CHECK64(vfs_stat_path64(NULL, "/dev/pts/../pts/3", &other, NULL) == 0);
 	CHECK64(other.identity64 == VFS_TTY_IDENTITY64 + 19 && other.flags64 == FILE_DEVICE64);
 	for (size_t i = 0; i < sizeof(absent) / sizeof(absent[0]); i++) {
 		char path[40];
@@ -142,9 +155,28 @@ int main(void)
 		snprintf(path, sizeof(path), "/dev/pts/%s", absent[i]);
 		CHECK64(open64(&file, path, 0) == -2 && file.node == NULL);
 	}
+	/* A terminal is its owner's; the fixed devices are everybody's. */
+	struct VFS_ATTR64 attr;
+	const uint32_t keep = VFS_KEEP64;
+
+	pseudo64.attr = (struct VFS_ATTR64) {.mode = UNIX64_S_IFCHR | 0620, .uid = 501, .gid = 5};
+	become64(501, 501, 0);
+	CHECK64(try64("/dev/pts/3", PROCESS_FILE_READ64) == 0 && try64("/dev/null", 3) == 0);
+	CHECK64(vfs_stat_path64(NULL, "/dev/pts/3", &info, &attr) == 0 && attr.uid == 501);
+	CHECK64(vfs_change_attr_path64(NULL, "/dev/pts/3", 0600, keep, keep) == 0);
+	CHECK64(pseudo64.attr.mode == (UNIX64_S_IFCHR | 0600));
+	CHECK64(vfs_change_attr_path64(NULL, "/dev/pts/3", keep, 502, keep) == -1);
+	CHECK64(vfs_change_attr_path64(NULL, "/dev/null", 0600, keep, keep) == -95);
+	become64(502, 502, 0);
+	CHECK64(try64("/dev/pts/3", PROCESS_FILE_WRITE64) == -13 && try64("/dev/tty", 3) == 0);
+	CHECK64(vfs_stat_path64(NULL, "/dev/null", &info, &attr) == 0);
+	CHECK64(attr.mode == (UNIX64_S_IFCHR | 0666) && try64("/dev/null", 0) == -13);
+	become64(0, 0, 0);
+	CHECK64(vfs_change_attr_path64(NULL, "/dev/pts/3", keep, 502, keep) == 0);
+	CHECK64(pseudo64.attr.uid == 502 && slaves64 == 2);
 	console_status64 = -11;
 	CHECK64(open64(&file, "/dev/ptmx", 0) == -11 && file.node == NULL);
-	CHECK64(slaves64 == 1 && pseudo64.references == 0);
+	CHECK64(slaves64 == 2 && pseudo64.references == 0);
 	CHECK64(irq_depth64 == 0);
 	puts("devfs: null, tty, console, pseudoterminals, identities, open flags and references: PASS");
 	return 0;

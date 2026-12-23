@@ -177,6 +177,7 @@ int process64_reserve_child(struct PROCESS64 *parent, struct PROCESS64 **result)
 		/* A program the kernel starts leads its own session. */
 		process->pgid = parent == &init_process64 ? pid : parent->pgid;
 		process->sid = parent == &init_process64 ? pid : parent->sid;
+		process->umask = parent == &init_process64 ? 022 : parent->umask;
 		signal64_init(process);
 		process->state = PROCESS_LOADING64;
 		*result = process;

@@ -1,5 +1,5 @@
 /* ext2_64.c over a real mke2fs image: ext2_64_host IMAGE CASE.
- * CASE is valid, readonly, write, names, fail=<write number>,
+ * CASE is valid, readonly, write, names, owners, fail=<write number>,
  * namefail=<write number>, or "<step>=<errno>" with step mount, lookup,
  * read, open, alloc, create or truncate. The image is written back so
  * test_ext2_64.py can run e2fsck and debugfs on the result.
@@ -15,6 +15,8 @@
 #include <mutex64.h>
 #include <process_file64.h>
 #include <vfs64.h>
+
+#include "vfs_user64.h"
 
 #define CHECK64(condition) do { \
 	if (!(condition)) { \
@@ -114,7 +116,7 @@ static int open64(struct UNIX_FILE64 *file, const char *path, unsigned int flags
 static int64_t stat_size64(const char *path, uint32_t *flags)
 {
 	struct FILE_INFO64 info;
-	int status = vfs_stat_path64(NULL, path, &info);
+	int status = vfs_stat_path64(NULL, path, &info, NULL);
 
 	if (status != 0) { return status; }
 	*flags = info.flags64;
@@ -150,8 +152,8 @@ static int valid64(void)
 	{
 		struct FILE_INFO64 info;
 
-		CHECK64(vfs_stat_path64(cwd, "../..", &info) == 0 && info.identity64 == 1);
-		CHECK64(vfs_stat_path64(cwd, "..", &info) == 0 && info.identity64 == (1ULL << 62 | 2));
+		CHECK64(vfs_stat_path64(cwd, "../..", &info, NULL) == 0 && info.identity64 == 1);
+		CHECK64(vfs_stat_path64(cwd, "..", &info, NULL) == 0 && info.identity64 == (1ULL << 62 | 2));
 	}
 	vfs_node_put64(cwd);
 	/* Single indirect: every byte past the 12 direct blocks. */
@@ -384,7 +386,7 @@ static int names64(void)
 
 	CHECK64(op64(VFS_MKDIR64, "/mnt/a", NULL) == 0 && op64(VFS_MKDIR64, "/mnt/a/b", NULL) == 0);
 	CHECK64(stat_size64("/mnt/a/b", &flags) == 4096 && flags == FILE_DIRECTORY64);
-	CHECK64(vfs_stat_path64(NULL, "/mnt/a/b/../..", &info) == 0);
+	CHECK64(vfs_stat_path64(NULL, "/mnt/a/b/../..", &info, NULL) == 0);
 	CHECK64(info.identity64 == (1ULL << 62 | 2));
 	CHECK64(op64(VFS_MKDIR64, "/mnt/a", NULL) == -17);
 	CHECK64(op64(VFS_MKDIR64, "/mnt/hello.txt", NULL) == -17);
@@ -431,8 +433,8 @@ static int names64(void)
 	 */
 	CHECK64(op64(VFS_MKDIR64, "/mnt/a/d", NULL) == 0 && op64(VFS_MKDIR64, "/mnt/e", NULL) == 0);
 	CHECK64(op64(VFS_RENAME64, "/mnt/a/d", "/mnt/e/d") == 0);
-	CHECK64(vfs_stat_path64(NULL, "/mnt/e/d/..", &info) == 0);
-	CHECK64(vfs_stat_path64(NULL, "/mnt/e", &parent) == 0 && info.identity64 == parent.identity64);
+	CHECK64(vfs_stat_path64(NULL, "/mnt/e/d/..", &info, NULL) == 0);
+	CHECK64(vfs_stat_path64(NULL, "/mnt/e", &parent, NULL) == 0 && info.identity64 == parent.identity64);
 	CHECK64(op64(VFS_RENAME64, "/mnt/e", "/mnt/e/d/x") == -22);
 	CHECK64(op64(VFS_RENAME64, "/mnt/e", "/mnt/e/x") == -22);
 	CHECK64(op64(VFS_RENAME64, "/mnt/dir/note.txt", "/mnt/e") == -21);
@@ -441,7 +443,7 @@ static int names64(void)
 	CHECK64(op64(VFS_MKDIR64, "/mnt/f", NULL) == 0 && op64(VFS_RENAME64, "/mnt/e", "/mnt/f") == 0);
 	CHECK64(stat_size64("/mnt/e", &flags) == -2 && stat_size64("/mnt/f/d", &flags) == 4096);
 	CHECK64(op64(VFS_RENAME64, "/mnt/f/d", "/mnt/a") == 0);
-	CHECK64(vfs_stat_path64(NULL, "/mnt/a/..", &info) == 0 && info.identity64 == (1ULL << 62 | 2));
+	CHECK64(vfs_stat_path64(NULL, "/mnt/a/..", &info, NULL) == 0 && info.identity64 == (1ULL << 62 | 2));
 	/* The new name splits the record before the old one: x1's slack, left
 	 * by x2, takes y, and x3 must merge into y, not x1.
 	 */
@@ -514,6 +516,159 @@ static int names64(void)
 	CHECK64(vfs_ext2_shutdown64() == 0 && media64[1024 + 58] == 1);
 	CHECK64(op64(VFS_MKDIR64, "/mnt/g", NULL) == -30 && op64(VFS_UNLINK64, "/mnt/f", NULL) == -30);
 	vfs_node_put64(other.node);
+	return 0;
+}
+
+static int make64(const char *path, unsigned int mode)
+{
+	struct UNIX_FILE64 file;
+	int status = open64(&file, path, FILE_WRITING64 | FILE_CREATE64 | FD64_OPEN_EXCL |
+		FD64_OPEN_MODE64(mode));
+
+	if (status == 0) { vfs_node_put64(file.node); }
+	return status;
+}
+
+/* Open for `access` (PROCESS_FILE_* bits, or 0 to run it) and close. */
+static int try64(const char *path, unsigned int access)
+{
+	struct UNIX_FILE64 file = {.references = 1, .flags = access != 0 ? access : 1};
+	int status = vfs_open_path64(NULL, &file, path, access == 0 ? FD64_OPEN_EXEC64 :
+		access & PROCESS_FILE_WRITE64 ? FILE_WRITING64 : 0);
+
+	if (status == 0) { vfs_node_put64(file.node); }
+	return status;
+}
+
+static int is64(const char *path, uint32_t mode, uint32_t uid, uint32_t gid)
+{
+	struct FILE_INFO64 info;
+	struct VFS_ATTR64 attr;
+
+	return vfs_stat_path64(NULL, path, &info, &attr) == 0 && (attr.mode & 07777) == mode &&
+		attr.uid == uid && attr.gid == gid;
+}
+
+static int chmod64(const char *path, uint32_t mode)
+{
+	return vfs_change_attr_path64(NULL, path, mode, VFS_KEEP64, VFS_KEEP64);
+}
+
+static int chown64(const char *path, uint32_t uid, uint32_t gid)
+{
+	return vfs_change_attr_path64(NULL, path, VFS_KEEP64, uid, gid);
+}
+
+#define READ64 PROCESS_FILE_READ64
+#define WRITE64 PROCESS_FILE_WRITE64
+#define A64 70001U
+#define B64 502U
+#define GROUP64 80000U
+
+/* Root, user A and user B (who share a group) on each other's files.
+ * test_ext2_64.py reads the owners back with debugfs.
+ */
+static int owners64(void)
+{
+	const uint32_t keep = VFS_KEEP64;
+	struct UNIX_FILE64 file;
+	struct FILE_INFO64 info;
+	struct VFS_ATTR64 attr;
+	struct VFS_NODE64 *cwd = NULL;
+	char cwd_path[VFS_PATH_MAX64] = "";
+
+	/* Root: any file, but only programs somebody may run. */
+	CHECK64(is64("/mnt", 0755, 0, 0) && make64("/mnt/root", 0) == 0);
+	CHECK64(try64("/mnt/root", READ64 | WRITE64) == 0 && try64("/mnt/root", 0) == -13);
+	CHECK64(chmod64("/mnt/root", 0100) == 0 && try64("/mnt/root", 0) == 0);
+	CHECK64(op64(VFS_MKDIR64 | VFS_MKDIR_MODE64(0), "/mnt/closed", NULL) == 0);
+	CHECK64(make64("/mnt/closed/in", 0777) == 0 && op64(VFS_UNLINK64, "/mnt/closed/in", NULL) == 0);
+	CHECK64(op64(VFS_MKDIR64 | VFS_MKDIR_MODE64(0777), "/mnt/open", NULL) == 0);
+	CHECK64(op64(VFS_MKDIR64 | VFS_MKDIR_MODE64(01777), "/mnt/sticky", NULL) == 0);
+	CHECK64(op64(VFS_MKDIR64 | VFS_MKDIR_MODE64(0777), "/mnt/shared", NULL) == 0);
+	CHECK64(chown64("/mnt/shared", keep, GROUP64) == 0 && chmod64("/mnt/shared", 02775) == 0);
+	CHECK64(make64("/mnt/sticky/root", 0666) == 0 && chown64("/mnt/shared", A64, keep) == 0);
+	CHECK64(is64("/mnt/shared", 02775, A64, GROUP64));
+
+	/* A may not change what is root's. */
+	become64(A64, A64, GROUP64);
+	CHECK64(make64("/mnt/a", 0644) == -13 && make64("/mnt/root", 0644) == -17);
+	CHECK64(op64(VFS_MKDIR64, "/mnt/a", NULL) == -13 && op64(VFS_UNLINK64, "/mnt/root", NULL) == -13);
+	CHECK64(op64(VFS_MKDIR64, "/mnt/open", NULL) == -17 && op64(VFS_RMDIR64, "/mnt/closed", NULL) == -13);
+	CHECK64(op64(VFS_LINK64, "/mnt/root", "/mnt/a") == -13);
+	CHECK64(op64(VFS_RENAME64, "/mnt/root", "/mnt/open/a") == -13);
+	CHECK64(op64(VFS_UNLINK64, "/mnt/missing", NULL) == -2);
+	CHECK64(try64("/mnt/root", READ64) == -13 && try64("/mnt/root", 0) == -13);
+	CHECK64(try64("/mnt/hello.txt", READ64) == 0 && try64("/mnt/hello.txt", WRITE64) == -13);
+	/* A refused open truncates nothing. */
+	file = (struct UNIX_FILE64) {.references = 1, .flags = WRITE64};
+	CHECK64(vfs_open_path64(NULL, &file, "/mnt/hello.txt", FILE_WRITING64 |
+		FILE_TRUNCATE64) == -13 && file.node == NULL);
+	CHECK64(vfs_stat_path64(NULL, "/mnt/hello.txt", &info, NULL) == 0 && info.size64 == 6);
+	CHECK64(chmod64("/mnt/root", 0777) == -1 && chown64("/mnt/root", A64, keep) == -1);
+	/* Without search permission nothing below is seen, and no cwd is there. */
+	CHECK64(try64("/mnt/closed/in", READ64) == -13 && try64("/mnt/closed/..", READ64) == -13);
+	CHECK64(vfs_stat_path64(NULL, "/mnt/closed", &info, NULL) == 0);
+	CHECK64(vfs_chdir64(&cwd, cwd_path, "/mnt/closed") == -13 && cwd == NULL);
+	CHECK64(vfs_chdir64(&cwd, cwd_path, "/mnt/open") == 0);
+	vfs_node_put64(cwd);
+	/* A's own files. */
+	now64 = 2000;
+	CHECK64(make64("/mnt/open/a", 0640) == 0 && is64("/mnt/open/a", 0640, A64, A64));
+	CHECK64(vfs_stat_path64(NULL, "/mnt/open/a", &info, &attr) == 0 && attr.links == 1);
+	CHECK64(attr.accessed == 2000 && attr.modified == 2000 && attr.changed == 2000);
+	CHECK64(vfs_stat_path64(NULL, "/mnt/open", &info, &attr) == 0 && attr.modified == 2000);
+	now64 = 3000;
+	CHECK64(chmod64("/mnt/open/a", 0040) == 0 && try64("/mnt/open/a", READ64) == -13);
+	CHECK64(vfs_stat_path64(NULL, "/mnt/open/a", &info, &attr) == 0);
+	CHECK64(attr.modified == 2000 && attr.changed == 3000);
+	CHECK64(chown64("/mnt/open/a", B64, keep) == -1 && chown64("/mnt/open/a", keep, 9) == -1);
+	CHECK64(chown64("/mnt/open/a", A64, GROUP64) == 0 && is64("/mnt/open/a", 0040, A64, GROUP64));
+	/* Set-ID bits: not for a group A is not in, gone with a write or chown. */
+	CHECK64(make64("/mnt/open/s", 0755) == 0 && chmod64("/mnt/open/s", 06755) == 0);
+	CHECK64(is64("/mnt/open/s", 06755, A64, A64));
+	CHECK64(open64(&file, "/mnt/open/s", FILE_WRITING64) == 0);
+	CHECK64(file.ops->write(&file, "x", 1) == 1 && is64("/mnt/open/s", 0755, A64, A64));
+	vfs_node_put64(file.node);
+	CHECK64(chmod64("/mnt/open/s", 04755) == 0 && chown64("/mnt/open/s", keep, GROUP64) == 0);
+	CHECK64(is64("/mnt/open/s", 0755, A64, GROUP64));
+	become64(A64, A64, 0);
+	CHECK64(chmod64("/mnt/open/s", 02755) == 0 && is64("/mnt/open/s", 0755, A64, GROUP64));
+	become64(A64, A64, GROUP64);
+	/* A set-group-ID directory hands its group down. */
+	CHECK64(make64("/mnt/shared/f", 0660) == 0 && is64("/mnt/shared/f", 0660, A64, GROUP64));
+	CHECK64(op64(VFS_MKDIR64 | VFS_MKDIR_MODE64(0700), "/mnt/shared/d", NULL) == 0);
+	CHECK64(is64("/mnt/shared/d", 02700, A64, GROUP64));
+	CHECK64(make64("/mnt/sticky/a", 0666) == 0 && make64("/mnt/sticky/a2", 0600) == 0);
+
+	/* B: by the group first, then as anybody. */
+	become64(B64, B64, GROUP64);
+	CHECK64(try64("/mnt/open/a", READ64) == 0 && try64("/mnt/open/a", WRITE64) == -13);
+	CHECK64(try64("/mnt/shared/f", READ64 | WRITE64) == 0 && try64("/mnt/shared/d/x", READ64) == -13);
+	CHECK64(chmod64("/mnt/shared/f", 0666) == -1 && chown64("/mnt/shared/f", keep, B64) == -1);
+	/* In a sticky directory: write to A's file, but leave its name. */
+	CHECK64(try64("/mnt/sticky/a", WRITE64) == 0 && op64(VFS_UNLINK64, "/mnt/sticky/a", NULL) == -1);
+	CHECK64(op64(VFS_RENAME64, "/mnt/sticky/a", "/mnt/sticky/b") == -1);
+	CHECK64(make64("/mnt/sticky/b", 0600) == 0);
+	CHECK64(op64(VFS_RENAME64, "/mnt/sticky/b", "/mnt/sticky/a") == -1);
+	CHECK64(op64(VFS_RENAME64, "/mnt/sticky/b", "/mnt/sticky/b2") == 0);
+	/* Elsewhere the directory decides, not the file. */
+	CHECK64(op64(VFS_RENAME64, "/mnt/open/s", "/mnt/open/s2") == 0);
+	/* A directory B may not write keeps its "..". */
+	become64(A64, A64, 0);
+	CHECK64(op64(VFS_MKDIR64 | VFS_MKDIR_MODE64(0755), "/mnt/open/d", NULL) == 0);
+	become64(B64, B64, 0);
+	CHECK64(op64(VFS_RENAME64, "/mnt/open/d", "/mnt/sticky/d") == -13);
+	CHECK64(op64(VFS_RENAME64, "/mnt/open/d", "/mnt/open/e") == 0);
+	CHECK64(try64("/mnt/open/a", READ64) == -13 && make64("/mnt/shared/b", 0600) == -13);
+	/* The owner class decides for the owner even if others may do more. */
+	become64(A64, A64, 0);
+	CHECK64(chmod64("/mnt/sticky/a", 0077) == 0 && try64("/mnt/sticky/a", READ64) == -13);
+	CHECK64(op64(VFS_UNLINK64, "/mnt/sticky/a", NULL) == 0);
+	become64(0, 0, 0);
+	CHECK64(op64(VFS_UNLINK64, "/mnt/sticky/a2", NULL) == 0);
+	now64 = 1000;
+	CHECK64(vfs_ext2_shutdown64() == 0 && chmod64("/mnt/root", 0) == -30);
 	return 0;
 }
 
@@ -640,6 +795,8 @@ int main(int argc, char **argv)
 			CHECK64(write64() == 0);
 		} else if (strcmp(argv[2], "names") == 0) {
 			CHECK64(names64() == 0);
+		} else if (strcmp(argv[2], "owners") == 0) {
+			CHECK64(owners64() == 0);
 		} else if (strncmp(argv[2], "flushfail=", 10) == 0) {
 			CHECK64(flushfail64(expected) == 0);
 		} else if (strncmp(argv[2], "fail=", 5) == 0) {

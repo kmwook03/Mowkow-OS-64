@@ -1,7 +1,10 @@
 /* VFS nodes, mount table and component-by-component path walk. */
 #include <arch/platform64.h>
+#include <credentials64.h>
 #include <fd64.h>
 #include <kstring64.h>
+#include <process_file64.h>
+#include <unix_wait64.h>
 #include <vfs64.h>
 
 /* Filled at boot and never shrunk (no unmount), so walks read it unlocked. */
@@ -126,6 +129,106 @@ static int parent64(struct VFS_NODE64 *root, struct VFS_NODE64 *node,
 	}
 }
 
+int vfs_permit64(const struct VFS_ATTR64 *attr, unsigned int want)
+{
+	uint32_t uid = credentials64_current()->uid[UNIX64_ID_EFFECTIVE];
+	uint32_t allowed = attr->mode;
+
+	if (uid == 0) {
+		return (want & VFS_EXEC64) && !(attr->mode & 0111) &&
+			(attr->mode & UNIX64_S_IFMT) != UNIX64_S_IFDIR ? -13 : 0;
+	}
+	/* The first class that fits decides, even if a later one allows more. */
+	if (uid == attr->uid) {
+		allowed >>= 6;
+	} else if (credentials64_in_group(attr->gid)) {
+		allowed >>= 3;
+	}
+	return want & ~allowed ? -13 : 0;
+}
+
+int vfs_permit_open64(const struct VFS_ATTR64 *attr, const struct UNIX_FILE64 *file,
+	unsigned int flags)
+{
+	return vfs_permit64(attr, flags & FD64_OPEN_EXEC64 ? VFS_EXEC64 :
+		(file->flags & PROCESS_FILE_READ64 ? VFS_READ64 : 0) |
+		(file->flags & PROCESS_FILE_WRITE64 ? VFS_WRITE64 : 0));
+}
+
+int vfs_may_remove64(const struct VFS_ATTR64 *dir, const struct VFS_ATTR64 *attr)
+{
+	uint32_t uid = credentials64_current()->uid[UNIX64_ID_EFFECTIVE];
+	int status = vfs_permit64(dir, VFS_WRITE64 | VFS_EXEC64);
+
+	return status == 0 && (dir->mode & 01000) && uid != 0 && uid != dir->uid &&
+		uid != attr->uid ? -1 : status;
+}
+
+void vfs_attr_new64(struct VFS_ATTR64 *attr, const struct VFS_ATTR64 *dir, uint32_t mode)
+{
+	const struct UNIX_CREDENTIALS64 *self = credentials64_current();
+	int64_t now = unix_seconds64();
+	int inherit = !!(dir->mode & UNIX64_S_ISGID);
+
+	*attr = (struct VFS_ATTR64) {
+		.mode = mode | (inherit && (mode & UNIX64_S_IFMT) == UNIX64_S_IFDIR ?
+			UNIX64_S_ISGID : 0),
+		.uid = self->uid[UNIX64_ID_EFFECTIVE],
+		.gid = inherit ? dir->gid : self->gid[UNIX64_ID_EFFECTIVE],
+		.links = 1, .accessed = now, .modified = now, .changed = now,
+	};
+}
+
+void vfs_attr_written64(struct VFS_ATTR64 *attr)
+{
+	attr->modified = attr->changed = unix_seconds64();
+	if (credentials64_current()->uid[UNIX64_ID_EFFECTIVE] != 0) {
+		attr->mode &= ~(uint32_t) (UNIX64_S_ISUID | UNIX64_S_ISGID);
+	}
+}
+
+int vfs_attr_change64(struct VFS_ATTR64 *attr, uint32_t mode, uint32_t uid, uint32_t gid)
+{
+	uint32_t self = credentials64_current()->uid[UNIX64_ID_EFFECTIVE];
+	int directory = (attr->mode & UNIX64_S_IFMT) == UNIX64_S_IFDIR;
+
+	if (self != 0 && (self != attr->uid || (uid != VFS_KEEP64 && uid != self) ||
+		(gid != VFS_KEEP64 && gid != attr->gid && !credentials64_in_group(gid)))) { return -1; }
+	if (mode != VFS_KEEP64) {
+		/* An owner outside the file's group may not lend that group out. */
+		if (self != 0 && !directory && !credentials64_in_group(attr->gid)) {
+			mode &= ~(uint32_t) UNIX64_S_ISGID;
+		}
+		attr->mode = (attr->mode & UNIX64_S_IFMT) | (mode & 07777);
+	} else if (!directory) {
+		attr->mode &= ~(uint32_t) (UNIX64_S_ISUID | UNIX64_S_ISGID);
+	}
+	if (uid != VFS_KEEP64) { attr->uid = uid; }
+	if (gid != VFS_KEEP64) { attr->gid = gid; }
+	attr->changed = unix_seconds64();
+	return 0;
+}
+
+int vfs_attr64(struct VFS_NODE64 *node, struct VFS_ATTR64 *attr)
+{
+	*attr = (struct VFS_ATTR64) {
+		.mode = 0755 | (node->type == VFS_NODE_DIR64 ? UNIX64_S_IFDIR : UNIX64_S_IFREG),
+		.links = 1,
+	};
+	return node->ops->attr != NULL ? node->ops->attr(node, attr) : 0;
+}
+
+/* Root may search anything: spare it the backend's read. */
+static int search64(struct VFS_NODE64 *dir)
+{
+	struct VFS_ATTR64 attr;
+	int status;
+
+	if (credentials64_current()->uid[UNIX64_ID_EFFECTIVE] == 0) { return 0; }
+	status = vfs_attr64(dir, &attr);
+	return status != 0 ? status : vfs_permit64(&attr, VFS_EXEC64);
+}
+
 /* `last` selects vfs_walk_parent64(): stop before the final plain name. */
 static int walk64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text,
 	struct VFS_NODE64 **out, char *last)
@@ -151,6 +254,7 @@ static int walk64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *t
 		int dotdot = length == 2 && part[0] == '.' && part[1] == '.';
 
 		if (node->type != VFS_NODE_DIR64) { status = -20; break; }
+		if ((status = search64(node)) != 0) { break; }
 		if (last != NULL && final) {
 			status = dot || dotdot || path.directory ? -21 : 0;
 			if (status == 0) {
@@ -194,17 +298,46 @@ int vfs_walk_parent64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const cha
 	return walk64(root, cwd, text, parent, name);
 }
 
-int vfs_stat_path64(struct VFS_NODE64 *cwd, const char *text, struct FILE_INFO64 *info)
+static int walk_path64(struct VFS_NODE64 *cwd, const char *text, struct VFS_NODE64 **node)
 {
 	struct VFS_NODE64 *root = vfs_root64();
-	struct VFS_NODE64 *node;
 	int status;
 
 	if (root == NULL) { return -5; }
-	status = vfs_walk64(root, cwd != NULL ? cwd : root, text, &node);
+	status = vfs_walk64(root, cwd != NULL ? cwd : root, text, node);
 	vfs_node_put64(root);
+	return status;
+}
+
+int vfs_stat_path64(struct VFS_NODE64 *cwd, const char *text, struct FILE_INFO64 *info,
+	struct VFS_ATTR64 *attr)
+{
+	struct VFS_NODE64 *node;
+	int status = walk_path64(cwd, text, &node);
+
 	if (status != 0) { return status; }
 	status = node->ops->stat(node, info);
+	if (status == 0 && attr != NULL) {
+		attr->mode = 0;
+		if (node->ops->attr != NULL) { status = node->ops->attr(node, attr); }
+	}
+	vfs_node_put64(node);
+	return status;
+}
+
+int vfs_change_attr64(struct VFS_NODE64 *node, uint32_t mode, uint32_t uid, uint32_t gid)
+{
+	return node->ops->change_attr != NULL ? node->ops->change_attr(node, mode, uid, gid) : -95;
+}
+
+int vfs_change_attr_path64(struct VFS_NODE64 *cwd, const char *text, uint32_t mode,
+	uint32_t uid, uint32_t gid)
+{
+	struct VFS_NODE64 *node;
+	int status = walk_path64(cwd, text, &node);
+
+	if (status != 0) { return status; }
+	status = vfs_change_attr64(node, mode, uid, gid);
 	vfs_node_put64(node);
 	return status;
 }
@@ -228,7 +361,8 @@ int vfs_chdir64(struct VFS_NODE64 **cwd, char *cwd_path, const char *text)
 	vfs_node_put64(start);
 	vfs_node_put64(root);
 	if (status != 0) { return status; }
-	status = node->type != VFS_NODE_DIR64 ? -20 : vfs_path_join64(canonical, before, text);
+	status = node->type != VFS_NODE_DIR64 ? -20 : search64(node);
+	if (status == 0) { status = vfs_path_join64(canonical, before, text); }
 	if (status == 0) {
 		irq = platform_irq_save64();
 		start = *cwd;
@@ -297,12 +431,12 @@ static int change64(unsigned int op, struct VFS_NODE64 *dir, const char *name,
 {
 	const struct VFS_NODE_OPS64 *ops = dir->ops;
 
-	switch (op) {
+	switch (op & 0xffff) {
 	case VFS_UNLINK64:
 	case VFS_RMDIR64:
 		return ops->remove != NULL ? ops->remove(dir, name, op == VFS_RMDIR64) : -95;
 	case VFS_MKDIR64:
-		return ops->mkdir != NULL ? ops->mkdir(dir, name) : -95;
+		return ops->mkdir != NULL ? ops->mkdir(dir, name, op >> 16) : -95;
 	case VFS_RENAME64:
 		return ops->rename != NULL ? ops->rename(dir, name, to, target) : -95;
 	case VFS_LINK64:
@@ -337,7 +471,7 @@ int vfs_change_path64(struct VFS_NODE64 *cwd, unsigned int op, const char *text,
 		status = vfs_walk64(root, cwd, text, &dir);
 	} else {
 		status = change_parent64(root, cwd, text, &dir, name,
-			op == VFS_UNLINK64 ? -21 : op == VFS_MKDIR64 ? -17 : -22);
+			op == VFS_UNLINK64 ? -21 : (op & 0xffff) == VFS_MKDIR64 ? -17 : -22);
 	}
 	if (status == 0 && (op == VFS_RENAME64 || op == VFS_LINK64)) {
 		status = change_parent64(root, cwd, target, &to, last,
