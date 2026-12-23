@@ -91,7 +91,7 @@ int process_file_tty64(const struct PROCESS64_FILE *file);
  * first UNIX image. Each takes a reference. Caller holds irq-save.
  */
 void process_file_set_terminal64(struct PROCESS64 *process, struct TTY64 *tty);
-/* The UNIX terminal an open descriptor names, borrowed, or NULL. */
+/* The UNIX terminal an open descriptor or a master names, borrowed, or NULL. */
 struct TTY64 *process_file_terminal64(const struct PROCESS64_FILE *file);
 /* Validate an open descriptor's access mode for one direction without I/O:
  * 0 or -EBADF.

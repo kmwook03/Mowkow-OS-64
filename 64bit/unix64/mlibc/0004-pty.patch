@@ -1,0 +1,21 @@
+--- a/options/posix/include/termios.h
++++ b/options/posix/include/termios.h
+@@ -98,6 +98,7 @@
+ #define TIOCGWINSZ 0x5413
+ #define TIOCSWINSZ 0x5414
++#define TIOCNOTTY 0x5422
+ #define TIOCGSID 0x5429
+ 
+ #ifdef __cplusplus
+ }
+--- a/options/bsd/generic/pty.cpp
++++ b/options/bsd/generic/pty.cpp
+@@ -96,6 +96,8 @@
+ 	}
+ 
+ 	if(!child) {
++		// Or the terminal would never hang up while the child lives.
++		mlibc::sys_close(*mfd);
+ 		if(login_tty(sfd))
+ 			mlibc::panicLogger() << "mlibc: TTY login fail in forkpty() child" << frg::endlog;
+ 	}else{

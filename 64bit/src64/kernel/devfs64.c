@@ -1,9 +1,10 @@
-/* Device files mounted on /dev: null, tty and console, the set POSIX requires.
- * The directory is fixed; nothing here allocates, locks or sleeps.
+/* Device files mounted on /dev: null, tty and console, the set POSIX requires, and
+ * pseudoterminals: ptmx, which makes one, and pts/N. All nodes are fixed.
  */
 #include <fd64.h>
 #include <kstring64.h>
 #include <process_file64.h>
+#include <pty64.h>
 #include <vfs64.h>
 
 struct DEVFS_FILE64 {
@@ -47,12 +48,42 @@ static struct DEVFS_FILE64 devfs_files64[] = {
 	{DEVFS_NODE64(VFS_NODE_FILE64, VFS_DEV_IDENTITY64 + 1), "null"},
 	{DEVFS_NODE64(VFS_NODE_FILE64, VFS_TTY_IDENTITY64), "tty"},
 	{DEVFS_NODE64(VFS_NODE_FILE64, VFS_TTY_IDENTITY64 + 1), "console"},
+	{DEVFS_NODE64(VFS_NODE_FILE64, VFS_TTY_IDENTITY64 + 2), "ptmx"},
+	{DEVFS_NODE64(VFS_NODE_DIR64, VFS_TTY_IDENTITY64 + 3), "pts"},
 };
+#define DEVFS_PTMX64 (&devfs_files64[3].node)
+#define DEVFS_PTS64 (&devfs_files64[4].node)
+#define DEVFS_PTS_IDENTITY64 (VFS_TTY_IDENTITY64 + 16)
+/* A name exists only while its terminal does. */
+static struct VFS_NODE64 devfs_pts64[TTY64_MAX];
+
+/* Only the decimal form that names one terminal. */
+static int devfs_lookup_pts64(const char *name, struct VFS_NODE64 **out)
+{
+	uint32_t number = 0;
+	struct TTY64 *tty;
+
+	if (strcmp(name, "..") == 0) {
+		*out = &devfs_root64;
+	} else {
+		if (*name == '\0' || (name[0] == '0' && name[1] != '\0')) { return -2; }
+		for (; *name != '\0'; name++) {
+			if (*name < '0' || *name > '9' || number >= TTY64_MAX) { return -2; }
+			number = number * 10 + (uint32_t) (*name - '0');
+		}
+		tty = tty64_pseudo(number);
+		if (tty == NULL) { return -2; }
+		tty64_put(tty);
+		*out = &devfs_pts64[number];
+	}
+	vfs_node_get64(*out);
+	return 0;
+}
 
 static int devfs_lookup64(struct VFS_NODE64 *dir, const char *name,
 	struct VFS_NODE64 **out)
 {
-	(void) dir;
+	if (dir == DEVFS_PTS64) { return devfs_lookup_pts64(name, out); }
 	for (size_t i = 0; i < sizeof(devfs_files64) / sizeof(devfs_files64[0]); i++) {
 		if (strcmp(devfs_files64[i].name, name) != 0) { continue; }
 		vfs_node_get64(&devfs_files64[i].node);
@@ -86,8 +117,14 @@ static int devfs_open64(struct VFS_NODE64 *dir, const char *name, unsigned int f
 	if (status != 0) { return flags & FILE_CREATE64 ? -13 : status; }
 	if (flags & FD64_OPEN_EXCL) {
 		status = -17;
+	} else if (node->type == VFS_NODE_DIR64) {
+		status = -21;
 	} else if (node == &devfs_files64[0].node) {
 		file->ops = &null_ops64;
+	} else if (node == DEVFS_PTMX64) {
+		status = pty64_open_master(file);
+	} else if (dir == DEVFS_PTS64) {
+		status = pty64_open(file, (uint32_t) (node - devfs_pts64));
 	} else {
 		/* NOTE: "console" is the session's terminal too; no other exists that
 		 * the whole system shares.
@@ -104,6 +141,10 @@ static int devfs_open64(struct VFS_NODE64 *dir, const char *name, unsigned int f
 
 int vfs_devfs_mount64(void)
 {
+	for (uint32_t i = 0; i < TTY64_MAX; i++) {
+		devfs_pts64[i] = (struct VFS_NODE64)
+			DEVFS_NODE64(VFS_NODE_FILE64, DEVFS_PTS_IDENTITY64 + i);
+	}
 	return vfs_mount_at64(&devfs_mount64, &devfs_root64, "/dev");
 }
 

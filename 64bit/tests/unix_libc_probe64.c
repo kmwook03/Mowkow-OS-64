@@ -4,6 +4,7 @@
 #include <mowkow/syscall64.h>
 #include <setjmp.h>
 #include <poll.h>
+#include <pty.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
@@ -163,6 +164,68 @@ static void terminal64(void)
 	REQUIRE(tcgetattr(fd, &mode) == -1 && errno == ENOTTY);
 	REQUIRE(tcgetpgrp(fd) == -1 && errno == ENOTTY && close(fd) == 0);
 	printf("libc %d: TTY PASS\n", identifier);
+}
+
+/* What the terminal shows, up to and with `end`. */
+static void shows64(int master, const char *end)
+{
+	char text[256];
+	size_t length = 0, size = strlen(end);
+
+	do {
+		REQUIRE(length < sizeof(text) && read(master, &text[length++], 1) == 1);
+	} while (length < size || memcmp(&text[length - size], end, size) != 0);
+}
+
+static void pseudo64(void)
+{
+	struct winsize size = {.ws_row = 7, .ws_col = 30};
+	struct sigaction action = {.sa_handler = catch64};
+	char name[32], own[32];
+	int master, slave, status;
+	pid_t child;
+
+	(void) fflush(stdout);
+	child = forkpty(&master, name, NULL, &size);
+	if (child == 0) {
+		sigset_t set, none;
+
+		sigemptyset(&action.sa_mask); sigemptyset(&none);
+		sigemptyset(&set); sigaddset(&set, SIGWINCH);
+		(void) sigprocmask(SIG_BLOCK, &set, NULL);
+		(void) sigaction(SIGWINCH, &action, NULL);
+		if (ttyname_r(0, own, sizeof(own)) != 0 || strcmp(own, name) != 0) { _exit(1); }
+		if (tcgetpgrp(0) != getpid() || tcgetsid(2) != getpid()) { _exit(2); }
+		if (ioctl(0, TIOCGWINSZ, &size) != 0 || size.ws_col != 30) { _exit(3); }
+		slave = open("/dev/tty", O_RDWR | O_NOCTTY);
+		if (write(slave, "ready\n", 6) != 6 || close(slave) != 0) { _exit(4); }
+		(void) sigsuspend(&none);
+		if (ioctl(0, TIOCGWINSZ, &size) != 0 || size.ws_row != 8) { _exit(5); }
+		if (fgets(own, sizeof(own), stdin) == NULL || printf("<%s>", own) < 0) { _exit(6); }
+		(void) fflush(stdout);
+		for (;;) { (void) pause(); }
+	}
+	REQUIRE(child > 0 && strncmp(name, "/dev/pts/", 9) == 0 && isatty(master));
+	REQUIRE(strcmp(ptsname(master), name) == 0 && ptsname_r(master, own, 5) == ERANGE);
+	shows64(master, "ready\r\n");
+	REQUIRE(tcgetpgrp(master) == child);
+	size.ws_row = 8;
+	REQUIRE(ioctl(master, TIOCSWINSZ, &size) == 0 && write(master, "한\n", 4) == 4);
+	shows64(master, "한\r\n");
+	shows64(master, "<한\r\n>");
+	REQUIRE(close(master) == 0 && waitpid(child, &status, 0) == child);
+	REQUIRE(WIFSIGNALED(status) && WTERMSIG(status) == SIGHUP);
+
+	master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+	REQUIRE(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0);
+	REQUIRE(unlockpt(1) == -1 && errno == EINVAL && ptsname(1) == NULL && errno == ENOTTY);
+	slave = open(ptsname(master), O_RDWR);
+	/* This session has its terminal already. */
+	REQUIRE(slave >= 0 && ioctl(slave, TIOCSCTTY, 0) == -1 && errno == EPERM);
+	REQUIRE(ioctl(slave, TIOCNOTTY) == -1 && errno == ENOTTY);
+	REQUIRE(tcgetpgrp(slave) == -1 && errno == ENOTTY && close(slave) == 0);
+	REQUIRE(read(master, own, 1) == -1 && errno == EIO && close(master) == 0);
+	printf("libc %d: PTY PASS\n", identifier);
 }
 
 static int64_t elapsed64(const struct timespec *start)
@@ -651,6 +714,7 @@ int main(int argc, char **argv)
 	}
 	posix_signals64();
 	terminal64();
+	pseudo64();
 	waits64();
 	fork_probe64();
 	REQUIRE(atexit(finished) == 0);

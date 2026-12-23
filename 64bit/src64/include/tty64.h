@@ -9,15 +9,21 @@
 /* Input entries, a line being edited included; one is kept for its end. */
 #define TTY64_INPUT 1024
 #define TTY64_MAX 16
+/* Bytes of output handled at a time. */
+#define TTY64_CHUNK 256
 
 /* A terminal of UNIX programs: line discipline, settings and job control. A
- * front end shows its output and feeds its input: for now a console window.
+ * front end shows its output and feeds its input: a console window, or a
+ * program holding a pseudoterminal's master (pty64.h).
  * irq-save protects every field but termios bytes read for echo. Legacy
  * programs keep using their console directly.
  */
 struct TTY64 {
 	/* OFDs, the attached console and an output owner. */
 	uint32_t references;
+	/* OFDs of programs, and whether there ever was one. */
+	uint32_t streams;
+	int opened;
 	struct UNIX_TERMIOS64 termios;
 	uint16_t rows, columns;
 	/* Session it controls and its foreground group; 0 is none. */
@@ -37,6 +43,13 @@ struct TTY64 {
 	uint32_t head, count, ready;
 	uint64_t last_input;
 	uint16_t input[TTY64_INPUT];
+	/* Pseudoterminals: output for the master. It sleeps on `out_count` to
+	 * read and on `head` to type; writers sleep on `out_head`. The slot keeps
+	 * the buffer once allocated.
+	 */
+	int pseudo;
+	uint8_t *output;
+	uint32_t out_head, out_count;
 };
 
 extern const struct PROCESS_FILE_OPS64 tty_ops64;
@@ -48,13 +61,27 @@ struct TTY64 *tty64_create(uint32_t session, uint32_t foreground);
 void tty64_put(struct TTY64 *tty);
 /* The current process's controlling terminal with a new reference, or NULL. */
 struct TTY64 *tty64_controlling(void);
+/* A pseudoterminal and its number. Lookup returns a new reference, or NULL when
+ * there is none or it has hung up.
+ */
+struct TTY64 *tty64_pseudo(uint32_t number);
+uint32_t tty64_number(const struct TTY64 *tty);
+/* Make a reserved OFD a stream of `tty`, which takes over a reference. */
+void tty64_stream(struct UNIX_FILE64 *file, struct TTY64 *tty);
 /* Output ownership without waiting. Unlock first handles queued keys. */
 int tty64_try_lock(struct TTY64 *tty);
 void tty64_unlock(struct TTY64 *tty);
 /* Typed bytes; the caller owns the output, which echoes them. */
 void tty64_input(struct TTY64 *tty, const char *bytes, size_t size);
+/* Whether typing should wait for a program that can read. */
+int tty64_input_full(const struct TTY64 *tty);
 /* SIGHUP and SIGCONT to the session leader's and the foreground group. */
 void tty64_hangup(struct TTY64 *tty);
+/* A session leader ends: its pseudoterminal is free for another session, and the
+ * foreground group gets SIGHUP. A console's program hangs it up itself. Caller
+ * holds irq-save.
+ */
+void tty64_session_end(const struct PROCESS64 *leader);
 /* SIGWINCH to the foreground group when the size changes. */
 void tty64_resize(struct TTY64 *tty, uint32_t rows, uint32_t columns);
 /* UNIX64_SYS_TTY_CONTROL on an open descriptor; ENOTTY for other files. */

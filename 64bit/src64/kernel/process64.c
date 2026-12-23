@@ -715,6 +715,7 @@ int process64_run_prepared(struct PROCESS64 *process)
 	process->state = PROCESS_REAP64;
 	process_reparent64(process);
 	signal64_orphans(process);
+	tty64_session_end(process);
 	platform_irq_restore64(irq);
 	process_wake_parent64(1);
 	if (process->fork_task != NULL) {
