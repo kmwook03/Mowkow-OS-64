@@ -50,7 +50,8 @@ sigaction·signal·sigprocmask·sigpending·sigsuspend·kill·raise와 setpgid·
 setsid·getsid, waitpid의 WUNTRACED·WCONTINUED를 제공한다. SA_SIGINFO와
 SA_ONSTACK은 ENOTSUP이며 `longjmp`로 handler를 벗어날 수 있다.
 poll·select·pselect(최대 32개, 10 ms 단위로 올림)와 sleep·nanosleep·usleep을
-제공한다. 정지·재개는 남은 시간을 바꾸지 않는다. POLLPRI는 생기지 않는다.
+제공한다. CLOCK_REALTIME은 부팅 때 읽은 RTC(UTC) 기준이며 설정할 수 없고, Pi 5에서는
+1970년부터 센다. alarm·setitimer·getitimer는 ITIMER_REAL만 있다. 정지·재개는 남은 시간을 바꾸지 않는다. POLLPRI는 생기지 않는다.
 SIGCANCEL의 sigaction은 ENOSYS로 upstream의 cancellation opt-out을 선택한다. pthread,
 mmap/munmap, 일반 VFS를 제공하지 않는다. 내부 signal 32의
 등록·전달·커널 snapshot 복귀는 raw UAPI로 검증하며 libc cancellation과 구분한다.

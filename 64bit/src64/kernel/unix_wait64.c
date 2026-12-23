@@ -6,7 +6,6 @@
 #include <user_access64.h>
 
 #define WAIT_PENDING64 1
-#define TICK_NS64 10000000ULL
 
 struct UNIX_WAITER64 {
 	struct TASK64 *task;
@@ -25,6 +24,7 @@ struct UNIX_WAITER64 {
  */
 static struct UNIX_WAITER64 waiters64[MAX_TASKS64];
 static uint64_t ticks64;
+static int64_t boot_time64;
 
 static void wake_waiter64(struct UNIX_WAITER64 *waiter, int result)
 {
@@ -59,16 +59,21 @@ uint64_t unix_ticks64(void)
 	return __atomic_load_n(&ticks64, __ATOMIC_RELAXED);
 }
 
-int unix_clock_get64(uintptr_t output)
+void unix_clock_start64(int64_t seconds)
 {
-	uint64_t irq = platform_irq_save64();
-	uint64_t now = ticks64;
+	boot_time64 = seconds;
+}
+
+int unix_clock_get64(uintptr_t output, uint64_t clock)
+{
+	uint64_t now = unix_ticks64();
 	struct UNIX_TIMESPEC64 result = {
 		.seconds = (int64_t) (now / 100),
-		.nanoseconds = (int64_t) (now % 100 * TICK_NS64)
+		.nanoseconds = (int64_t) (now % 100 * UNIX_TICK_NS64)
 	};
 
-	platform_irq_restore64(irq);
+	if (clock > UNIX64_CLOCK_REALTIME) { return -22; }
+	if (clock == UNIX64_CLOCK_REALTIME) { result.seconds += boot_time64; }
 	return copy_to_user64((void *) output, &result, sizeof(result));
 }
 
@@ -88,10 +93,8 @@ int unix_futex_wait64(uintptr_t address, int32_t expected, uintptr_t timeout)
 
 		status = copy_from_user64(&time, (const void *) timeout, sizeof(time));
 		if (status != 0) { return status; }
-		if (time.seconds < 0 || time.nanoseconds < 0 || time.nanoseconds >= 1000000000 ||
-			(uint64_t) time.seconds > ((uint64_t) INT64_MAX - 101) / 100) { return -22; }
-		duration = (uint64_t) time.seconds * 100 +
-			((uint64_t) time.nanoseconds + TICK_NS64 - 1) / TICK_NS64;
+		status = unix_time_ticks64(&time, &duration);
+		if (status != 0) { return status; }
 		/* Tick-phase uncertainty must not shorten a positive relative wait. */
 		if (duration != 0) { duration++; }
 	}

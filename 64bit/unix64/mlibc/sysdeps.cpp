@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <termios.h>
 
@@ -139,11 +140,45 @@ int sys_vm_map(void *, size_t, int, int, int, off_t, void **) { return ENOSYS; }
 int sys_vm_unmap(void *, size_t) { return ENOSYS; }
 int sys_clock_get(int clock, time_t *seconds, long *nanoseconds)
 {
-	if (clock != CLOCK_MONOTONIC) { return ENOTSUP; }
+	if (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME) { return EINVAL; }
 	struct UNIX_TIMESPEC64 time;
-	int error = unix64_result_errno(call(UNIX64_SYS_CLOCK_GET, (uintptr_t) &time));
+	int error = unix64_result_errno(call(UNIX64_SYS_CLOCK_GET, (uintptr_t) &time,
+		clock == CLOCK_REALTIME ? UNIX64_CLOCK_REALTIME : UNIX64_CLOCK_MONOTONIC));
 	if (!error) { *seconds = time.seconds; *nanoseconds = time.nanoseconds; }
 	return error;
+}
+
+int sys_clock_getres(int clock, time_t *seconds, long *nanoseconds)
+{
+	if (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME) { return EINVAL; }
+	*seconds = 0; *nanoseconds = 10000000;
+	return 0;
+}
+
+int sys_setitimer(int which, const struct itimerval *value, struct itimerval *old)
+{
+	struct UNIX_ITIMER64 input = {}, output;
+	if (which != ITIMER_REAL) { return EINVAL; }
+	if (value) {
+		if (value->it_value.tv_usec < 0 || value->it_value.tv_usec >= 1000000 ||
+			value->it_interval.tv_usec < 0 || value->it_interval.tv_usec >= 1000000) {
+			return EINVAL;
+		}
+		input = {{value->it_interval.tv_sec, value->it_interval.tv_usec * 1000},
+			{value->it_value.tv_sec, value->it_value.tv_usec * 1000}};
+	}
+	int error = unix64_result_errno(call(UNIX64_SYS_ITIMER,
+		value ? (uintptr_t) &input : 0, (uintptr_t) &output));
+	if (!error && old) {
+		*old = {{output.interval.seconds, output.interval.nanoseconds / 1000},
+			{output.value.seconds, output.value.nanoseconds / 1000}};
+	}
+	return error;
+}
+
+int sys_getitimer(int which, struct itimerval *value)
+{
+	return sys_setitimer(which, nullptr, value);
 }
 
 /* Milliseconds for the kernel, rounded up; -1, no limit, also for huge times. */

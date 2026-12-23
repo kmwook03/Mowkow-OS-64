@@ -179,6 +179,41 @@ static void act64(struct PROCESS64 *process, unsigned int number, uint64_t handl
 	assert(signal64_action(number, (void *) process->memory->heap.base, NULL) == 0);
 }
 
+/* A timer runs out once, or again and again, and says what is left of it. */
+static void alarms64(struct PROCESS64 *process, struct UNIX_ITIMER64 *wire, void *user)
+{
+	uint32_t *pending = &process->signals.pending;
+
+	act64(process, UNIX64_SIGALRM, 0x401100, 0, 0);
+	*wire = (struct UNIX_ITIMER64) {.value = {-1, 0}};
+	assert(signal64_itimer(user, NULL) == -22);
+	*wire = (struct UNIX_ITIMER64) {.interval = {0, 1000000000}, .value = {1, 0}};
+	assert(signal64_itimer(user, NULL) == -22 && signal64_itimer((void *) 8, NULL) == -14);
+	*wire = (struct UNIX_ITIMER64) {.interval = {0, 20000000}, .value = {1, 1}};
+	now64 = UINT64_MAX - 50;
+	assert(signal64_itimer(user, user) == 0 && wire->value.seconds == 0 &&
+		wire->value.nanoseconds == 0 && wire->interval.nanoseconds == 0);
+	assert(signal64_itimer(NULL, (void *) 8) == -14);
+	assert(signal64_itimer(NULL, user) == 0 && wire->value.seconds == 1 &&
+		wire->value.nanoseconds == 10000000 && wire->interval.nanoseconds == 20000000);
+	now64 += 101; process64_wake_tick64();
+	assert(*pending == 0 && signal64_itimer(NULL, user) == 0);
+	assert(wire->value.seconds == 0 && wire->value.nanoseconds == 10000000);
+	now64++; process64_wake_tick64();
+	assert(*pending == BITS64(ALRM));
+	*pending = 0;
+	now64++; process64_wake_tick64(); assert(*pending == 0);
+	now64++; process64_wake_tick64(); assert(*pending == BITS64(ALRM));
+	*pending = 0;
+	/* Exec keeps it and fork does not hand it on. */
+	signal64_fork(process, &process_table[PROCESS64_MAX - 2]);
+	assert(process_table[PROCESS64_MAX - 2].signals.alarm_duration == 0);
+	signal64_init(&process_table[PROCESS64_MAX - 2]);
+	*wire = (struct UNIX_ITIMER64) {0};
+	assert(signal64_itimer(user, NULL) == 0);
+	now64 += 1000; process64_wake_tick64(); assert(*pending == 0);
+}
+
 static int deliver64(struct NATIVE_FRAME64 *frame, unsigned char *fp)
 {
 	irq_off64 = 1;
@@ -290,6 +325,7 @@ static void signal_delivery64(struct PROCESS64 *process)
 	assert(process64_signal_user64(UNIX64_SYS_SIGNAL_RAISE, &frame, fp) == -16);
 	signals->depth = 0; process->signals.pending = 0;
 
+	alarms64(process, (void *) wire, (void *) user);
 	/* SIGSUSPEND's mask lasts until the handler that ends it returns. */
 	act64(process, UNIX64_SIGTERM, 0x401100, 0, UNIX64_SA_RESTART);
 	signals->blocked = BITS64(TERM);

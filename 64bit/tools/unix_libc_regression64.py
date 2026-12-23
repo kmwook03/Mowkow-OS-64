@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import re
 import subprocess
 import shutil
 import tempfile
+import time
 
 import mkfat32_64
 from process_regression64 import ProcessConsole
@@ -97,6 +99,9 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str) -> None:
                 console.wait_seen(before, f"libc {index + 1}: TTY PASS\n", 20)
                 console.wait_seen(before, f"libc {index + 1}: PTY PASS\n", 20)
                 console.wait_seen(before, f"libc {index + 1}: POLL PASS\n", 20)
+                times = re.findall(r": TIME (\d+)\n", console.text())
+                if not times or abs(int(times[-1]) - time.time()) > 90:
+                    raise AssertionError(f"wall clock of the guest: {times}")
                 console.wait_seen(before, f"libc {index + 1}: FORK PASS\n", 90)
                 console.wait_seen(before, f"libc {index + 1}: WAIT\n", 20)
             for index in range(2):
