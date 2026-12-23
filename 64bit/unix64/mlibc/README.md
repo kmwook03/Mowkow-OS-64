@@ -31,7 +31,7 @@ PYTHONDONTWRITEBYTECODE=1 make test64-unix-libc-ahci \
 이 선택적 외부 libc 빌드를 자동 실행하지 않는다. libc probe도 disposable image에만
 설치한다. AArch64 probe는 cross-link만 검사하며 Pi 5 실행 결과를 뜻하지 않는다.
 
-여덟 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
+아홉 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
 오류 판정을 고친다. `0001-bare-metal-fast-types.patch`는 `__mowkow__`에서
 bare-metal GCC의 fast integer types와 libc 정의를 맞춘다.
 `0002-path-truncate.patch`는 6.3.1에서 abort하던 `truncate()`를 weak
@@ -42,7 +42,9 @@ join·detach 뒤의 스택·TCB 회수, 스레드 생성 실패의 EAGAIN, 마�
 시간 제한 mutex·semaphore, 유실되던 동시 `sem_post`, 남의 mutex를 풀던 unlock, 프로세스
 전체의 atfork 목록, 자기 스레드로 가는 `raise()`, 메모리 부족 때의 NULL을 다룬다. `0006-cancellation.patch`는
 futex 대기를 취소 지점으로 만들고 stdio가 잠금을 쥔 채 취소되지 않게 한다. `0007-shared-memory.patch`는 shm 객체를
-tmpfs에 둔다. `0008-users.patch`는 NGROUPS_MAX를 커널의 16으로 맞춘다. 버전·패치를 임의로
+tmpfs에 둔다. `0008-users.patch`는 NGROUPS_MAX를 커널의 16으로 맞춘다.
+`0009-stream-list.patch`는 여러 스레드의 fopen·fclose·`fflush(NULL)`이 공유하는 stream 목록을
+잠그고 `fputc()`가 쓴 문자를 돌려주게 한다. 버전·패치를 임의로
 갱신하거나 최신 mlibc sysdeps 인터페이스를 이 6.3.1 포트에 섞지 않는다.
 
 지원 범위는 단일 실행 흐름의 startup/exit, TLS/errno, allocation, console stdio,
