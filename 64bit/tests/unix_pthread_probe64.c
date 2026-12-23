@@ -3,6 +3,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <semaphore.h>
 #include <signal.h>
@@ -568,6 +569,197 @@ static void processes64(void)
 	child64(child, SIGSEGV);
 }
 
+/* Cancellation at each kind of point, and only there. */
+
+static pthread_cond_t never64 = PTHREAD_COND_INITIALIZER;
+static int ends64[2], cleaned64;
+static pthread_t sleeper64;
+
+static void cleanup64(void *mutex)
+{
+	/* What was locked around the wait is locked here. */
+	if (mutex != NULL) { EXPECT(pthread_mutex_unlock(mutex), 0); }
+	cleaned64++;
+}
+
+static void *cancelled64(void *argument)
+{
+	intptr_t kind = (intptr_t) argument;
+	struct timespec time = after64(CLOCK_REALTIME, 100000);
+	struct pollfd file = {.fd = ends64[0], .events = POLLIN};
+	int status;
+	char byte;
+
+	pthread_cleanup_push(cleanup64, kind == 1 || kind == 2 ? &checked64 : NULL);
+	EXPECT(pthread_setspecific(key64, &kind), 0);
+	if (kind == 1 || kind == 2) { EXPECT(pthread_mutex_lock(&checked64), 0); }
+	EXPECT(sem_post(&done64), 0);
+	for (;;) {
+		switch (kind) {
+		case 0: (void) read(ends64[0], &byte, 1); break;
+		case 1: (void) pthread_cond_wait(&never64, &checked64); break;
+		case 2: (void) pthread_cond_timedwait(&never64, &checked64, &time); break;
+		case 3: (void) sem_wait(&gate64); break;
+		case 4: (void) sem_timedwait(&gate64, &time); break;
+		case 5: (void) pthread_join(sleeper64, NULL); break;
+		case 6: (void) sleep(100); break;
+		case 7: (void) poll(&file, 1, -1); break;
+		case 8: (void) waitpid(-1, &status, 0); break;
+		case 9: (void) pause(); break;
+		default: pthread_testcancel(); break;
+		}
+	}
+	pthread_cleanup_pop(0);
+	return NULL;
+}
+
+static void *stubborn64(void *argument)
+{
+	int state = -1;
+	char byte = 0;
+
+	EXPECT(pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, NULL), ENOTSUP);
+	EXPECT(pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &state), 0);
+	EXPECT(state, PTHREAD_CANCEL_ENABLE);
+	EXPECT(sem_post(&done64), 0);
+	EXPECT(read(ends64[0], &byte, 1), 1);
+	EXPECT(byte, 'a');
+	pthread_testcancel();
+	EXPECT(pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL), 0);
+	counter64 = 1;
+	/* It is due before the call, which must not take the byte. */
+	(void) read(ends64[0], &byte, 1);
+	counter64 = 2;
+	return argument;
+}
+
+/* Never lost, whatever it strikes: another handler, one that restarts the
+ * call, the way into the call or the way out of it.
+ */
+static void *harried64(void *argument)
+{
+	(void) argument;
+	EXPECT(sem_post(&done64), 0);
+	for (;;) {
+		(void) read(ends64[0], &(char) {0}, 1);
+		for (volatile int spin = 0; spin < 50; spin++) { }
+	}
+	return NULL;
+}
+
+/* A byte that was written is counted: no effect is lost to a cancellation. */
+static void *counts64(void *argument)
+{
+	EXPECT(sem_post(&done64), 0);
+	for (;;) {
+		if (write(ends64[1], "x", 1) == 1) { counter64++; }
+	}
+	return argument;
+}
+
+static void *prints64(void *argument)
+{
+	EXPECT(sem_post(&done64), 0);
+	for (;;) {
+		REQUIRE(fputs("line\n", argument) >= 0 && fflush(argument) == 0);
+		pthread_testcancel();
+	}
+	return NULL;
+}
+
+static void cancel64(pthread_t thread)
+{
+	void *result = NULL;
+
+	EXPECT(pthread_cancel(thread), 0);
+	EXPECT(pthread_join(thread, &result), 0);
+	REQUIRE(result == PTHREAD_CANCELED);
+}
+
+static void forget64(void *value) { (void) value; destroyed64++; }
+
+static void cancellation64(void)
+{
+	struct sigaction action = {.sa_handler = catch64, .sa_flags = SA_RESTART};
+	char bytes[512];
+	pthread_t thread;
+	pid_t child;
+	FILE *file;
+
+	EXPECT(pipe(ends64), 0);
+	EXPECT(pthread_key_create(&key64, forget64), 0);
+	EXPECT(pthread_create(&sleeper64, NULL, waits64, NULL), 0);
+	EXPECT(sem_wait(&done64), 0);
+	child = fork();
+	if (child == 0) { for (;;) { (void) pause(); } }
+	cleaned64 = destroyed64 = 0;
+	for (intptr_t kind = 0; kind <= 10; kind++) {
+		if (kind == 3) {
+			/* Now the thread to join is the only one at the gate. */
+			EXPECT(sem_post(&gate64), 0);
+			EXPECT(pthread_join(sleeper64, NULL), 0);
+		}
+		if (kind == 5) {
+			EXPECT(pthread_create(&sleeper64, NULL, cancelled64, (void *) 9), 0);
+			EXPECT(sem_wait(&done64), 0);
+		}
+		EXPECT(pthread_create(&thread, NULL, cancelled64, (void *) kind), 0);
+		EXPECT(sem_wait(&done64), 0);
+		nap64(kind == 0 ? 0 : 20);
+		cancel64(thread);
+		if (kind == 5) { cancel64(sleeper64); }
+	}
+	EXPECT(cleaned64, 12); EXPECT(destroyed64, 12);
+	EXPECT(kill(child, SIGKILL), 0);
+	child64(child, SIGKILL);
+
+	EXPECT(pthread_create(&thread, NULL, stubborn64, NULL), 0);
+	EXPECT(sem_wait(&done64), 0);
+	EXPECT(pthread_cancel(thread), 0);
+	nap64(20);
+	EXPECT(write(ends64[1], "ab", 2), 2);
+	EXPECT(pthread_join(thread, NULL), 0);
+	EXPECT(counter64, 1);
+	EXPECT(read(ends64[0], bytes, sizeof(bytes)), 1);
+	EXPECT(bytes[0], 'b');
+
+	EXPECT(sigaction(SIGUSR1, &action, NULL), 0);
+	for (int i = 0; i < 200; i++) {
+		EXPECT(pthread_create(&thread, NULL, harried64, NULL), 0);
+		EXPECT(sem_wait(&done64), 0);
+		for (volatile int spin = 0; spin < i * 100; spin++) { }
+		if (i % 2) { EXPECT(pthread_kill(thread, SIGUSR1), 0); }
+		if (i % 8 == 0) { nap64(10); }
+		cancel64(thread);
+	}
+	for (int i = 0; i < 30; i++) {
+		long total = 0;
+
+		counter64 = 0;
+		EXPECT(pthread_create(&thread, NULL, counts64, NULL), 0);
+		EXPECT(sem_wait(&done64), 0);
+		for (volatile int spin = 0; spin < i * 1000; spin++) { }
+		cancel64(thread);
+		EXPECT(fcntl(ends64[0], F_SETFL, O_NONBLOCK), 0);
+		for (ssize_t got; (got = read(ends64[0], bytes, sizeof(bytes))) > 0; ) { total += got; }
+		EXPECT(total, counter64);
+	}
+
+	file = fopen("/tmp/cancel", "w+");
+	REQUIRE(file != NULL);
+	for (int i = 0; i < 20; i++) {
+		EXPECT(pthread_create(&thread, NULL, prints64, file), 0);
+		EXPECT(sem_wait(&done64), 0);
+		cancel64(thread);
+		REQUIRE(fputs("line\n", file) >= 0);
+	}
+	rewind(file);
+	while (fgets(bytes, sizeof(bytes), file) != NULL) { EXPECT(strcmp(bytes, "line\n"), 0); }
+	EXPECT(fclose(file), 0);
+	EXPECT(close(ends64[0]), 0); EXPECT(close(ends64[1]), 0);
+	EXPECT(pthread_key_delete(key64), 0);
+}
+
 /* Memory and stdio from several threads. */
 
 static FILE *file64;
@@ -652,11 +844,11 @@ int main(void)
 {
 	static void (*const parts[])(void) = {
 		lifetimes64, mutexes64, conditions64, semaphores64, readers64, keys64,
-		processes64, shared_memory64,
+		processes64, cancellation64, shared_memory64,
 	};
 	static const char *const names[] = {
 		"lifetimes", "mutexes", "conditions", "semaphores", "readers", "keys",
-		"processes", "memory",
+		"processes", "cancellation", "memory",
 	};
 
 	EXPECT(sem_init(&gate64, 0, 0), 0);

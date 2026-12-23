@@ -1,0 +1,177 @@
+--- a/options/ansi/generic/file-io.cpp
++++ b/options/ansi/generic/file-io.cpp
+@@ -22,6 +22,26 @@
+ 
+ namespace mlibc {
+ 
++namespace {
++
++// A thread cancelled in here would take the lock of the file with it.
++struct NoCancel {
++	NoCancel() : _bits{&get_current_tcb()->cancelBits},
++			_enabled{__atomic_fetch_and(_bits, ~tcbCancelEnableBit, __ATOMIC_RELAXED)
++					& static_cast<int>(tcbCancelEnableBit)} { }
++
++	~NoCancel() { __atomic_fetch_or(_bits, _enabled, __ATOMIC_RELAXED); }
++
++	NoCancel(const NoCancel &) = delete;
++	NoCancel &operator= (const NoCancel &) = delete;
++
++private:
++	int *_bits;
++	int _enabled;
++};
++
++} // namespace
++
+ // --------------------------------------------------------------------------------------
+ // abstract_file implementation.
+ // --------------------------------------------------------------------------------------
+@@ -442,6 +462,7 @@ int fd_file::close() {
+ 	if(__dirty_begin != __dirty_end)
+ 		mlibc::infoLogger() << "mlibc warning: File is not flushed before closing"
+ 				<< frg::endlog;
++	NoCancel guard;
+ 	if(int e = mlibc::sys_close(_fd); e)
+ 		return e;
+ 	return 0;
+@@ -450,6 +471,7 @@ int fd_file::close() {
+ int fd_file::reopen(const char *path, const char *mode) {
+ 	int mode_flags = parse_modestring(mode);
+ 
++	NoCancel guard;
+ 	int fd;
+ 	if(int e = sys_open(path, mode_flags, S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH|S_IWOTH, &fd); e) {
+ 		return e;
+@@ -512,6 +534,7 @@ int fd_file::determine_bufmode(buffer_mode *mode) {
+ }
+ 
+ int fd_file::io_read(char *buffer, size_t max_size, size_t *actual_size) {
++	NoCancel guard;
+ 	ssize_t s;
+ 	if(int e = mlibc::sys_read(_fd, buffer, max_size, &s); e)
+ 		return e;
+@@ -520,6 +543,7 @@ int fd_file::io_read(char *buffer, size_t max_size, size_t *actual_size) {
+ }
+ 
+ int fd_file::io_write(const char *buffer, size_t max_size, size_t *actual_size) {
++	NoCancel guard;
+ 	ssize_t s;
+ 	if(int e = mlibc::sys_write(_fd, buffer, max_size, &s); e)
+ 		return e;
+@@ -622,6 +646,7 @@ int fileno(FILE *file_base) {
+ FILE *fopen(const char *path, const char *mode) {
+ 	int flags = mlibc::fd_file::parse_modestring(mode);
+ 
++	mlibc::NoCancel guard;
+ 	int fd;
+ 	if(int e = mlibc::sys_open(path, flags, 0666, &fd); e) {
+ 		errno = e;
+--- a/options/internal/generic/threads.cpp
++++ b/options/internal/generic/threads.cpp
+@@ -1,6 +1,7 @@
+ #include <abi-bits/errno.h>
+ #include <bits/threads.h>
+ #include <bits/ensure.h>
++#include <pthread.h>
+ #include <mlibc/all-sysdeps.hpp>
+ #include <mlibc/debug.hpp>
+ #include <mlibc/lock.hpp>
+@@ -127,9 +128,14 @@ int thread_join(struct __mlibc_thread_data *thread, void *ret) {
+ 			__ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+ 		return EINVAL;
+ 
++	// Cancelled, this leaves the thread for another one to join.
++	pthread_cleanup_push([](void *joinable) {
++		__atomic_store_n(static_cast<int *>(joinable), 1, __ATOMIC_RELEASE);
++	}, &tcb->isJoinable);
+ 	while (!__atomic_load_n(&tcb->didExit, __ATOMIC_ACQUIRE)) {
+-		mlibc::sys_futex_wait(&tcb->didExit, 0, nullptr);
++		mlibc::sys_futex_wait_cancel(&tcb->didExit, 0, nullptr);
+ 	}
++	pthread_cleanup_pop(0);
+ 
+ 	if(ret && tcb->returnValueType == TcbThreadReturnValue::Pointer)
+ 		*reinterpret_cast<void **>(ret) = tcb->returnValue.voidPtr;
+@@ -369,7 +375,7 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+ 
+ 	auto seq = __atomic_load_n(&cond->__mlibc_seq, __ATOMIC_ACQUIRE);
+ 
+-	// TODO: handle locking errors and cancellation properly.
++	// TODO: handle locking errors properly.
+ 	while (true) {
+ 		struct timespec timeout;
+ 		if (abstime)
+@@ -379,8 +385,13 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+ 		if (int e = thread_mutex_unlock(mutex); e)
+ 			return e;
+ 
+-		int e = mlibc::sys_futex_wait((int *)&cond->__mlibc_seq, seq,
++		// Cleanup handlers find the mutex locked.
++		pthread_cleanup_push([](void *mutex) {
++			thread_mutex_lock(static_cast<struct __mlibc_mutex *>(mutex));
++		}, mutex);
++		int e = mlibc::sys_futex_wait_cancel((int *)&cond->__mlibc_seq, seq,
+ 				abstime ? &timeout : nullptr);
++		pthread_cleanup_pop(0);
+ 
+ 		if (thread_mutex_lock(mutex))
+ 			__ensure(!"Failed to lock the mutex");
+--- a/options/internal/include/mlibc/internal-sysdeps.hpp
++++ b/options/internal/include/mlibc/internal-sysdeps.hpp
+@@ -25,6 +25,8 @@ int sys_tcb_set(void *pointer);
+ [[gnu::weak]] int sys_futex_tid();
+ int sys_futex_wait(int *pointer, int expected, const struct timespec *time);
+ int sys_futex_wake(int *pointer);
++// The same as sys_futex_wait(), but a cancellation point.
++int sys_futex_wait_cancel(int *pointer, int expected, const struct timespec *time);
+ 
+ int sys_anon_allocate(size_t size, void **pointer);
+ int sys_anon_free(void *pointer, size_t size);
+--- a/options/internal/include/mlibc/tcb.hpp
++++ b/options/internal/include/mlibc/tcb.hpp
+@@ -72,6 +72,12 @@ namespace mlibc {
+ 		       == (tcbCancelEnableBit | tcbCancelTriggerBit);
+ 	}
+ 
++	// Returns true when a cancellation point has to act: requested, enabled and not yet at it.
++	static constexpr bool tcb_cancel_due(int value) {
++		return (value & (tcbCancelEnableBit | tcbCancelTriggerBit | tcbExitingBit))
++			== (tcbCancelEnableBit | tcbCancelTriggerBit);
++	}
++
+ #if !MLIBC_STATIC_BUILD && !MLIBC_BUILDING_RTLD
+ 	// In non-static builds, libc.so always has a TCB available.
+ 	constexpr bool tcb_available_flag = true;
+--- a/options/posix/generic/pthread.cpp
++++ b/options/posix/generic/pthread.cpp
+@@ -577,6 +577,9 @@ PthreadSignalInstaller pthread_signal_installer;
+ int pthread_setcanceltype(int type, int *oldtype) {
+ 	if (type != PTHREAD_CANCEL_DEFERRED && type != PTHREAD_CANCEL_ASYNCHRONOUS)
+ 		return EINVAL;
++	// It would leave the locks of this library behind.
++	if (type == PTHREAD_CANCEL_ASYNCHRONOUS)
++		return ENOTSUP;
+ 
+ 	auto self = reinterpret_cast<Tcb *>(mlibc::get_current_tcb());
+ 	int old_value = self->cancelBits;
+@@ -653,7 +656,7 @@ int pthread_setcancelstate(int state, int *oldstate) {
+ void pthread_testcancel(void) {
+ 	auto self = reinterpret_cast<Tcb *>(mlibc::get_current_tcb());
+ 	int value = self->cancelBits;
+-	if ((value & tcbCancelEnableBit) && (value & tcbCancelTriggerBit)) {
++	if (mlibc::tcb_cancel_due(value)) {
+ 		__mlibc_do_cancel();
+ 		__builtin_unreachable();
+ 	}
+--- a/options/posix/generic/semaphore.cpp
++++ b/options/posix/generic/semaphore.cpp
+@@ -49,7 +49,7 @@ int sem_timedwait(sem_t *__restrict sem, const struct timespec *__restrict absti
+ 						return -1;
+ 					}
+ 				}
+-				int e = mlibc::sys_futex_wait((int *)&sem->__mlibc_count,
++				int e = mlibc::sys_futex_wait_cancel((int *)&sem->__mlibc_count,
+ 						static_cast<int>(semaphoreHasWaiters), abstime ? &left : nullptr);
+ 				if (e == 0 || e == EAGAIN || e == ETIMEDOUT) {
+ 					// Look again: this may have been woken for a post at the last moment.

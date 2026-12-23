@@ -123,6 +123,7 @@ void signal64_exec(struct PROCESS64 *process)
 	}
 	signals->depth = 0;
 	signals->suspended = 0;
+	signals->internal_again = 0;
 	/* Another thread's exec cut this one's call short; that is not to restart. */
 	signals->poll_again = 0;
 	signals->restart_number = 0;
@@ -303,6 +304,8 @@ static int enter64(struct PROCESS_THREAD64 *thread, unsigned int number, void *f
 	saved->blocked = signals->suspended ? signals->resume_blocked : signals->blocked;
 	signals->suspended = 0;
 	signals->poll_again = 0;
+	/* That handler may return to a call that is made again, unseen by this one. */
+	if (number == INTERNAL_SIGNAL64 && signals->depth > 0) { signals->internal_again = 1; }
 	signals->depth++;
 	signals->blocked |= action->mask;
 	if (!(action->flags & UNIX64_SA_NODEFER)) { signals->blocked |= SIGNAL_BIT64(number); }
@@ -661,6 +664,13 @@ int process64_signal_user64(uint64_t number, void *frame, void *fp)
 		if (status == 0) {
 			signals->blocked = saved->blocked;
 			signals->depth--;
+			if (signals->depth == 0 && signals->internal_again) {
+				uint64_t irq = platform_irq_save64();
+
+				signals->internal_again = 0;
+				signals->pending |= SIGNAL_BIT64(INTERNAL_SIGNAL64);
+				platform_irq_restore64(irq);
+			}
 		}
 		return status;
 	}

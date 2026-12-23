@@ -6,6 +6,7 @@
 #define FRAME_PC64 elr
 #define FRAME_SP64 sp_el0
 #define FRAME_ARG64 x[0]
+#define FRAME_WHERE64 x[1]
 #define FRAME_RESULT64 x[0]
 #define SYSCALL_SIZE64 4
 #else
@@ -13,6 +14,7 @@
 #define FRAME_PC64 rip
 #define FRAME_SP64 rsp
 #define FRAME_ARG64 rdi
+#define FRAME_WHERE64 rsi
 #define FRAME_RESULT64 rax
 #define SYSCALL_SIZE64 2
 #endif
@@ -224,6 +226,35 @@ static int deliver64(struct NATIVE_FRAME64 *frame, unsigned char *fp)
 }
 
 /* `process` is current, exec'd, and has its address space installed. */
+/* The internal signal learns where it struck, and strikes once more behind a
+ * handler that it interrupted.
+ */
+static void struck64(struct PROCESS64 *process, struct NATIVE_FRAME64 *frame, unsigned char *fp)
+{
+	struct THREAD64_SIGNALS *signals = &process->thread.signals;
+	uintptr_t where = frame->FRAME_PC64;
+
+	act64(process, UNIX64_SIGTERM, 0x401100, 0, 0);
+	assert(process64_signal_set64(0x401140, 0x401200) == 0);
+	for (unsigned int depth = 0; depth < 2; depth++) {
+		if (depth) { signal64_send(process, UNIX64_SIGTERM); }
+		signal64_send_thread(&process->thread, 32);
+		assert(deliver64(frame, fp) == 0 && signals->depth == 1 + depth);
+		assert(frame->FRAME_ARG64 == 32 && frame->FRAME_WHERE64 == (depth ? 0x401100 : where));
+		while (signals->depth > 0) {
+			assert(signals->pending == 0);
+			frame->FRAME_SP64 = signals->frames[signals->depth - 1].return_sp;
+			assert(process64_signal_user64(UNIX64_SYS_SIGNAL_RETURN, frame, fp) == 0);
+		}
+		assert(signals->pending == (depth ? SIGNAL_BIT64(32) : 0));
+	}
+	assert(deliver64(frame, fp) == 0 && signals->depth == 1 && frame->FRAME_WHERE64 == where);
+	frame->FRAME_SP64 = signals->frames[0].return_sp;
+	assert(process64_signal_user64(UNIX64_SYS_SIGNAL_RETURN, frame, fp) == 0);
+	assert(signals->pending == 0 && frame->FRAME_PC64 == where);
+	assert(process64_signal_set64(0, 0) == 0);
+}
+
 static void signal_delivery64(struct PROCESS64 *process)
 {
 	struct THREAD64_SIGNALS *signals = &process->thread.signals;
@@ -326,6 +357,8 @@ static void signal_delivery64(struct PROCESS64 *process)
 	signals->depth = 0; process->signals.pending = 0;
 
 	alarms64(process, (void *) wire, (void *) user);
+	frame = start;
+	struck64(process, &frame, fp);
 	/* SIGSUSPEND's mask lasts until the handler that ends it returns. */
 	act64(process, UNIX64_SIGTERM, 0x401100, 0, UNIX64_SA_RESTART);
 	signals->blocked = BITS64(TERM);

@@ -31,7 +31,7 @@ PYTHONDONTWRITEBYTECODE=1 make test64-unix-libc-ahci \
 이 선택적 외부 libc 빌드를 자동 실행하지 않는다. libc probe도 disposable image에만
 설치한다. AArch64 probe는 cross-link만 검사하며 Pi 5 실행 결과를 뜻하지 않는다.
 
-다섯 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
+여섯 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
 오류 판정을 고친다. `0001-bare-metal-fast-types.patch`는 `__mowkow__`에서
 bare-metal GCC의 fast integer types와 libc 정의를 맞춘다.
 `0002-path-truncate.patch`는 6.3.1에서 abort하던 `truncate()`를 weak
@@ -40,7 +40,8 @@ bare-metal GCC의 fast integer types와 libc 정의를 맞춘다.
 `forkpty()`의 자식이 master를 닫게 하여 끊김이 전달되게 한다. `0005-threads.patch`는
 join·detach 뒤의 스택·TCB 회수, 스레드 생성 실패의 EAGAIN, 마지막 스레드의 `exit(0)`,
 시간 제한 mutex·semaphore, 유실되던 동시 `sem_post`, 남의 mutex를 풀던 unlock, 프로세스
-전체의 atfork 목록, 자기 스레드로 가는 `raise()`, 메모리 부족 때의 NULL을 다룬다. 버전·패치를 임의로
+전체의 atfork 목록, 자기 스레드로 가는 `raise()`, 메모리 부족 때의 NULL을 다룬다. `0006-cancellation.patch`는
+futex 대기를 취소 지점으로 만들고 stdio가 잠금을 쥔 채 취소되지 않게 한다. 버전·패치를 임의로
 갱신하거나 최신 mlibc sysdeps 인터페이스를 이 6.3.1 포트에 섞지 않는다.
 
 지원 범위는 단일 실행 흐름의 startup/exit, TLS/errno, allocation, console stdio,
@@ -55,8 +56,11 @@ SA_ONSTACK은 ENOTSUP이며 `longjmp`로 handler를 벗어날 수 있다.
 poll·select·pselect(최대 32개, 10 ms 단위로 올림)와 sleep·nanosleep·usleep을
 제공한다. CLOCK_REALTIME은 부팅 때 읽은 RTC(UTC) 기준이며 설정할 수 없고, Pi 5에서는
 1970년부터 센다. alarm·setitimer·getitimer는 ITIMER_REAL만 있다. 정지·재개는 남은 시간을 바꾸지 않는다. POLLPRI는 생기지 않는다.
-SIGCANCEL의 sigaction은 ENOSYS로 upstream의 cancellation opt-out을 선택한다.
-pthread의 create·join·detach·exit·once·key·mutex·cond·rwlock과 이름 없는 semaphore를
+pthread 취소는 deferred만 있고 asynchronous는 ENOTSUP이다. 취소 지점은 read·write·pread·
+pwrite·open·close·fsync·waitpid·poll·select·sleep·sigsuspend·pause·tcdrain,
+cond·semaphore 대기, join과 testcancel이다. stdio 함수는 취소 지점이 아니다. adapter는
+SIGCANCEL을 내부 signal 32로 받으며, `mowkow_cancel_syscall64`의 구간 안에서 온 것만
+그 자리에서 스레드를 끝낸다. pthread의 create·join·detach·exit·once·key·mutex·cond·rwlock과 이름 없는 semaphore를
 제공한다. 프로세스당 스레드는 16개, 기본 스택은 256 KiB와 guard 1페이지이며 즉시 할당한다.
 detach된 스레드의 메모리는 다음 `pthread_create()`가 회수한다. robust·PI·pshared 동기화
 객체는 init이 ENOTSUP(semaphore는 ENOSYS)이다. 여러 스레드인 프로세스에서 fork한 자식은
