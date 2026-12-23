@@ -6,6 +6,7 @@
 #include <uapi/unix64.h>
 
 struct PROCESS64;
+struct PROCESS_THREAD64;
 
 /* 1..31 are the UAPI signals; 32 is libc's internal one (SIGNAL_SET). */
 #define SIGNAL_COUNT64 32
@@ -30,14 +31,20 @@ struct SIGNAL_FRAME64 {
 	uint32_t blocked;
 };
 
-/* Sets hold SIGNAL_BIT64s. irq-save protects pending; the rest changes only
- * in the process's own execution flow.
+/* Sets hold SIGNAL_BIT64s. This part belongs to all threads, so irq-save
+ * protects it. A pending signal goes to whichever thread takes it first.
  */
 struct PROCESS64_SIGNALS {
 	uint32_t pending;
-	uint32_t blocked;
 	/* Derived from actions: these are dropped when sent. */
 	uint32_t ignored;
+	struct SIGNAL_ACTION64 actions[SIGNAL_COUNT64];
+};
+
+/* Only pending changes outside the thread's own execution, under irq-save. */
+struct THREAD64_SIGNALS {
+	uint32_t pending;
+	uint32_t blocked;
 	/* SIGSUSPEND runs under its own mask; this is the caller's. */
 	uint32_t resume_blocked;
 	int suspended;
@@ -48,17 +55,20 @@ struct PROCESS64_SIGNALS {
 	uint64_t restart_number;
 	uint64_t restart_argument;
 	unsigned int depth;
-	struct SIGNAL_ACTION64 actions[SIGNAL_COUNT64];
 	struct SIGNAL_FRAME64 frames[SIGNAL_FRAMES64];
 };
 
-/* Process lifecycle: fresh defaults, fork's copy, exec's reset. */
+/* Process lifecycle: fresh defaults, the calling thread's copy for fork,
+ * exec's reset of the only thread left.
+ */
 void signal64_init(struct PROCESS64 *process);
 void signal64_fork(const struct PROCESS64 *parent, struct PROCESS64 *child);
 void signal64_exec(struct PROCESS64 *process);
 
 /* Sending is IRQ-safe and never sleeps. Only UNIX processes take signals. */
 void signal64_send(struct PROCESS64 *process, unsigned int number);
+/* The same to one thread. */
+void signal64_send_thread(struct PROCESS_THREAD64 *thread, unsigned int number);
 /* 0, or -ESRCH if no process is in the group. number 0 only looks. */
 int signal64_send_group(uint32_t pgid, unsigned int number);
 /* The child stopped, continued (job != 0) or died: SIGCHLD and wake wait. */
@@ -75,7 +85,7 @@ int signal64_background(const struct PROCESS64 *process, unsigned int number);
  */
 int signal64_fault(int status, unsigned int number);
 /* Remember an interrupted syscall for the coming user return. */
-void signal64_interrupted(struct PROCESS64 *process, uint64_t number, uint64_t argument);
+void signal64_interrupted(uint64_t number, uint64_t argument);
 
 /* Syscalls; results are 0, a mask, an ID or a negative errno. */
 int64_t signal64_action(uint64_t number, const void *action, void *old);
@@ -87,6 +97,10 @@ int64_t signal64_suspend(uint64_t mask);
 void signal64_mask_begin64(uint64_t mask);
 void signal64_mask_end64(void);
 int64_t signal64_kill(int64_t pid, uint64_t number);
+/* A thread of the caller's process, by its ID. */
+int64_t signal64_kill_thread(int64_t tid, uint64_t number);
+/* Blocked signals that are pending for the calling thread. */
+int64_t signal64_pending(void);
 int64_t job64_setpgid(int64_t pid, int64_t pgid);
 int64_t job64_getpgid(int64_t pid);
 int64_t job64_setsid(void);

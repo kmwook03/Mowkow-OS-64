@@ -147,6 +147,18 @@
  * its flags; a stop does not. At most 32 entries; none makes it a sleep.
  */
 #define UNIX64_SYS_POLL 0x132
+/* entry, stack end (16-aligned), thread pointer as for TCB_SET, argument -> ID
+ * of a thread that calls entry(argument) there with the caller's signal mask.
+ * It must not return from entry. EAGAIN beyond 16 threads.
+ */
+#define UNIX64_SYS_THREAD_CREATE 0x133
+/* int32 address or 0: the thread ends; once it no longer needs its stack or
+ * thread pointer, 1 is stored there and FUTEX_WAKE follows. A process ends with
+ * status 0 when its last thread does so; EXIT and a fatal signal end them all.
+ */
+#define UNIX64_SYS_THREAD_EXIT 0x134
+#define UNIX64_SYS_THREAD_ID 0x135   /* -> ID, the process's for its first thread */
+#define UNIX64_SYS_THREAD_KILL 0x136 /* ID in this process, number, 32 or 0 -> 0 */
 #define UNIX64_POLLIN 1
 #define UNIX64_POLLOUT 4
 #define UNIX64_POLLERR 8         /* these three come unasked */

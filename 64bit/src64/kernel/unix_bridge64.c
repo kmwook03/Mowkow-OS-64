@@ -20,16 +20,13 @@ static int valid_fd64(const struct PROCESS64 *process, uint64_t fd)
 }
 
 /* offset is NULL for cursor I/O, else the positional PREAD/PWRITE offset. */
-static int64_t unix_io64(struct PROCESS64 *process, uint64_t fd,
+static int64_t unix_io64(struct PROCESS64_FILE *file,
 	void *buffer, uint64_t size, int writing, const int64_t *offset)
 {
 	struct USER_ACCESS64 access = {0};
-	struct PROCESS64_FILE *file;
 	void *snapshot;
 	int64_t result;
 
-	if (!valid_fd64(process, fd)) { return -9; }
-	file = &process->files[fd];
 	result = process_file_check64(file, writing);
 	if (result != 0) { return result; }
 	if (size > INT64_MAX || (offset != NULL && *offset < 0)) { return -22; }
@@ -98,34 +95,36 @@ static void unix_stat_fill64(struct UNIX_STAT64 *wire, const struct FILE_INFO64 
 		wire->change_time.seconds = time;
 }
 
-/* by_path selects STAT; a NULL user path must not become FSTAT of fd 0.
- * The output lease spans backend work and copyout.
+/* FSTAT of `file`, or STAT of `path` if that is NULL. The output lease spans
+ * backend work and copyout.
  */
-static int64_t unix_stat64(struct PROCESS64 *process, uint64_t fd,
-	const char *path, int by_path, void *buffer)
+static int64_t unix_stat64(struct PROCESS64 *process, struct PROCESS64_FILE *file,
+	const char *path, void *buffer)
 {
+	struct VFS_NODE64 *cwd = NULL;
 	struct USER_ACCESS64 access = {0};
 	struct FILE_INFO64 info;
 	struct UNIX_STAT64 wire;
 	char name[VFS_PATH_MAX64];
 	int64_t status;
 
-	if (by_path) {
+	if (file == NULL) {
 		status = copy_string_from_user64(name, sizeof(name), path);
 		if (status < 0) { return status; }
 		if (status == 0) { return -2; }
-	} else if (!valid_fd64(process, fd)) {
-		return -9;
+		cwd = process_file_cwd64(process);
 	}
 	status = user_access_begin64(&access, buffer, sizeof(wire), USER_WRITE64);
-	if (status != 0) { return status; }
-	status = by_path ? vfs_stat_path64(process->cwd, name, &info) :
-		process_file_stat64(&process->files[fd], &info);
+	if (status != 0) { goto out; }
+	status = file == NULL ? vfs_stat_path64(cwd, name, &info) :
+		process_file_stat64(file, &info);
 	if (status == 0) {
 		unix_stat_fill64(&wire, &info);
 		status = copy_to_user_access64(&access, &wire, sizeof(wire));
 	}
 	user_access_end64(&access);
+out:
+	if (cwd != NULL) { vfs_node_put64(cwd); }
 	return status;
 }
 
@@ -174,14 +173,23 @@ static int64_t unix_change64(struct PROCESS64 *process, unsigned int op, const c
 		if (length < 0) { return length; }
 		if (length == 0) { return -2; }
 	}
-	return vfs_change_path64(process->cwd, op, name, two ? other : NULL);
+	struct VFS_NODE64 *cwd = process_file_cwd64(process);
+	int status = vfs_change_path64(cwd, op, name, two ? other : NULL);
+
+	if (cwd != NULL) { vfs_node_put64(cwd); }
+	return status;
 }
 
 static int64_t unix_getcwd64(struct PROCESS64 *process, void *buffer, uint64_t size)
 {
-	const char *text = process->cwd_path[0] != '\0' ? process->cwd_path : "/";
-	size_t length = strlen(text) + 1;
+	char text[VFS_PATH_MAX64];
+	uint64_t irq = platform_irq_save64();
+	size_t length;
 
+	memcpy(text, process->cwd_path, sizeof(text));
+	platform_irq_restore64(irq);
+	if (text[0] == '\0') { memcpy(text, "/", 2); }
+	length = strlen(text) + 1;
 	if (size < length) { return -34; }
 	return copy_to_user64(buffer, text, length) != 0 ? -14 : (int64_t) length;
 }
@@ -292,7 +300,7 @@ static int64_t unix_poll64(struct PROCESS64 *process, void *user, uint64_t count
 {
 	struct UNIX_POLL64 entries[PROCESS64_MAX_FILES];
 	struct USER_ACCESS64 access = {0};
-	struct PROCESS64_SIGNALS *signals = &process->signals;
+	struct THREAD64_SIGNALS *signals = &process64_current_thread()->signals;
 	uint64_t set = 0, irq, elapsed, limit = 0;
 	int64_t status = 0;
 
@@ -332,6 +340,7 @@ static int64_t unix_anon64(struct PROCESS_IMAGE64 *memory,
 	uint64_t pointer, uint64_t size, int freeing)
 {
 	size_t pages, limit, first;
+	uint64_t irq;
 
 	if (size == 0 || size % UNIX64_PAGE_SIZE != 0) { return -22; }
 	pages = size / UNIX64_PAGE_SIZE;
@@ -342,31 +351,59 @@ static int64_t unix_anon64(struct PROCESS_IMAGE64 *memory,
 		if (pointer < memory->heap.base || (pointer - memory->heap.base) %
 			UNIX64_PAGE_SIZE != 0) { return -22; }
 		first = (pointer - memory->heap.base) / UNIX64_PAGE_SIZE;
-		if (first >= limit || pages > limit - first ||
-			memory->anon_pages[first] != pages) { return -22; }
+		if (first >= limit || pages > limit - first) { return -22; }
+		irq = platform_irq_save64();
+		if (memory->anon_pages[first] != pages) { pages = 0; }
 		memset(&memory->anon_pages[first], 0, pages * sizeof(memory->anon_pages[0]));
-		return 0;
+		platform_irq_restore64(irq);
+		return pages != 0 ? 0 : -22;
 	}
-	/* One execution flow owns this arena. It is not mmap/munmap: backing and
-	 * mappings stay with the image, and free permits reuse until exec/exit.
+	/* It is not mmap/munmap: backing and mappings stay with the image, and
+	 * free permits reuse until exec/exit. Threads share it, so pages are taken
+	 * first and cleared by their new owner.
 	 */
+	irq = platform_irq_save64();
 	for (first = 0; first <= limit - pages; first++) {
 		size_t count;
 
 		for (count = 0; count < pages && memory->anon_pages[first + count] == 0; count++) { }
 		if (count != pages) { first += count; continue; }
-		memset((void *) (memory->heap_backing + first * UNIX64_PAGE_SIZE), 0, size);
 		memory->anon_pages[first] = (uint16_t) pages;
 		for (count = 1; count < pages; count++) { memory->anon_pages[first + count] = UINT16_MAX; }
+		platform_irq_restore64(irq);
+		memset((void *) (memory->heap_backing + first * UNIX64_PAGE_SIZE), 0, size);
 		return (int64_t) (memory->heap.base + first * UNIX64_PAGE_SIZE);
 	}
+	platform_irq_restore64(irq);
 	return -12;
+}
+
+/* Calls that sleep on an open file. */
+static int64_t file_call64(struct PROCESS64 *process, struct PROCESS64_FILE *file,
+	uint64_t number, uint64_t a1, uint64_t a2, uint64_t a3)
+{
+	int64_t offset = (int64_t) a3;
+
+	switch (number) {
+	case UNIX64_SYS_READ: return unix_io64(file, (void *) a1, a2, 0, NULL);
+	case UNIX64_SYS_WRITE: return unix_io64(file, (void *) a1, a2, 1, NULL);
+	case UNIX64_SYS_PREAD: return unix_io64(file, (void *) a1, a2, 0, &offset);
+	case UNIX64_SYS_PWRITE: return unix_io64(file, (void *) a1, a2, 1, &offset);
+	case UNIX64_SYS_FSTAT: return unix_stat64(process, file, NULL, (void *) a1);
+	case UNIX64_SYS_ISATTY: return process_file_tty64(file) ? 0 : -25;
+	case UNIX64_SYS_TTY_CONTROL: return tty64_control(file, a1, a2, a3);
+	case UNIX64_SYS_SEEK:
+		return a2 > 2 ? -22 : process_file_seek64(file, (int64_t) a1, (int) a2);
+	case UNIX64_SYS_FTRUNCATE: return process_file_truncate64(file, (int64_t) a1);
+	default: return process_file_sync64(file);
+	}
 }
 
 int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3)
 {
-	int64_t offset = (int64_t) a3;
+	struct PROCESS64_FILE held = {0};
+	int64_t result;
 	int status;
 	int cloexec;
 	int newfd;
@@ -376,7 +413,7 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_SIGNAL_SEND: return process64_signal_send64((int64_t) a0);
 	case UNIX64_SYS_SIGACTION: return signal64_action(a0, (const void *) a1, (void *) a2);
 	case UNIX64_SYS_SIGMASK: return signal64_mask(a0, a1);
-	case UNIX64_SYS_SIGPENDING: return process->signals.pending & process->signals.blocked;
+	case UNIX64_SYS_SIGPENDING: return signal64_pending();
 	case UNIX64_SYS_SIGSUSPEND: return signal64_suspend(a0);
 	case UNIX64_SYS_KILL: return signal64_kill((int64_t) a0, a1);
 	case UNIX64_SYS_SETPGID: return job64_setpgid((int64_t) a0, (int64_t) a1);
@@ -389,13 +426,19 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_GETPID: return process->pid;
 	case UNIX64_SYS_GETPPID: return process->parent_pid;
 	case UNIX64_SYS_WAITPID: return process64_wait_user64((int64_t) a0, (void *) a1, a2);
-	case UNIX64_SYS_READ: return unix_io64(process, a0, (void *) a1, a2, 0, NULL);
-	case UNIX64_SYS_WRITE: return unix_io64(process, a0, (void *) a1, a2, 1, NULL);
-	case UNIX64_SYS_PREAD: return unix_io64(process, a0, (void *) a1, a2, 0, &offset);
-	case UNIX64_SYS_PWRITE: return unix_io64(process, a0, (void *) a1, a2, 1, &offset);
+	case UNIX64_SYS_THREAD_ID: return process64_current_thread()->tid;
+	case UNIX64_SYS_THREAD_KILL: return signal64_kill_thread((int64_t) a0, a1);
+	case UNIX64_SYS_READ: case UNIX64_SYS_WRITE: case UNIX64_SYS_PREAD:
+	case UNIX64_SYS_PWRITE: case UNIX64_SYS_FSTAT: case UNIX64_SYS_ISATTY:
+	case UNIX64_SYS_TTY_CONTROL: case UNIX64_SYS_SEEK: case UNIX64_SYS_FTRUNCATE:
+	case UNIX64_SYS_FSYNC:
+		status = process_file_hold64(process, a0, &held);
+		if (status != 0) { return status; }
+		result = file_call64(process, &held, number, a1, a2, a3);
+		process_file_close64(&held);
+		return result;
 	case UNIX64_SYS_OPEN: return unix_open64(process, (const char *) a0, a1);
-	case UNIX64_SYS_FSTAT: return unix_stat64(process, a0, NULL, 0, (void *) a1);
-	case UNIX64_SYS_STAT: return unix_stat64(process, 0, (const char *) a0, 1, (void *) a1);
+	case UNIX64_SYS_STAT: return unix_stat64(process, NULL, (const char *) a0, (void *) a1);
 	case UNIX64_SYS_TRUNCATE: return unix_truncate64(process, (const char *) a0, (int64_t) a1);
 	case UNIX64_SYS_CHDIR: return unix_chdir64(process, (const char *) a0);
 	case UNIX64_SYS_GETCWD: return unix_getcwd64(process, (void *) a0, a1);
@@ -437,22 +480,6 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_CLOSE:
 		if (a0 >= PROCESS64_MAX_FILES) { return -9; }
 		return process_fd_close64(process, (int) a0);
-	case UNIX64_SYS_ISATTY:
-		if (!valid_fd64(process, a0)) { return -9; }
-		return process_file_tty64(&process->files[a0]) ? 0 : -25;
-	case UNIX64_SYS_TTY_CONTROL:
-		if (!valid_fd64(process, a0)) { return -9; }
-		return tty64_control(&process->files[a0], a1, a2, a3);
-	case UNIX64_SYS_SEEK:
-		if (!valid_fd64(process, a0)) { return -9; }
-		if (a2 > 2) { return -22; }
-		return process_file_seek64(&process->files[a0], (int64_t) a1, (int) a2);
-	case UNIX64_SYS_FTRUNCATE:
-		if (!valid_fd64(process, a0)) { return -9; }
-		return process_file_truncate64(&process->files[a0], (int64_t) a1);
-	case UNIX64_SYS_FSYNC:
-		if (!valid_fd64(process, a0)) { return -9; }
-		return process_file_sync64(&process->files[a0]);
 	case UNIX64_SYS_SYNC: return fd64_fsync_checked(NULL);
 	default: return -38;
 	}

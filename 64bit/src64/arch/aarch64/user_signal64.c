@@ -20,6 +20,16 @@ int platform_user_signal_enter64(struct USER_CONTEXT64 *context, void *native, v
 	return 0;
 }
 
+void platform_user_start64(struct USER_CONTEXT64 *context, uintptr_t entry,
+	uintptr_t stack, uintptr_t tls, uintptr_t argument)
+{
+	struct ARCH64_EXCEPTION_FRAME *frame = (struct ARCH64_EXCEPTION_FRAME *) context->frame;
+
+	frame->elr = entry; frame->sp_el0 = stack; frame->x[0] = argument;
+	frame->x[29] = frame->x[30] = 0;
+	context->tls = tls;
+}
+
 int platform_user_signal_restore64(const struct USER_CONTEXT64 *context,
 	void *native, void *fp, uintptr_t return_sp)
 {

@@ -23,6 +23,18 @@ int platform_user_signal_enter64(struct USER_CONTEXT64 *context, void *native, v
 	return 0;
 }
 
+void platform_user_start64(struct USER_CONTEXT64 *context, uintptr_t entry,
+	uintptr_t stack, uintptr_t tls, uintptr_t argument)
+{
+	struct INTERRUPT_FRAME64 *frame = (struct INTERRUPT_FRAME64 *) context->frame;
+
+	/* The slot of a return address, which nobody may use. */
+	frame->rip = entry; frame->rsp = stack - 8; frame->rdi = argument;
+	frame->rbp = 0;
+	frame->rflags &= ~0x400ULL;
+	context->tls = tls;
+}
+
 int platform_user_signal_restore64(const struct USER_CONTEXT64 *context,
 	void *native, void *fp, uintptr_t return_sp)
 {

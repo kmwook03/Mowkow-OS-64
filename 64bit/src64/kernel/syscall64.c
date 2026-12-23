@@ -271,7 +271,7 @@ static uint64_t syscall_tty64(struct PROCESS64 *process,
 		console64_set_raw((int) row);
 		break;
 	case TTY_READKEY:
-		if (process->fork_task != NULL) { return (uint64_t) -95; }
+		if (process->thread.runner != NULL) { return (uint64_t) -95; }
 		return console64_is_raw() != 0 ? console64_read_key() : (uint64_t) -1;
 	case TTY_SIZE:
 		return console64_size();
@@ -329,6 +329,11 @@ uint64_t syscall_entry64(struct INTERRUPT_FRAME64 *frame, const void *fp)
 		frame->rax = (uint64_t) process64_fork_user64(frame, fp);
 		return 0;
 	}
+	if (frame->rax == UNIX64_SYS_THREAD_CREATE) {
+		frame->rax = (uint64_t) process64_thread_user64(frame, fp, frame->rdi, frame->rsi,
+			frame->rdx, frame->r10);
+		return 0;
+	}
 	return syscall_handler64(frame);
 }
 
@@ -350,6 +355,11 @@ uint64_t syscall_handler64(struct INTERRUPT_FRAME64 *frame)
 				process64_exit_current((int) frame->rdi);
 				return 1;
 			}
+			if (frame->rax == UNIX64_SYS_THREAD_EXIT &&
+				process->memory->abi == UNIX64_ABI_VERSION) {
+				process64_thread_exit64(frame->rdi);
+				return 1;
+			}
 			if (frame->rax == UNIX64_SYS_TCB_SET) {
 				frame->rax = (uint64_t) process64_set_tls64(frame->rdi);
 				return 0;
@@ -358,6 +368,7 @@ uint64_t syscall_handler64(struct INTERRUPT_FRAME64 *frame)
 				int status = process64_execve_user64((const char *) frame->rdi,
 					(const void *) frame->rsi, (const void *) frame->rdx);
 
+				if (status == PROCESS64_EXEC_HANDED) { return 1; }
 				if (status != 0) { frame->rax = (uint64_t) status; return 0; }
 				memset(frame, 0, sizeof(*frame));
 				frame->rip = process->memory->entry;
@@ -371,7 +382,7 @@ uint64_t syscall_handler64(struct INTERRUPT_FRAME64 *frame)
 				frame->rax = (uint64_t) unix_bridge_call64(process, number,
 					frame->rdi, frame->rsi, frame->rdx, frame->r10);
 				if (frame->rax == (uint64_t) -4) {
-					signal64_interrupted(process, number, frame->rdi);
+					signal64_interrupted(number, frame->rdi);
 				}
 				return 0;
 			}

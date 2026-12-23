@@ -19,6 +19,9 @@ void platform_user_capture64(struct USER_CONTEXT64 *context,
 	const void *frame, const void *fp, int zero_result);
 /* IRQ-off; save runner continuation, then resume the captured user frame. */
 int platform_user_resume64(const struct USER_CONTEXT64 *context, uintptr_t *runner);
+/* Turn a captured frame into the first call of `entry` on another stack. */
+void platform_user_start64(struct USER_CONTEXT64 *context, uintptr_t entry,
+	uintptr_t stack, uintptr_t tls, uintptr_t argument);
 void platform_user_restore_tls64(const struct USER_CONTEXT64 *context);
 int platform_user_mode64(const void *frame);
 uintptr_t platform_user_stack64(const void *frame);

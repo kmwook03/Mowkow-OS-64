@@ -71,9 +71,10 @@ def build_image(folder: Path, probe: str = "unix_ext2_probe64.c",
                 shell_files: dict[str, bytes] | None = None) -> Path:
     """With `shell_files`, also the system's own programs and those files."""
     programs = []
-    for architecture, compiler, flag in (
-            ("aarch64", "aarch64-none-elf-gcc", "-mgeneral-regs-only"),
-            ("x86_64", "x86_64-elf-gcc", "-mno-red-zone")):
+    for architecture, compiler, flags in (
+            ("aarch64", "aarch64-none-elf-gcc",
+             ("-mgeneral-regs-only", "-mno-outline-atomics")),
+            ("x86_64", "x86_64-elf-gcc", ("-mno-red-zone",))):
         sysroot = ROOT / "build64/unix64" / architecture / "sysroot"
         for name, script, extra in (
                 ("iolaunch", "64bit/app64/app64.ld", ["-DEXEC_LAUNCHER64"]),
@@ -82,7 +83,7 @@ def build_image(folder: Path, probe: str = "unix_ext2_probe64.c",
             subprocess.run(
                 [compiler, "-O2", "-ffreestanding", "-fno-stack-protector", "-fno-pic",
                  "-fno-pie", "-fno-asynchronous-unwind-tables", "-nostdlib", "-static",
-                 "-Wall", "-Wextra", "-Werror", flag, *extra,
+                 "-Wall", "-Wextra", "-Werror", *flags, *extra,
                  "-I", str(sysroot / "usr/include"), "-Wl,-z,noexecstack",
                  f"-Wl,-T,{ROOT / script}", "-o", str(output),
                  str(ROOT / "64bit/tests/unix_exec_entry64.S"),

@@ -80,7 +80,6 @@ int task_kill64(struct TASK64 *task)
 		task->stack_base, task->stack_size) != 0) { return -22; }
 	memset(task, 0, sizeof(*task)); return 0;
 }
-int task_sleep64(struct TASK64 *task) { (void) task; assert(0); return -22; }
 void platform_irq_disable64(void) { irq_off64 = 1; }
 static int capture_native64;
 void platform_user_capture64(struct USER_CONTEXT64 *context,
@@ -102,10 +101,8 @@ void platform_user_capture64(struct USER_CONTEXT64 *context,
 	memcpy(context->frame, &saved, sizeof(saved));
 	context->tls = 0x12345000;
 }
-int platform_user_resume64(const struct USER_CONTEXT64 *context, uintptr_t *runner)
-{
-	(void) context; (void) runner; assert(0); return -22;
-}
+static uintptr_t futex_woken64;
+int unix_futex_wake64(uintptr_t address) { futex_woken64 = address; return 0; }
 
 static uintptr_t tls_pointer64;
 void platform_user_restore_tls64(const struct USER_CONTEXT64 *context)
@@ -163,7 +160,7 @@ int task_sleep_commit64(struct TASK64 *task)
 		/* The wake finds the sleeper by its channel alone. */
 		int wakes = waiter_wakes64;
 
-		assert(irq_off64 && task->process->channel == channel_sleep64);
+		assert(irq_off64 && task->process->thread.channel == channel_sleep64);
 		process64_wake_on64(&channel_sleep64);
 		assert(waiter_wakes64 == wakes + poller_sleep64);
 		process64_wake_on64(channel_sleep64);
@@ -244,7 +241,7 @@ int enter_user_mode64(uintptr_t entry, uintptr_t stack, uint64_t argc, uintptr_t
 	install_file_fixture64(process, 3, 0, 0);
 	unsigned char *snapshot = process64_io_buffer(17);
 
-	assert(snapshot != NULL && process->io_ready);
+	assert(snapshot != NULL && process->thread.io_ready);
 	snapshot[0] = (unsigned char) (depth + 9);
 	*(unsigned char *) process->memory->heap_storage.kernel_address = (unsigned char) (depth + 1);
 	entry_calls64++;
@@ -275,10 +272,10 @@ int enter_user_mode64(uintptr_t entry, uintptr_t stack, uint64_t argc, uintptr_t
 		assert(process64_return_to_user64(1) == 1);
 		assert(process->exit_status == PROCESS64_EXIT_CLOSED);
 	} else {
-		process64_exit_current(exit_status64);
 		if (termination_signal64) {
 			process64_terminate_current(exit_status64, (unsigned int) termination_signal64);
 		}
+		process64_exit_current(exit_status64);
 	}
 	assert(process64_current_exit_rsp() == 0x123000 + depth * 0x1000);
 	assert(process64_current_exit_status() == exit_status64);
@@ -506,13 +503,13 @@ static void channels64(void)
 	channel_sleep64 = &token; collect_on_sleep64 = 1;
 	irq_off64 = 1;
 	assert(process64_wait_on64(NULL) == -22);
-	assert(process64_wait_on64(&token) == 0 && irq_off64 && process->channel == NULL);
+	assert(process64_wait_on64(&token) == 0 && irq_off64 && process->thread.channel == NULL);
 	/* A poller hears of every channel. */
 	channel_sleep64 = process_table; poller_sleep64 = 1;
-	assert(process64_wait_any64(5) == 0 && process->channel == NULL);
+	assert(process64_wait_any64(5) == 0 && process->thread.channel == NULL);
 	channel_sleep64 = &token; poller_sleep64 = 0;
 	closing_console64 = process->console;
-	assert(process64_wait_on64(&token) == -4 && process->channel == NULL);
+	assert(process64_wait_on64(&token) == -4 && process->thread.channel == NULL);
 	closing_console64 = NULL;
 	process->signals.pending = SIGNAL_BIT64(UNIX64_SIGINT);
 	assert(process64_wait_on64(&token) == -4);
@@ -703,20 +700,20 @@ static void user_copy64(void)
 	assert(copy_to_user64((void *) 0x404fff, "x", 1) == 0);
 	assert(copy_string_from_user64((char *) output, 2, (void *) 0x404fff) == -14);
 	assert(output[0] == 0);
-	assert(process64_io_buffer(0) != NULL && !owner->io_storage.size);
+	assert(process64_io_buffer(0) != NULL && !owner->thread.io_storage.size);
 	alloc_fail64 = (int) alloc_calls64;
-	assert(process64_io_buffer(1) == NULL && !owner->io_storage.size);
+	assert(process64_io_buffer(1) == NULL && !owner->thread.io_storage.size);
 	alloc_fail64 = -1;
 	void *buffer = process64_io_buffer(1);
 
-	assert(buffer != NULL && owner->io_storage.size == 4096);
+	assert(buffer != NULL && owner->thread.io_storage.size == 4096);
 	assert(!process64_user_range_valid(buffer, 1));
 	free_fail64 = (int) free_calls64;
-	assert(process64_io_buffer(4097) == NULL && owner->io_storage.kernel_address ==
-		(uintptr_t) buffer && owner->io_storage.size == 4096);
+	assert(process64_io_buffer(4097) == NULL && owner->thread.io_storage.kernel_address ==
+		(uintptr_t) buffer && owner->thread.io_storage.size == 4096);
 	free_fail64 = -1;
 	assert(process64_io_buffer(4096) == buffer);
-	assert(process64_io_buffer(4097) != NULL && owner->io_storage.size == 8192);
+	assert(process64_io_buffer(4097) != NULL && owner->thread.io_storage.size == 8192);
 	assert(process64_io_buffer(SIZE_MAX) == NULL);
 	/* A suspended copyout retains the original mm, even while another task
 	 * runs at the same VA. Teardown must retry without releasing any backing.
@@ -744,7 +741,7 @@ static void user_copy64(void)
 	assert(copy_from_user64(output, (void *) 0x400000, 1) == -14);
 	/* Fail the I/O snapshot free after all private page tables retire. */
 	free_fail64 = (int) free_calls64 + (int) as_arch_table_count64();
-	assert(process64_discard_prepared(&owner) == -12 && owner && owner->io_storage.size);
+	assert(process64_discard_prepared(&owner) == -12 && owner && owner->thread.io_storage.size);
 	free_fail64 = -1;
 	assert(process64_discard_prepared(&owner) == 0);
 	assert(process64_discard_prepared(&peer) == 0 && live_pages64 == base);
@@ -1013,6 +1010,7 @@ static void lifecycle64(void)
 #include "process_exec_fixture64.h"
 #include "process_signal_fixture64.h"
 #include "process_fork_fixture64.h"
+#include "process_thread_fixture64.h"
 #include "process_file_fixture64.h"
 
 int main(void)
@@ -1024,7 +1022,7 @@ int main(void)
 	isolation64();
 	user_copy64(); failures_process64(); permissions_process64();
 	execution64(); close_lifetime64(); command_limits64();
-	lifecycle64(); exec_transaction64(); fork_transaction64();
+	lifecycle64(); exec_transaction64(); fork_transaction64(); threads64();
 	file_duplicates64(); file_pool_exhaustion64();
 	file_cloexec64();
 	stdio_terminal64();

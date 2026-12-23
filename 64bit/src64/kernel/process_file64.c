@@ -60,6 +60,49 @@ static struct UNIX_FILE64 *allocate_file64(unsigned int access)
 	return NULL;
 }
 
+/* Caller holds irq-save through reference acquisition and FD publication. */
+static int retain_file64(struct PROCESS64_FILE *file, struct UNIX_FILE64 **result)
+{
+	struct UNIX_FILE64 *shared = file->shared;
+
+	if (shared == NULL) { return -9; }
+	if (shared->references == ~0U) { return -75; }
+	shared->references++;
+	*result = shared;
+	return 0;
+}
+
+/* Caller holds irq-save. MAX_FILES when the table is full. */
+static int free_slot64(const struct PROCESS64 *process, int first)
+{
+	while (first < PROCESS64_MAX_FILES &&
+		(process->files[first].used || process->files[first].reserved)) { first++; }
+	return first;
+}
+
+int process_file_hold64(struct PROCESS64 *process, uint64_t fd, struct PROCESS64_FILE *held)
+{
+	uint64_t irq = platform_irq_save64();
+	int status = -9;
+
+	if (fd < PROCESS64_MAX_FILES && process->files[fd].used) {
+		status = retain_file64(&process->files[fd], &held->shared);
+		if (status == 0) { *held = process->files[fd]; }
+	}
+	platform_irq_restore64(irq);
+	return status;
+}
+
+struct VFS_NODE64 *process_file_cwd64(struct PROCESS64 *process)
+{
+	uint64_t irq = platform_irq_save64();
+	struct VFS_NODE64 *cwd = process->cwd;
+
+	if (cwd != NULL) { vfs_node_get64(cwd); }
+	platform_irq_restore64(irq);
+	return cwd;
+}
+
 static int open_file64(struct PROCESS64 *process, const char *name,
 	unsigned int flags, unsigned int access, int cloexec, int first, int *newfd,
 	int (*open_backend)(struct VFS_NODE64 *, struct UNIX_FILE64 *, const char *,
@@ -68,34 +111,32 @@ static int open_file64(struct PROCESS64 *process, const char *name,
 	if (process == NULL || name == NULL || newfd == NULL ||
 		(cloexec != 0 && cloexec != 1)) { return -22; }
 	uint64_t irq = platform_irq_save64();
-	int fd;
+	struct VFS_NODE64 *cwd;
+	int fd = free_slot64(process, first);
 
-	for (fd = first; fd < PROCESS64_MAX_FILES; fd++) {
-		if (!process->files[fd].used) { break; }
-	}
 	if (fd == PROCESS64_MAX_FILES) {
 		platform_irq_restore64(irq);
 		return -24;
 	}
 	struct PROCESS64_FILE prepared = {.cloexec = cloexec, .shared = allocate_file64(access)};
 
+	process->files[fd].reserved = prepared.shared != NULL;
 	platform_irq_restore64(irq);
 	if (prepared.shared == NULL) { return -23; }
-	/* One execution flow owns the table. Keep the FD unpublished until the
-	 * sleeping backend succeeds; no allocation may fail after file mutation.
+	/* Keep the FD unpublished until the sleeping backend succeeds; no
+	 * allocation may fail after file mutation.
 	 */
-	int status = open_backend(process->cwd, prepared.shared, name, flags);
+	cwd = process_file_cwd64(process);
+	int status = open_backend(cwd, prepared.shared, name, flags);
 
-	if (status != 0) {
-		process_file_close64(&prepared);
-		return status;
-	}
-	prepared.used = 1;
+	if (cwd != NULL) { vfs_node_put64(cwd); }
+	if (status != 0) { process_file_close64(&prepared); }
+	prepared.used = status == 0;
 	irq = platform_irq_save64();
 	process->files[fd] = prepared;
-	*newfd = fd;
+	if (status == 0) { *newfd = fd; }
 	platform_irq_restore64(irq);
-	return 0;
+	return status;
 }
 
 static int open_checked64(struct PROCESS64 *process, const char *name,
@@ -138,7 +179,11 @@ int process_file_open_private64(struct PROCESS64 *process, struct UNIX_FILE64 *f
 		.references = 1, .ops = &fat_ops64,
 		.flags = flags & FILE_WRITING64 ? PROCESS_FILE_WRITE64 : PROCESS_FILE_READ64,
 	};
-	return vfs_open_path64(process->cwd, file, path, flags);
+	struct VFS_NODE64 *cwd = process_file_cwd64(process);
+	int status = vfs_open_path64(cwd, file, path, flags);
+
+	if (cwd != NULL) { vfs_node_put64(cwd); }
+	return status;
 }
 
 void process_file_close_private64(struct UNIX_FILE64 *file)
@@ -182,18 +227,6 @@ int process_file_open_legacy64(struct PROCESS64 *process, const char *name,
 		PROCESS_FILE_READ64 | PROCESS_FILE_WRITE64, 0, 3, newfd, legacy_open_backend64);
 }
 
-/* Caller holds irq-save through reference acquisition and FD publication. */
-static int retain_file64(struct PROCESS64_FILE *file, struct UNIX_FILE64 **result)
-{
-	struct UNIX_FILE64 *shared = file->shared;
-
-	if (shared == NULL) { return -9; }
-	if (shared->references == ~0U) { return -75; }
-	shared->references++;
-	*result = shared;
-	return 0;
-}
-
 static int duplicate_file64(struct PROCESS64_FILE *source,
 	struct PROCESS64_FILE *target, int cloexec)
 {
@@ -220,13 +253,11 @@ int process_file_dup64(struct PROCESS64 *process, int oldfd, int minimum,
 	if (oldfd < 0 || oldfd >= PROCESS64_MAX_FILES || !process->files[oldfd].used) {
 		goto out;
 	}
-	status = -24;
-	for (int fd = minimum; fd < PROCESS64_MAX_FILES; fd++) {
-		if (process->files[fd].used) { continue; }
-		status = duplicate_file64(&process->files[oldfd], &process->files[fd], cloexec);
-		if (status == 0) { *newfd = fd; }
-		break;
-	}
+	int fd = free_slot64(process, minimum);
+
+	status = fd == PROCESS64_MAX_FILES ? -24 :
+		duplicate_file64(&process->files[oldfd], &process->files[fd], cloexec);
+	if (status == 0) { *newfd = fd; }
 out:
 	platform_irq_restore64(irq);
 	return status;
@@ -241,7 +272,7 @@ int process_file_dup264(struct PROCESS64 *process, int oldfd, int newfd)
 	int status = -9;
 
 	if (process->files[oldfd].used) {
-		status = oldfd == newfd ? 0 :
+		status = oldfd == newfd ? 0 : process->files[newfd].reserved ? -16 :
 			duplicate_file64(&process->files[oldfd], &process->files[newfd], 0);
 	}
 	platform_irq_restore64(irq);
@@ -253,12 +284,11 @@ int process_file_pipe64(struct PROCESS64 *process, unsigned int flags, int cloex
 {
 	struct UNIX_FILE64 *ends[2];
 	uint64_t irq = platform_irq_save64();
-	int slots[2], found = 0, status = -23;
+	int slots[2], status = -23;
 
-	for (int fd = 0; fd < PROCESS64_MAX_FILES && found < 2; fd++) {
-		if (!process->files[fd].used) { slots[found++] = fd; }
-	}
-	if (found < 2) {
+	slots[0] = free_slot64(process, 0);
+	slots[1] = free_slot64(process, slots[0] + 1);
+	if (slots[1] >= PROCESS64_MAX_FILES) {
 		platform_irq_restore64(irq);
 		return -24;
 	}
@@ -339,13 +369,11 @@ int process_file_set_status64(struct PROCESS64 *process, int fd, unsigned int fl
 
 int process_file_inherit64(struct PROCESS64 *parent, struct PROCESS64 *child)
 {
-	uint64_t irq;
+	uint64_t irq = platform_irq_save64();
 	int status = 0;
 
-	if (parent->cwd != NULL) { vfs_node_get64(parent->cwd); }
-	child->cwd = parent->cwd;
+	child->cwd = process_file_cwd64(parent);
 	memcpy(child->cwd_path, parent->cwd_path, sizeof(child->cwd_path));
-	irq = platform_irq_save64();
 
 	for (size_t i = 0; i < PROCESS64_MAX_FILES; i++) {
 		if (!parent->files[i].used) { continue; }

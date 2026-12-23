@@ -117,7 +117,7 @@ static int64_t pipe_write64(struct UNIX_FILE64 *file, const void *buffer, size_t
 		int status = 0;
 
 		if (!pipe->open[PIPE_READER64]) {
-			signal64_send(process64_current(), UNIX64_SIGPIPE);
+			signal64_send_thread(process64_current_thread(), UNIX64_SIGPIPE);
 			status = -32;
 		} else if (space < needed) {
 			status = file->flags & PROCESS_FILE_NONBLOCK64 ? -11 :

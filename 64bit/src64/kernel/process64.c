@@ -48,6 +48,7 @@ static struct PROCESS64 init_process64 = {
 	.state = PROCESS_RUNNING64, .pid = 1
 };
 static struct PROCESS64 process_table[PROCESS64_MAX - 1];
+static struct PROCESS_THREAD64 thread_pool64[THREAD64_POOL];
 static uint32_t next_pid = 2;
 
 static void memzero(void *ptr, size_t size)
@@ -89,14 +90,46 @@ struct PROCESS64 *process64_slot64(size_t index)
 		&process_table[index] : NULL;
 }
 
+struct PROCESS_THREAD64 *process64_thread_slot64(size_t index)
+{
+	struct PROCESS_THREAD64 *thread;
+
+	if (index < PROCESS64_MAX - 1) {
+		return process_table[index].state != PROCESS_FREE64 ?
+			&process_table[index].thread : NULL;
+	}
+	if (index >= THREAD64_SLOTS) { return NULL; }
+	thread = &thread_pool64[index - (PROCESS64_MAX - 1)];
+	return thread->state == THREAD_LIVE64 ? thread : NULL;
+}
+
 /* A group or session outlives the process it is named after. */
 static int pid_taken64(uint32_t pid)
 {
+	for (size_t i = 0; i < THREAD64_POOL; i++) {
+		if (thread_pool64[i].state != THREAD_FREE64 && thread_pool64[i].tid == pid) {
+			return 1;
+		}
+	}
 	for (size_t i = 0; i < PROCESS64_MAX - 1; i++) {
 		const struct PROCESS64 *process = &process_table[i];
 
 		if (process->state != PROCESS_FREE64 && (process->pid == pid ||
 			process->pgid == pid || process->sid == pid)) { return 1; }
+	}
+	return 0;
+}
+
+/* An unused process or thread ID. Caller holds irq-save. */
+static uint32_t take_pid64(void)
+{
+	/* Each process occupies at most three IDs, each thread one. */
+	for (size_t attempt = 0; attempt <= 3 * PROCESS64_MAX + THREAD64_POOL; attempt++) {
+		uint32_t pid = next_pid;
+
+		if (pid < 2 || pid > PROCESS64_PID_MAX) { pid = 2; }
+		next_pid = pid == PROCESS64_PID_MAX ? 2 : pid + 1;
+		if (!pid_taken64(pid)) { return pid; }
 	}
 	return 0;
 }
@@ -116,6 +149,7 @@ int process64_reserve_child(struct PROCESS64 *parent, struct PROCESS64 **result)
 {
 	uint64_t irq;
 	struct PROCESS64 *process = NULL;
+	uint32_t pid;
 
 	if (result == NULL || *result != NULL) { return -22; }
 	if (parent == NULL) { parent = &init_process64; }
@@ -132,30 +166,22 @@ int process64_reserve_child(struct PROCESS64 *parent, struct PROCESS64 **result)
 			break;
 		}
 	}
-	if (process != NULL) {
-		/* Each process occupies at most three IDs. */
-		for (size_t attempt = 0; attempt < 3 * PROCESS64_MAX; attempt++) {
-			uint32_t pid = next_pid;
-
-			if (pid < 2 || pid > PROCESS64_PID_MAX) { pid = 2; }
-			next_pid = pid == PROCESS64_PID_MAX ? 2 : pid + 1;
-			if (pid_taken64(pid)) { continue; }
-			memzero(process, sizeof(*process));
-			process->memory = &process->images[0];
-			process->pid = pid;
-			process->parent_pid = parent->pid;
-			/* A program the kernel starts leads its own session. */
-			process->pgid = parent == &init_process64 ? pid : parent->pgid;
-			process->sid = parent == &init_process64 ? pid : parent->sid;
-			signal64_init(process);
-			process->state = PROCESS_LOADING64;
-			*result = process;
-			platform_irq_restore64(irq);
-			return 0;
-		}
+	pid = process != NULL ? take_pid64() : 0;
+	if (pid != 0) {
+		memzero(process, sizeof(*process));
+		process->memory = &process->images[0];
+		process->pid = process->thread.tid = pid;
+		process->thread.process = process;
+		process->parent_pid = parent->pid;
+		/* A program the kernel starts leads its own session. */
+		process->pgid = parent == &init_process64 ? pid : parent->pgid;
+		process->sid = parent == &init_process64 ? pid : parent->sid;
+		signal64_init(process);
+		process->state = PROCESS_LOADING64;
+		*result = process;
 	}
 	platform_irq_restore64(irq);
-	return -11;
+	return pid != 0 ? 0 : -11;
 }
 
 static struct PROCESS64 *process_alloc(void)
@@ -189,6 +215,17 @@ struct PROCESS64 *process64_current(void)
 	return task != NULL ? task->process : NULL;
 }
 
+static struct PROCESS_THREAD64 *task_thread64(const struct TASK64 *task)
+{
+	if (task == NULL || task->process == NULL) { return NULL; }
+	return task->thread != NULL ? task->thread : &task->process->thread;
+}
+
+struct PROCESS_THREAD64 *process64_current_thread(void)
+{
+	return task_thread64(task_now64());
+}
+
 static int process_user_access64(const void *ptr, size_t size, unsigned int access)
 {
 	struct PROCESS64 *process = process64_current();
@@ -219,40 +256,82 @@ int process64_user_write_valid(void *ptr, size_t size)
 
 void *process64_io_buffer(size_t size)
 {
-	struct PROCESS64 *process = process64_current();
+	struct PROCESS_THREAD64 *thread = process64_current_thread();
 	uintptr_t rounded;
 
-	if (process == NULL || size > USER_IMAGE_END64 - USER_IMAGE_BASE64) { return NULL; }
-	if (size == 0) { return &process->io_empty; }
-	if (!process->io_ready || size > process->io_storage.size) {
+	if (thread == NULL || size > USER_IMAGE_END64 - USER_IMAGE_BASE64) { return NULL; }
+	if (size == 0) { return &thread->io_empty; }
+	if (!thread->io_ready || size > thread->io_storage.size) {
 		if (align_up_checked64(size, USER_PAGE_SIZE64, &rounded) != 0 ||
-			user_backing_free64(&process->io_storage) != 0) { return NULL; }
-		process->io_ready = 0;
-		if (user_backing_alloc64(&process->io_storage, rounded) != 0) { return NULL; }
-		process->io_ready = 1;
+			user_backing_free64(&thread->io_storage) != 0) { return NULL; }
+		thread->io_ready = 0;
+		if (user_backing_alloc64(&thread->io_storage, rounded) != 0) { return NULL; }
+		thread->io_ready = 1;
 	}
-	return (void *) process->io_storage.kernel_address;
+	return (void *) thread->io_storage.kernel_address;
+}
+
+void process64_wake_threads64(const struct PROCESS64 *process)
+{
+	uint64_t irq = platform_irq_save64();
+
+	for (size_t i = 0; i < THREAD64_SLOTS; i++) {
+		struct PROCESS_THREAD64 *thread = process64_thread_slot64(i);
+
+		if (thread != NULL && thread->process == process && thread->task != NULL) {
+			(void) task_run64(thread->task, -1, 0);
+		}
+	}
+	platform_irq_restore64(irq);
 }
 
 void process64_exit_current(int status)
 {
 	struct PROCESS64 *process = process64_current();
 
+	uint64_t irq;
+
 	if (process == NULL) {
 		return;
 	}
-	process->exited = 1;
-	process->exit_status = status;
-	process->wait_status = ((unsigned int) status & 0xffU) << 8;
+	irq = platform_irq_save64();
+	/* The first thread to end the process decides how it ended. */
+	if (!process->exited) {
+		process->exited = 1;
+		process->exit_status = status;
+		process->wait_status = ((unsigned int) status & 0xffU) << 8;
+		if (process->thread_count != 0) { process64_wake_threads64(process); }
+	}
+	platform_irq_restore64(irq);
 }
 
 void process64_terminate_current(int status, unsigned int signal)
 {
 	struct PROCESS64 *process = process64_current();
+	uint64_t irq;
 
 	if (process == NULL || signal == 0 || signal > 127) { return; }
-	process64_exit_current(status);
-	process->wait_status = (int) signal;
+	irq = platform_irq_save64();
+	if (!process->exited) {
+		process64_exit_current(status);
+		process->wait_status = (int) signal;
+	}
+	platform_irq_restore64(irq);
+}
+
+int process64_ending64(const struct PROCESS_THREAD64 *thread)
+{
+	const struct PROCESS64 *process = thread->process;
+
+	return thread->exited || process->exited ||
+		(process->exec_alone && process->exec_thread != thread);
+}
+
+int process64_interrupted64(const struct PROCESS_THREAD64 *thread)
+{
+	return process64_ending64(thread) ||
+		console64_close_requested(thread->process->console) ||
+		process64_signal_pending64(thread);
 }
 
 int process64_return_to_user64(int user_mode)
@@ -263,14 +342,14 @@ int process64_return_to_user64(int user_mode)
 	if (!process->exited && console64_close_requested(process->console)) {
 		process64_terminate_current(PROCESS64_EXIT_CLOSED, 15);
 	}
-	return process->exited;
+	return process64_ending64(process64_current_thread());
 }
 
 uintptr_t process64_current_exit_rsp(void)
 {
-	struct PROCESS64 *process = process64_current();
+	struct PROCESS_THREAD64 *thread = process64_current_thread();
 
-	return process != NULL ? process->thread.saved_kernel_rsp : 0;
+	return thread != NULL ? thread->saved_kernel_rsp : 0;
 }
 
 int process64_current_exit_status(void)
@@ -411,6 +490,7 @@ static int runtime_ready64;
 void process64_switch_task64(const struct TASK64 *task)
 {
 	const struct PROCESS64 *process = task != NULL ? task->process : NULL;
+	const struct PROCESS_THREAD64 *thread = task_thread64(task);
 
 	/* Before the first prepared execution, boot still owns its legacy root. */
 	if (!runtime_ready64) { return; }
@@ -418,17 +498,18 @@ void process64_switch_task64(const struct TASK64 *task)
 		/* A bad scheduler/root invariant must not resume under another root. */
 		__builtin_trap();
 	}
-	platform_process_stack64(process != NULL ? process->thread.entry_storage.kernel_address +
-		process->thread.entry_storage.size : 0);
+	platform_process_stack64(thread != NULL ? thread->entry_storage.kernel_address +
+		thread->entry_storage.size : 0);
 }
 
 uintptr_t process64_entry_stack_top(void)
 {
 	struct PROCESS64 *process = process64_current();
+	struct PROCESS_THREAD64 *thread = process64_current_thread();
 
 	if (process == NULL || process->state != PROCESS_RUNNING64 ||
-		process->thread.entry_storage.size != PROCESS64_ENTRY_STACK_SIZE) { __builtin_trap(); }
-	return process->thread.entry_storage.kernel_address + process->thread.entry_storage.size;
+		thread->entry_storage.size != PROCESS64_ENTRY_STACK_SIZE) { __builtin_trap(); }
+	return thread->entry_storage.kernel_address + thread->entry_storage.size;
 }
 
 /* No resource work under the registry guard. A failed free retains the owner
@@ -447,25 +528,52 @@ int process64_release_image(struct PROCESS_IMAGE64 *image)
 	return status;
 }
 
-static int process_release64(struct PROCESS64 *process)
+/* A thread that runs no more. Its task, if it has its own, is parked. */
+static int thread_release64(struct PROCESS_THREAD64 *thread)
 {
 	int status;
 
-	if (process->fork_task != NULL) {
-		status = task_kill64(process->fork_task);
+	if (thread->runner != NULL) {
+		status = task_kill64(thread->runner);
 		if (status != 0) { return status; }
-		process->fork_task = NULL;
+		thread->runner = NULL;
 	}
-	status = user_backing_free64(&process->runner_storage);
+	status = user_backing_free64(&thread->runner_storage);
+	if (status == 0) { status = user_backing_free64(&thread->io_storage); }
+	if (status == 0) { status = user_backing_free64(&thread->entry_storage); }
+	return status;
+}
+
+/* Free what parked threads left. A failed free is tried again next time. */
+static void collect_threads64(void)
+{
+	for (size_t i = 0; i < THREAD64_POOL; i++) {
+		struct PROCESS_THREAD64 *thread = &thread_pool64[i];
+		uint64_t irq = platform_irq_save64();
+		int claimed = thread->state == THREAD_DEAD64;
+
+		if (claimed) { thread->state = THREAD_REAP64; }
+		platform_irq_restore64(irq);
+		if (!claimed) { continue; }
+		claimed = thread_release64(thread) == 0;
+		irq = platform_irq_save64();
+		if (claimed) { memzero(thread, sizeof(*thread)); }
+		else { thread->state = THREAD_DEAD64; }
+		platform_irq_restore64(irq);
+	}
+}
+
+static int process_release64(struct PROCESS64 *process)
+{
+	int status = thread_release64(&process->thread);
+
 	if (status != 0) { return status; }
 	process_files_close64(process, 0);
 	status = address_space_destroy64(&process->images[0].space);
 
 	if (status == 0) { status = address_space_destroy64(&process->images[1].space); }
 	if (status != 0) { return status; }
-	status = user_backing_free64(&process->io_storage);
-	if (status == 0) { status = user_backing_free64(&process->exec_storage); }
-	if (status == 0) { status = user_backing_free64(&process->thread.entry_storage); }
+	status = user_backing_free64(&process->exec_storage);
 	if (status == 0) { status = process64_release_image(&process->images[0]); }
 	if (status == 0) { status = process64_release_image(&process->images[1]); }
 	return status;
@@ -483,18 +591,26 @@ static void process_reparent64(const struct PROCESS64 *parent)
 	}
 }
 
-static void process_wake_parent64(uint32_t pid)
+void process64_wake_parent64(struct PROCESS64 *parent)
 {
 	uint64_t irq = platform_irq_save64();
-	struct PROCESS64 *parent = process_by_pid64(pid);
-	struct TASK64 *waiter = parent != NULL ? parent->waiter : NULL;
 
 	/* No queue lock is held. Keep preemption disabled through admission: a
 	 * close wake could otherwise let the waiter return and recycle its task
 	 * between taking this pointer and task_run. The scheduler never sleeps
 	 * here; failed admission is retried by collect.
 	 */
-	if (waiter != NULL) { (void) task_run64(waiter, -1, 0); }
+	if (parent->waiter != NULL) { (void) task_run64(parent->waiter, -1, 0); }
+	process64_wake_on64(&parent->waiter);
+	platform_irq_restore64(irq);
+}
+
+static void process_wake_parent64(uint32_t pid)
+{
+	uint64_t irq = platform_irq_save64();
+	struct PROCESS64 *parent = process_by_pid64(pid);
+
+	if (parent != NULL) { process64_wake_parent64(parent); }
 	platform_irq_restore64(irq);
 }
 
@@ -528,6 +644,7 @@ static int process_finish64(struct PROCESS64 *process)
 
 void process64_collect(void)
 {
+	collect_threads64();
 	for (size_t i = 0; i < PROCESS64_MAX - 1; i++) {
 		struct PROCESS64 *process = &process_table[i];
 		uint64_t irq = platform_irq_save64();
@@ -640,8 +757,14 @@ int process64_wait_child(struct PROCESS64 *parent, int32_t pid,
 			platform_irq_restore64(irq);
 			return children ? 0 : -10;
 		}
-		if (parent != &init_process64 && (console64_close_requested(parent->console) ||
-			process64_signal_pending64(parent))) {
+		if (parent != &init_process64 && parent == process64_current()) {
+			status = process64_wait_on64(&parent->waiter);
+			platform_irq_restore64(irq);
+			if (status != 0) { return status; }
+			continue;
+		}
+		/* A kernel task that waits for a process. */
+		if (parent != &init_process64 && process64_interrupted64(&parent->thread)) {
 			platform_irq_restore64(irq);
 			return -4;
 		}
@@ -663,45 +786,22 @@ int process64_wait_child(struct PROCESS64 *parent, int32_t pid,
 	}
 }
 
-int process64_run_prepared(struct PROCESS64 *process)
+/* Both with IRQs off. The task leaves its process on the kernel's root. */
+static void attach_task64(struct TASK64 *task, struct PROCESS_THREAD64 *thread)
 {
-	struct TASK64 *task = task_now64();
-	uint64_t irq = platform_irq_save64();
-	int status;
-
-	if (!process_owned64(process) || process->state != PROCESS_READY64 ||
-		task == NULL || task->process != NULL || process->thread.task != NULL ||
-		process->waiter != NULL) {
-		platform_irq_restore64(irq);
-		return -22;
-	}
-	if (process->fork_task == NULL && console64_close_requested(process->console)) {
-		platform_irq_restore64(irq);
-		return -125;
-	}
-	runtime_ready64 = 1;
-	task->process = process;
+	task->process = thread->process;
+	task->thread = thread;
 	task->is_user = 1;
-	task->entry_stack_base = process->thread.entry_storage.kernel_address;
-	task->entry_stack_size = process->thread.entry_storage.size;
-	process->thread.task = task;
-	process->state = PROCESS_RUNNING64;
-	process->started = 1;
+	task->entry_stack_base = thread->entry_storage.kernel_address;
+	task->entry_stack_size = thread->entry_storage.size;
+	thread->task = task;
 	process64_switch_task64(task);
-	if (process->fork_task != NULL) {
-		task->context.thread_pointer = process->thread.fork_context.tls;
-		task->context.readonly_thread_pointer = process->thread.fork_context.readonly_tls;
-		platform_user_tls64(process->thread.fork_context.tls);
-		status = platform_user_resume64(&process->thread.fork_context,
-			&process->thread.saved_kernel_rsp);
-	} else {
-		status = enter_user_mode64(process->memory->entry, process->thread.initial_rsp,
-			process->thread.initial_argc, process->thread.initial_argv, GDT64_USER_CODE,
-			GDT64_USER_DATA, &process->thread.saved_kernel_rsp);
-	}
-	/* Assembly returns to the runner's kernel stack with IRQs disabled. */
-	if (!process->exited) { process64_exit_current(status); }
+}
+
+static void detach_task64(struct TASK64 *task, struct PROCESS_THREAD64 *thread)
+{
 	task->process = NULL;
+	task->thread = NULL;
 	task->is_user = 0;
 	task->kernel_rsp = 0;
 	task->entry_stack_base = 0;
@@ -710,15 +810,78 @@ int process64_run_prepared(struct PROCESS64 *process)
 	task->context.thread_pointer = 0;
 	task->context.readonly_thread_pointer = 0;
 	platform_user_tls64(0);
-	process->thread.task = NULL;
+	thread->task = NULL;
 	process64_switch_task64(task);
+}
+
+/* IRQs off, before and after: the assembly comes back to this kernel stack. */
+static int resume_thread64(struct TASK64 *task, struct PROCESS_THREAD64 *thread)
+{
+	task->context.thread_pointer = thread->fork_context.tls;
+	task->context.readonly_thread_pointer = thread->fork_context.readonly_tls;
+	platform_user_tls64(thread->fork_context.tls);
+	return platform_user_resume64(&thread->fork_context, &thread->saved_kernel_rsp);
+}
+
+int process64_run_prepared(struct PROCESS64 *process)
+{
+	struct TASK64 *task = task_now64();
+	uint64_t irq = platform_irq_save64();
+	int status;
+	int resume;
+
+	if (!process_owned64(process) || process->state != PROCESS_READY64 ||
+		task == NULL || task->process != NULL || process->thread.task != NULL ||
+		process->waiter != NULL) {
+		platform_irq_restore64(irq);
+		return -22;
+	}
+	if (process->thread.runner == NULL && console64_close_requested(process->console)) {
+		platform_irq_restore64(irq);
+		return -125;
+	}
+	runtime_ready64 = 1;
+	process->state = PROCESS_RUNNING64;
+	process->started = 1;
+	attach_task64(task, &process->thread);
+	resume = process->thread.runner != NULL;
+	for (;;) {
+		struct PROCESS_IMAGE64 *next;
+
+		status = resume ? resume_thread64(task, &process->thread) :
+			enter_user_mode64(process->memory->entry, process->thread.initial_rsp,
+				process->thread.initial_argc, process->thread.initial_argv, GDT64_USER_CODE,
+				GDT64_USER_DATA, &process->thread.saved_kernel_rsp);
+		/* Assembly returns to the runner's kernel stack with IRQs disabled.
+		 * The process and its image last until its other threads are gone;
+		 * each wakes this task as it parks.
+		 */
+		process->thread.exited = 1;
+		while (process->thread_count != 0) {
+			if (task_sleep_prepare64(task) != 0 || task_sleep_commit64(task) != 0) {
+				__builtin_trap();
+			}
+		}
+		next = process->exec_next;
+		if (process->exited || next == NULL) { break; }
+		process->exec_next = NULL;
+		platform_irq_restore64(irq);
+		status = process64_exec_commit64(next, NULL);
+		irq = platform_irq_save64();
+		/* Only a close refuses it now. */
+		if (status != 0) { process64_terminate_current(PROCESS64_EXIT_CLOSED, 15); break; }
+		resume = 0;
+	}
+	if (!process->exited) { process64_exit_current(status); }
+	detach_task64(task, &process->thread);
 	process->state = PROCESS_REAP64;
 	process_reparent64(process);
 	signal64_orphans(process);
 	tty64_session_end(process);
 	platform_irq_restore64(irq);
 	process_wake_parent64(1);
-	if (process->fork_task != NULL) {
+	collect_threads64();
+	if (process->thread.runner != NULL) {
 		/* Not left to collect: a pipe's other end may be waiting for it. */
 		process_files_close64(process, 0);
 		return 0;
@@ -858,25 +1021,129 @@ failed:
 	return status;
 }
 
-/* The child owns an independent scheduler stack. Only the collector may free
- * it, after this runner has detached and parked with IRQs still disabled.
+/* A forked process or a further thread owns an independent scheduler stack.
+ * Only the collector may free it, after this runner has detached and parked
+ * with IRQs still disabled.
  */
-static void fork_runner64(void)
+static void runner64(void)
 {
 	struct TASK64 *task = task_now64();
-	struct PROCESS64 *process = NULL;
+	struct PROCESS_THREAD64 *thread = NULL;
+	struct PROCESS64 *process;
 	uint64_t irq = platform_irq_save64();
 
-	for (size_t i = 0; i < PROCESS64_MAX - 1; i++) {
-		if (process_table[i].fork_task == task) { process = &process_table[i]; break; }
+	for (size_t i = 0; i < THREAD64_SLOTS && thread == NULL; i++) {
+		thread = process64_thread_slot64(i);
+		if (thread != NULL && thread->runner != task) { thread = NULL; }
 	}
-	platform_irq_restore64(irq);
-	if (process == NULL || process64_run_prepared(process) != 0) { __builtin_trap(); }
-	platform_irq_disable64();
-	process->reap_pending = 1;
+	if (thread == NULL) { __builtin_trap(); }
+	process = thread->process;
+	if (thread == &process->thread) {
+		platform_irq_restore64(irq);
+		if (process64_run_prepared(process) != 0) { __builtin_trap(); }
+		platform_irq_disable64();
+		process->reap_pending = 1;
+	} else {
+		attach_task64(task, thread);
+		if (!process64_ending64(thread)) { (void) resume_thread64(task, thread); }
+		thread->exited = 1;
+		detach_task64(task, thread);
+		thread->state = THREAD_DEAD64;
+		/* The first thread cannot run, nor free the process, before the sleep. */
+		process->thread_count--;
+		if (process->thread.task != NULL) { (void) task_run64(process->thread.task, -1, 0); }
+	}
 	(void) task_sleep64(task);
 	/* No caller may wake this detached runner; collect owns its task. */
 	__builtin_trap();
+}
+
+/* Give the thread an entry stack and a parked task that will run it. */
+static int prepare_runner64(struct PROCESS_THREAD64 *thread)
+{
+	int status = user_backing_alloc64(&thread->entry_storage, PROCESS64_ENTRY_STACK_SIZE);
+
+	if (status != 0) { return status; }
+	thread->runner = task_alloc64();
+	if (thread->runner == NULL) { return -11; }
+	status = user_backing_alloc64(&thread->runner_storage, TASK64_STACK_SIZE);
+	if (status == 0) {
+		status = task_set_entry64(thread->runner, runner64,
+			thread->runner_storage.kernel_address, thread->runner_storage.size);
+	}
+	/* task_kill owns the scheduler stack from this point, including retries. */
+	if (status == 0) { memzero(&thread->runner_storage, sizeof(thread->runner_storage)); }
+	return status;
+}
+
+int64_t process64_thread_user64(const void *frame, const void *fp, uintptr_t entry,
+	uintptr_t stack, uintptr_t tls, uintptr_t argument)
+{
+	struct PROCESS64 *process = process64_current();
+	struct PROCESS_THREAD64 *self = process64_current_thread(), *thread = NULL;
+	uint64_t irq;
+	int64_t tid;
+	int status;
+
+	if (process == NULL || process->memory->abi != UNIX64_ABI_VERSION) { return -38; }
+	if ((stack & 15) != 0 || (tls & 15) != 0) { return -22; }
+	if (stack < 16 || !process64_user_write_valid((void *) (stack - 16), 16) ||
+		!process64_user_write_valid((void *) tls, 16) ||
+		address_space_validate64(process->memory->space, entry, 1, USER_EXEC64) != 0) {
+		return -14;
+	}
+	collect_threads64();
+	irq = platform_irq_save64();
+	for (size_t i = 0; i < THREAD64_POOL && thread == NULL; i++) {
+		if (thread_pool64[i].state == THREAD_FREE64) { thread = &thread_pool64[i]; }
+	}
+	if (thread == NULL || process->thread_count + 1 >= PROCESS64_THREADS) {
+		platform_irq_restore64(irq);
+		return -11;
+	}
+	/* Counted from here on, so that the process waits for it. */
+	thread->state = THREAD_REAP64;
+	thread->process = process;
+	thread->tid = take_pid64();
+	tid = thread->tid;
+	process->thread_count++;
+	platform_irq_restore64(irq);
+	status = prepare_runner64(thread);
+	if (status != 0) {
+		int released = thread_release64(thread) == 0;
+
+		irq = platform_irq_save64();
+		if (released) { memzero(thread, sizeof(*thread)); }
+		else { thread->state = THREAD_DEAD64; }
+		process->thread_count--;
+		if (process->thread.task != NULL) { (void) task_run64(process->thread.task, -1, 0); }
+		platform_irq_restore64(irq);
+		return status;
+	}
+	platform_user_capture64(&thread->fork_context, frame, fp, 1);
+	platform_user_start64(&thread->fork_context, entry, stack, tls, argument);
+	thread->signals.blocked = self->signals.blocked;
+	irq = platform_irq_save64();
+	thread->state = THREAD_LIVE64;
+	/* It has never run, so there is room for it: see MAX_TASKS64_LV. */
+	if (task_run64(thread->runner, (int) self->task->level, (int) self->task->priority) != 0) {
+		__builtin_trap();
+	}
+	platform_irq_restore64(irq);
+	return tid;
+}
+
+void process64_thread_exit64(uintptr_t flag)
+{
+	const int32_t one = 1;
+
+	/* User mode is over for this thread, so whoever sees the flag may take
+	 * its stack and TLS away. A bad address only means nobody is told.
+	 */
+	if (flag != 0 && copy_to_user64((void *) flag, &one, sizeof(one)) == 0) {
+		(void) unix_futex_wake64(flag);
+	}
+	process64_current_thread()->exited = 1;
 }
 
 int64_t process64_fork_user64(const void *frame, const void *fp)
@@ -911,25 +1178,16 @@ int64_t process64_fork_user64(const void *frame, const void *fp)
 	status = address_space_query64(target->space, target->stack.base, &page);
 	if (status != 0) { goto failed; }
 	target->stack_backing = page.kernel_address;
-	status = user_backing_alloc64(&child->thread.entry_storage, PROCESS64_ENTRY_STACK_SIZE);
+	status = prepare_runner64(&child->thread);
 	if (status != 0) { goto failed; }
-	child->fork_task = task_alloc64();
-	if (child->fork_task == NULL) { status = -11; goto failed; }
-	status = user_backing_alloc64(&child->runner_storage, TASK64_STACK_SIZE);
-	if (status != 0) { goto failed; }
-	status = task_set_entry64(child->fork_task, fork_runner64,
-		child->runner_storage.kernel_address, child->runner_storage.size);
-	if (status != 0) { goto failed; }
-	/* task_kill owns the scheduler stack from this point, including retries. */
-	memzero(&child->runner_storage, sizeof(child->runner_storage));
 	status = process_file_inherit64(parent, child);
 	if (status != 0) { goto failed; }
 	irq = platform_irq_save64();
 	if (console64_close_requested(parent->console)) { status = -4; }
 	else {
 		child->state = PROCESS_READY64;
-		status = task_run64(child->fork_task, (int) parent->thread.task->level,
-			(int) parent->thread.task->priority);
+		status = task_run64(child->thread.runner, (int) task_now64()->level,
+			(int) task_now64()->priority);
 	}
 	if (status == 0) { child->started = 1; }
 	pid = child->pid;
@@ -974,21 +1232,19 @@ int process64_wait_on64(const void *channel)
 
 int process64_wait_time64(const void *channel, uint64_t ticks)
 {
-	struct PROCESS64 *process = process64_current();
+	struct PROCESS_THREAD64 *thread = process64_current_thread();
 	struct TASK64 *task = task_now64();
 	int status;
 
-	if (process == NULL || channel == NULL) { return -22; }
-	if (console64_close_requested(process->console) || process64_signal_pending64(process)) {
-		return -4;
-	}
+	if (thread == NULL || channel == NULL) { return -22; }
+	if (process64_interrupted64(thread)) { return -4; }
 	/* IRQs stay off from the caller's check to the switch: no lost wake. */
-	process->channel_start = unix_ticks64();
-	process->channel_ticks = ticks;
-	process->channel = channel;
+	thread->channel_start = unix_ticks64();
+	thread->channel_ticks = ticks;
+	thread->channel = channel;
 	status = task_sleep_prepare64(task);
 	if (status == 0) { status = task_sleep_commit64(task); }
-	process->channel = NULL;
+	thread->channel = NULL;
 	return status;
 }
 
@@ -1001,15 +1257,15 @@ void process64_wake_on64(const void *channel)
 {
 	uint64_t irq = platform_irq_save64();
 
-	for (size_t i = 0; i < PROCESS64_MAX - 1; i++) {
-		struct PROCESS64 *process = &process_table[i];
+	for (size_t i = 0; i < THREAD64_SLOTS; i++) {
+		struct PROCESS_THREAD64 *thread = process64_thread_slot64(i);
 
 		/* NOTE: pollers wake for every event and look again; with this few
-		 * processes that beats keeping a list for each.
+		 * threads that beats keeping a list for each.
 		 */
-		if ((process->channel == channel || process->channel == process_table) &&
-			process->thread.task != NULL) {
-			(void) task_run64(process->thread.task, -1, 0);
+		if (thread != NULL && thread->task != NULL &&
+			(thread->channel == channel || thread->channel == process_table)) {
+			(void) task_run64(thread->task, -1, 0);
 		}
 	}
 	platform_irq_restore64(irq);
@@ -1019,15 +1275,17 @@ void process64_wake_tick64(void)
 {
 	uint64_t irq = platform_irq_save64();
 
-	for (size_t i = 0; i < PROCESS64_MAX - 1; i++) {
-		struct PROCESS64 *process = &process_table[i];
+	for (size_t i = 0; i < THREAD64_SLOTS; i++) {
+		struct PROCESS_THREAD64 *thread = process64_thread_slot64(i);
 
-		if (process->state != PROCESS_RUNNING64 || process->thread.task == NULL) { continue; }
-		if ((process64_signal_pending64(process) && !process->stopped) ||
-			(process->channel != NULL && process->channel_ticks != 0 &&
-			unix_ticks64() - process->channel_start >= process->channel_ticks) ||
-			(process->fork_task != NULL && console64_close_requested(process->console))) {
-			(void) task_run64(process->thread.task, -1, 0);
+		/* An exited thread waits in the kernel for others, not for these. */
+		if (thread == NULL || thread->task == NULL || thread->exited) { continue; }
+		if ((process64_signal_pending64(thread) && !thread->process->stopped) ||
+			process64_ending64(thread) ||
+			(thread->channel != NULL && thread->channel_ticks != 0 &&
+			unix_ticks64() - thread->channel_start >= thread->channel_ticks) ||
+			(thread->runner != NULL && console64_close_requested(thread->process->console))) {
+			(void) task_run64(thread->task, -1, 0);
 		}
 	}
 	platform_irq_restore64(irq);
