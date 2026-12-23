@@ -24,7 +24,8 @@ class LibcConsole(ProcessConsole):
             raise AssertionError(f"libc probe failed; see {self.log_path}")
 
 
-def build_probe(folder: Path, architecture: str, sysroot: Path) -> tuple[Path, Path]:
+def build_probe(folder: Path, architecture: str,
+                sysroot: Path) -> tuple[Path, Path, Path]:
     prefix = "x86_64-elf" if architecture == "x86_64" else "aarch64-none-elf"
     lib = sysroot / "usr/lib"
     compiler = prefix + "-gcc"
@@ -32,6 +33,7 @@ def build_probe(folder: Path, architecture: str, sysroot: Path) -> tuple[Path, P
         [compiler, f"-print-file-name={name}.o"], text=True).strip()
         for name in ("crtbegin", "crtend")}
     probe, launcher = folder / f"{architecture}-libc.elf", folder / f"{architecture}-launch.elf"
+    threads = folder / f"{architecture}-pthread.elf"
     compiler_include = subprocess.check_output(
         [compiler, "-print-file-name=include"], text=True).strip()
     common = [compiler, "-D__mowkow__", "-D_GNU_SOURCE", "-std=c11", "-O2",
@@ -41,13 +43,15 @@ def build_probe(folder: Path, architecture: str, sysroot: Path) -> tuple[Path, P
               "-Wl,-z,noexecstack",
               "-Wall", "-Wextra", "-Werror"]
     common += ["-mno-red-zone"] if architecture == "x86_64" else ["-mno-outline-atomics"]
-    subprocess.run(common + ["-Wl,-T," + str(lib / "unix64.ld"), str(lib / "crt1.o"),
-                            compiler_objects["crtbegin"],
-                            str(ROOT / "64bit/tests/unix_libc_probe64.c"),
-                            str(ROOT / "64bit/tests/unix_signal_return64.S"), f"-L{lib}",
-                            "-Wl,--start-group", "-lc", "-lgcc",
-                            "-Wl,--end-group", compiler_objects["crtend"], "-o", str(probe)],
-                   check=True, timeout=60)
+    for output, sources in ((probe, ("unix_libc_probe64.c", "unix_signal_return64.S")),
+                            (threads, ("unix_pthread_probe64.c",))):
+        subprocess.run(common + ["-Wl,-T," + str(lib / "unix64.ld"), str(lib / "crt1.o"),
+                                compiler_objects["crtbegin"],
+                                *(str(ROOT / "64bit/tests" / source) for source in sources),
+                                f"-L{lib}", "-Wl,--start-group", "-lc", "-lgcc",
+                                "-Wl,--end-group", compiler_objects["crtend"],
+                                "-o", str(output)],
+                       check=True, timeout=60)
     subprocess.run(common + ["-DEXEC_LAUNCHER64", "-Wl,-T," +
                             str(ROOT / "64bit/app64/app64.ld"),
                             str(ROOT / "64bit/tests/unix_exec_entry64.S"),
@@ -59,16 +63,31 @@ def build_probe(folder: Path, architecture: str, sysroot: Path) -> tuple[Path, P
         raise AssertionError("expected a static ELF with TLS and no dynamic loader")
     if subprocess.check_output([prefix + "-nm", "-u", str(probe)], text=True).strip():
         raise AssertionError("undefined symbols in static probe")
-    return probe, launcher
+    return probe, launcher, threads
 
 
-def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str) -> None:
+def run_threads(console: LibcConsole) -> None:
+    before = len(console.text())
+    console.type("libclaunch threads")
+    console._send(["ret"])
+    for part in ("lifetimes", "mutexes", "conditions", "semaphores", "readers", "keys",
+                 "processes", "memory", "PASS"):
+        console.wait_seen(before, f"libc: PTHREAD {part}\n", 60)
+    console.wait_seen(before, "종료 코드: 0\n", 20)
+    # The thread that ran out of stack, in a child.
+    if console.text()[before:].count("USER EXCEPTION") != 1:
+        raise AssertionError(console.text()[before:])
+    print("pthread lifetimes, synchronization, keys, signals, fork, exit, malloc: PASS")
+
+
+def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str, part: str) -> None:
     with tempfile.TemporaryDirectory(prefix="unix-libc64-") as temporary:
         folder = Path(temporary)
-        probe, launcher = build_probe(folder, "x86_64", sysroot)
+        probe, launcher, threads = build_probe(folder, "x86_64", sysroot)
         # Preserve the exact executable beside serial diagnostics for addr2line.
         Path(log).resolve().parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(probe, str(Path(log).resolve()) + ".elf")
+        shutil.copyfile(threads if part == "threads" else probe,
+                        str(Path(log).resolve()) + ".elf")
         if aarch64 is not None:
             build_probe(folder, "aarch64", aarch64)
         data = folder / "input.txt"
@@ -77,6 +96,7 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str) -> None:
         (tree / "dir").mkdir(parents=True)
         (tree / "bin").mkdir()
         shutil.copyfile(probe, tree / "bin" / "libcprobe")
+        shutil.copyfile(threads, tree / "bin" / "pthreadprobe")
         (tree / "hello.txt").write_bytes(b"hello\n")
         (tree / "dir" / "note.txt").write_bytes(b"ext2\n")
         image = folder / "disk.img"
@@ -88,6 +108,10 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str) -> None:
                         [f"libclaunch={launcher}", f"libcprobe={probe}", f"libc.txt={data}"],
                         ext2_root=tree)
         with LibcConsole(str(image), ahci, log) as console:
+            if part != "main":
+                run_threads(console)
+            if part == "threads":
+                return
             console.setup_windows()
             before = len(console.text())
             for index in range(2):
@@ -142,9 +166,10 @@ def main() -> None:
     parser.add_argument("--sysroot", type=Path, required=True)
     parser.add_argument("--aarch64-sysroot", type=Path)
     parser.add_argument("--ahci", action="store_true")
+    parser.add_argument("--part", choices=("all", "main", "threads"), default="all")
     parser.add_argument("--log", default="/tmp/mowkow-unix-libc64.log")
     args = parser.parse_args()
-    run(args.sysroot.resolve(), args.aarch64_sysroot, args.ahci, args.log)
+    run(args.sysroot.resolve(), args.aarch64_sysroot, args.ahci, args.log, args.part)
 
 
 if __name__ == "__main__":
