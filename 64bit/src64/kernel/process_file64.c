@@ -126,19 +126,32 @@ int process_file_open_path64(struct PROCESS64 *process, const char *path,
 	return open_checked64(process, path, flags, mode, cloexec, newfd, vfs_open_path64);
 }
 
+int process_file_open_private64(struct PROCESS64 *process, struct UNIX_FILE64 *file,
+	const char *path, unsigned int flags)
+{
+	if (process == NULL || path == NULL) { return -22; }
+	*file = (struct UNIX_FILE64) {
+		.references = 1, .ops = &fat_ops64,
+		.flags = flags & FILE_WRITING64 ? PROCESS_FILE_WRITE64 : PROCESS_FILE_READ64,
+	};
+	return vfs_open_path64(process->cwd, file, path, flags);
+}
+
+void process_file_close_private64(struct UNIX_FILE64 *file)
+{
+	if (file->node != NULL) { vfs_node_put64(file->node); }
+	file->node = NULL;
+}
+
 int process_file_truncate_path64(struct PROCESS64 *process, const char *path,
 	int64_t size)
 {
-	struct UNIX_FILE64 file = {
-		.references = 1, .flags = PROCESS_FILE_WRITE64, .ops = &fat_ops64,
-	};
-	int status;
+	struct UNIX_FILE64 file;
+	int status = process_file_open_private64(process, &file, path, FILE_WRITING64);
 
-	if (process == NULL || path == NULL) { return -22; }
-	status = vfs_open_path64(process->cwd, &file, path, FILE_WRITING64);
 	if (status != 0) { return status; }
 	status = file.ops->truncate != NULL ? file.ops->truncate(&file, size) : -22;
-	if (file.node != NULL) { vfs_node_put64(file.node); }
+	process_file_close_private64(&file);
 	return status;
 }
 
