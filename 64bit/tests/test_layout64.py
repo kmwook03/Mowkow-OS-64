@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -266,6 +267,8 @@ class Fat32LayoutTest(unittest.TestCase):
             (source / "bin" / "tool").write_bytes(b"x")
             (source / "dir" / "note.txt").write_bytes(b"ext2\n")
             image = Path(directory) / "ext2.img"
+            # The first build reads the files, whose access times must not matter.
+            time.sleep(1.1)
             image.write_bytes(BUILDER.ext2_partition(source))
             self.assertEqual(image.stat().st_size, 65536 * 512)
             features = subprocess.run(["dumpe2fs", "-h", str(image)], capture_output=True,
