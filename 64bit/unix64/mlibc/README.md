@@ -31,13 +31,16 @@ PYTHONDONTWRITEBYTECODE=1 make test64-unix-libc-ahci \
 이 선택적 외부 libc 빌드를 자동 실행하지 않는다. libc probe도 disposable image에만
 설치한다. AArch64 probe는 cross-link만 검사하며 Pi 5 실행 결과를 뜻하지 않는다.
 
-네 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
+다섯 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
 오류 판정을 고친다. `0001-bare-metal-fast-types.patch`는 `__mowkow__`에서
 bare-metal GCC의 fast integer types와 libc 정의를 맞춘다.
 `0002-path-truncate.patch`는 6.3.1에서 abort하던 `truncate()`를 weak
 `sys_truncate` hook으로 연결한다. `0003-nanosleep-remaining.patch`는 EINTR 때
 `nanosleep()`이 남은 시간을 돌려주게 한다. `0004-pty.patch`는 `TIOCNOTTY`를 더하고
-`forkpty()`의 자식이 master를 닫게 하여 끊김이 전달되게 한다. 버전·패치를 임의로
+`forkpty()`의 자식이 master를 닫게 하여 끊김이 전달되게 한다. `0005-threads.patch`는
+join·detach 뒤의 스택·TCB 회수, 스레드 생성 실패의 EAGAIN, 마지막 스레드의 `exit(0)`,
+시간 제한 mutex·semaphore, 유실되던 동시 `sem_post`, 남의 mutex를 풀던 unlock, 프로세스
+전체의 atfork 목록, 자기 스레드로 가는 `raise()`, 메모리 부족 때의 NULL을 다룬다. 버전·패치를 임의로
 갱신하거나 최신 mlibc sysdeps 인터페이스를 이 6.3.1 포트에 섞지 않는다.
 
 지원 범위는 단일 실행 흐름의 startup/exit, TLS/errno, allocation, console stdio,
@@ -52,8 +55,13 @@ SA_ONSTACK은 ENOTSUP이며 `longjmp`로 handler를 벗어날 수 있다.
 poll·select·pselect(최대 32개, 10 ms 단위로 올림)와 sleep·nanosleep·usleep을
 제공한다. CLOCK_REALTIME은 부팅 때 읽은 RTC(UTC) 기준이며 설정할 수 없고, Pi 5에서는
 1970년부터 센다. alarm·setitimer·getitimer는 ITIMER_REAL만 있다. 정지·재개는 남은 시간을 바꾸지 않는다. POLLPRI는 생기지 않는다.
-SIGCANCEL의 sigaction은 ENOSYS로 upstream의 cancellation opt-out을 선택한다. pthread,
-mmap/munmap, 일반 VFS를 제공하지 않는다. 내부 signal 32의
+SIGCANCEL의 sigaction은 ENOSYS로 upstream의 cancellation opt-out을 선택한다.
+pthread의 create·join·detach·exit·once·key·mutex·cond·rwlock과 이름 없는 semaphore를
+제공한다. 프로세스당 스레드는 16개, 기본 스택은 256 KiB와 guard 1페이지이며 즉시 할당한다.
+detach된 스레드의 메모리는 다음 `pthread_create()`가 회수한다. robust·PI·pshared 동기화
+객체는 init이 ENOTSUP(semaphore는 ENOSYS)이다. 여러 스레드인 프로세스에서 fork한 자식은
+다른 스레드가 쥔 libc 잠금을 물려받을 수 있어 exec 전까지 async-signal-safe 함수만
+써야 한다. mmap은 익명 매핑만 있고 파일 매핑은 ENODEV다. 내부 signal 32의
 등록·전달·커널 snapshot 복귀는 raw UAPI로 검증하며 libc cancellation과 구분한다.
 stdio는 창마다 하나인 터미널의 OFD다. posix_openpt·grantpt·unlockpt·ptsname·openpty·
 forkpty·login_tty로 가상 터미널을 만든다. 터미널을 열어도 세션의 제어 터미널이
@@ -61,4 +69,4 @@ forkpty·login_tty로 가상 터미널을 만든다. 터미널을 열어도 세�
 tcgetpgrp·tcsetpgrp·tcgetsid, TIOCGWINSZ·TIOCSWINSZ, ttyname(창은 `/dev/tty`, 가상 터미널은 `/dev/pts/N`)을
 제공한다. tcsendbreak은 upstream에서 abort한다. `dup()`·`dup2()`로 복제·리다이렉션할 수 있다. F_SETFL은 O_APPEND·O_NONBLOCK만
 바꾼다.
-8-MiB arena는 image 전체 수명에 매핑되며 free는 재사용을 뜻한다.
+malloc은 익명 mmap을 쓰며 프로세스의 매핑 합계 64 MiB를 넘으면 NULL과 ENOMEM이다.

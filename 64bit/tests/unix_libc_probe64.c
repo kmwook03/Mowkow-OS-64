@@ -15,7 +15,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
@@ -252,10 +251,12 @@ static void clocks64(void)
 	printf("libc %d: TIME %ld\n", identifier, (long) now.tv_sec);
 	REQUIRE(clock_getres(CLOCK_REALTIME, &resolution) == 0 && resolution.tv_nsec == 10000000);
 	REQUIRE(sigemptyset(&action.sa_mask) == 0 && sigaction(SIGALRM, &action, NULL) == 0);
-	REQUIRE(alarm(5) == 0 && alarm(1) == 5);
 	REQUIRE(clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+	REQUIRE(alarm(5) == 0 && alarm(1) == 5);
 	caught64 = 0;
-	REQUIRE(sleep(3) == 1 && caught64 == SIGALRM && elapsed64(&start) >= 1000);
+	/* The other window may have run between the two calls. */
+	status = (int) sleep(3);
+	REQUIRE((status == 1 || status == 2) && caught64 == SIGALRM && elapsed64(&start) >= 1000);
 	REQUIRE(alarm(0) == 0);
 	REQUIRE(clock_gettime(CLOCK_MONOTONIC, &start) == 0);
 	REQUIRE(setitimer(ITIMER_REAL, &often, NULL) == 0);
@@ -502,8 +503,6 @@ int main(int argc, char **argv)
 	errno = 0;
 	REQUIRE(open("absent", O_RDONLY) == -1 && errno == ENOENT);
 	REQUIRE(write(-1, "x", 1) == -1 && errno == EBADF);
-	REQUIRE(mmap(NULL, 4096, PROT_READ | PROT_WRITE,
-		MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED && errno == ENOSYS);
 	fd = open("libc.txt", O_RDONLY | O_CLOEXEC);
 	REQUIRE(fd >= 3);
 	REQUIRE(read(fd, buffer, sizeof(buffer)) == 11 && memcmp(buffer, "libc-input\n", 11) == 0);

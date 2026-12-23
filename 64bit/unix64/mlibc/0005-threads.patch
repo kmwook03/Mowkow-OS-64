@@ -1,0 +1,818 @@
+--- a/options/ansi/generic/signal.cpp
++++ b/options/ansi/generic/signal.cpp
+@@ -4,7 +4,8 @@
+ #include <signal.h>
+ 
+ #include <mlibc/debug.hpp>
+-#include <mlibc/ansi-sysdeps.hpp>
++#include <mlibc/all-sysdeps.hpp>
++#include <mlibc/tid.hpp>
+ 
+ __sighandler signal(int sn, __sighandler handler) {
+ 	struct sigaction sa;
+@@ -24,7 +25,10 @@ int raise(int sig) {
+ 	MLIBC_CHECK_OR_ENOSYS(mlibc::sys_getpid && mlibc::sys_kill, -1);
+ 	pid_t pid = mlibc::sys_getpid();
+ 
+-	if (int e = mlibc::sys_kill(pid, sig)) {
++	// The handler must have run in this thread before raise() returns.
++	int e = mlibc::sys_tgkill ? mlibc::sys_tgkill(pid, mlibc::this_tid(), sig)
++			: mlibc::sys_kill(pid, sig);
++	if (e) {
+ 		errno = e;
+ 		return -1;
+ 	}
+--- a/options/ansi/generic/stdlib.cpp
++++ b/options/ansi/generic/stdlib.cpp
+@@ -144,7 +144,7 @@ void *calloc(size_t count, size_t size) {
+ 	// we want to ensure that count*size > SIZE_MAX doesn't happen
+ 	// to prevent overflowing, we divide both sides of the inequality by size and check with that
+ 	if(size && count > (SIZE_MAX / size)) {
+-		errno = EINVAL;
++		errno = ENOMEM;
+ 		return nullptr;
+ 	}
+ 
+@@ -486,7 +486,10 @@ void free(void *ptr) {
+ }
+ 
+ void *malloc(size_t size) {
+-	auto nptr = getAllocator().allocate(size);
++	// The pool rounds sizes up without looking for an overflow.
++	auto nptr = size <= PTRDIFF_MAX ? getAllocator().allocate(size) : nullptr;
++	if (!nptr)
++		errno = ENOMEM;
+ 	// TODO: Print PID only if POSIX option is enabled.
+ 	if (mlibc::globalConfig().debugMalloc)
+ 		mlibc::infoLogger() << "mlibc (PID ?): malloc() returns "
+@@ -495,7 +498,9 @@ void *malloc(size_t size) {
+ }
+ 
+ void *realloc(void *ptr, size_t size) {
+-	auto nptr = getAllocator().reallocate(ptr, size);
++	auto nptr = size <= PTRDIFF_MAX ? getAllocator().reallocate(ptr, size) : nullptr;
++	if (!nptr && size)
++		errno = ENOMEM;
+ 	// TODO: Print PID only if POSIX option is enabled.
+ 	if (mlibc::globalConfig().debugMalloc)
+ 		mlibc::infoLogger() << "mlibc (PID ?): realloc() on "
+@@ -508,7 +513,8 @@ int posix_memalign(void **out, size_t align, size_t size) {
+ 		return EINVAL;
+ 	if(align & (align - 1)) // Make sure that align is a power of two.
+ 		return EINVAL;
+-	auto p = getAllocator().allocate(frg::max(align, size));
++	auto p = frg::max(align, size) <= PTRDIFF_MAX ?
++			getAllocator().allocate(frg::max(align, size)) : nullptr;
+ 	if(!p)
+ 		return ENOMEM;
+ 	// Hope that the alignment was respected. This works on the current allocator.
+--- a/options/internal/generic/allocator.cpp
++++ b/options/internal/generic/allocator.cpp
+@@ -28,7 +28,9 @@ MemoryAllocator &getAllocator() {
+ 
+ uintptr_t VirtualAllocator::map(size_t length) {
+ 	void *ptr;
+-	__ensure(!mlibc::sys_anon_allocate(length, &ptr));
++	// The pool turns this into a null pointer for its caller.
++	if (mlibc::sys_anon_allocate(length, &ptr))
++		return 0;
+ 	return (uintptr_t)ptr;
+ }
+ 
+--- a/options/internal/generic/threads.cpp
++++ b/options/internal/generic/threads.cpp
+@@ -8,11 +8,60 @@
+ #include <mlibc/tcb.hpp>
+ 
+ extern "C" Tcb *__rtld_allocateTcb();
++extern "C" void __rtld_freeTcb(Tcb *tcb);
+ 
+ namespace mlibc {
+ 
++FutexLock thread_list_lock;
++Tcb::AtforkHandler *atfork_begin;
++Tcb::AtforkHandler *atfork_end;
++int live_threads = 1;
++
++namespace {
++
++Tcb *detached_threads;
++
++// The thread has exited: the kernel sets didExit once it has left the stack and the TCB.
++void thread_free(Tcb *tcb) {
++	// Only stacks from sys_prepare_stack() have a guard.
++	if (tcb->guardSize)
++		mlibc::sys_vm_unmap(static_cast<char *>(tcb->stackAddr) - tcb->guardSize,
++				tcb->stackSize + tcb->guardSize);
++	__rtld_freeTcb(tcb);
++}
++
++void free_detached() {
++	thread_list_lock.lock();
++	Tcb *dead = nullptr;
++	for (auto link = &detached_threads; *link;) {
++		auto tcb = *link;
++		if (__atomic_load_n(&tcb->didExit, __ATOMIC_ACQUIRE)) {
++			*link = tcb->nextDetached;
++			tcb->nextDetached = dead;
++			dead = tcb;
++		} else {
++			link = &tcb->nextDetached;
++		}
++	}
++	thread_list_lock.unlock();
++
++	while (dead) {
++		auto next = dead->nextDetached;
++		thread_free(dead);
++		dead = next;
++	}
++}
++
++void add_detached(Tcb *tcb) {
++	thread_list_lock.lock();
++	tcb->nextDetached = detached_threads;
++	detached_threads = tcb;
++	thread_list_lock.unlock();
++}
++
++} // namespace
++
+ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct __mlibc_threadattr *__restrict attrp, void *entry, void *__restrict user_arg, bool returns_int) {
+-	auto new_tcb = __rtld_allocateTcb();
+ 	pid_t tid;
+ 	struct __mlibc_threadattr attr = {};
+ 	if (!attrp)
+@@ -29,28 +78,39 @@ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct _
+ 	// when the stack is allocated. Currently this isn't propagated to the TCB,
+ 	// but it should be.
+ 	void *stack = attr.__mlibc_stackaddr;
+-	if (!mlibc::sys_prepare_stack) {
++	if (!mlibc::sys_prepare_stack || !mlibc::sys_clone) {
+ 		MLIBC_MISSING_SYSDEP();
+ 		return ENOSYS;
+ 	}
++	free_detached();
++	auto new_tcb = __rtld_allocateTcb();
+ 	int ret = mlibc::sys_prepare_stack(&stack, entry,
+ 			user_arg, new_tcb, &attr.__mlibc_stacksize, &attr.__mlibc_guardsize, &new_tcb->stackAddr);
+-	if (ret)
++	if (ret) {
++		__rtld_freeTcb(new_tcb);
+ 		return ret;
+-
+-	if (!mlibc::sys_clone) {
+-		MLIBC_MISSING_SYSDEP();
+-		return ENOSYS;
+ 	}
++
+ 	new_tcb->stackSize = attr.__mlibc_stacksize;
+ 	new_tcb->guardSize = attr.__mlibc_guardsize;
+ 	new_tcb->returnValueType = (returns_int) ? TcbThreadReturnValue::Integer : TcbThreadReturnValue::Pointer;
+ 	new_tcb->isJoinable = (attr.__mlibc_detachstate == __MLIBC_THREAD_CREATE_JOINABLE);
+-	mlibc::sys_clone(new_tcb, &tid, stack);
++	bool detached = !new_tcb->isJoinable;
++	__atomic_fetch_add(&live_threads, 1, __ATOMIC_RELAXED);
++	ret = mlibc::sys_clone(new_tcb, &tid, stack);
++	if (ret) {
++		__atomic_fetch_sub(&live_threads, 1, __ATOMIC_RELAXED);
++		thread_free(new_tcb);
++		return ret;
++	}
+ 	*thread = reinterpret_cast<struct __mlibc_thread_data *>(new_tcb);
+ 
+-	__atomic_store_n(&new_tcb->tid, tid, __ATOMIC_RELAXED);
++	// The thread waits for this. Afterwards it may exit and be joined at any time, so
++	// a detached one goes on the list last.
++	__atomic_store_n(&new_tcb->tid, tid, __ATOMIC_RELEASE);
+ 	mlibc::sys_futex_wake(&new_tcb->tid);
++	if (detached)
++		add_detached(new_tcb);
+ 
+ 	return 0;
+ }
+@@ -58,12 +118,13 @@ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct _
+ int thread_join(struct __mlibc_thread_data *thread, void *ret) {
+ 	auto tcb = reinterpret_cast<Tcb *>(thread);
+ 
+-	if(!tcb->isJoinable) {
+-		mlibc::infoLogger() << "mlibc: pthread_join() called on a detached thread" << frg::endlog;
+-		return EINVAL;
+-	}
++	if (tcb == mlibc::get_current_tcb())
++		return EDEADLK;
+ 
+-	if (!__atomic_load_n(&tcb->isJoinable, __ATOMIC_ACQUIRE))
++	// Only one thread may join, or detach.
++	int expected = 1;
++	if (!__atomic_compare_exchange_n(&tcb->isJoinable, &expected, 0, false,
++			__ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+ 		return EINVAL;
+ 
+ 	while (!__atomic_load_n(&tcb->didExit, __ATOMIC_ACQUIRE)) {
+@@ -75,12 +136,45 @@ int thread_join(struct __mlibc_thread_data *thread, void *ret) {
+ 	else if(ret && tcb->returnValueType == TcbThreadReturnValue::Integer)
+ 		*reinterpret_cast<int *>(ret) = tcb->returnValue.intVal;
+ 
+-	// FIXME: destroy tcb here, currently we leak it
++	thread_free(tcb);
++
++	return 0;
++}
++
++int thread_detach(struct __mlibc_thread_data *thread) {
++	auto tcb = reinterpret_cast<Tcb *>(thread);
++	int expected = 1;
++	if (!__atomic_compare_exchange_n(&tcb->isJoinable, &expected, 0, false,
++			__ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
++		return EINVAL;
+ 
++	add_detached(tcb);
+ 	return 0;
+ }
+ 
+-static constexpr size_t default_stacksize = 0x200000;
++int time_until(int clock, const struct timespec *abstime, struct timespec *left) {
++	constexpr long nanos_per_second = 1'000'000'000;
++	struct timespec now;
++
++	if (abstime->tv_nsec < 0 || abstime->tv_nsec >= nanos_per_second)
++		return EINVAL;
++	if (int e = mlibc::sys_clock_get(clock, &now.tv_sec, &now.tv_nsec); e)
++		return e;
++	if (abstime->tv_sec < now.tv_sec
++			|| (abstime->tv_sec == now.tv_sec && abstime->tv_nsec <= now.tv_nsec))
++		return ETIMEDOUT;
++
++	left->tv_sec = abstime->tv_sec - now.tv_sec;
++	left->tv_nsec = abstime->tv_nsec - now.tv_nsec;
++	if (left->tv_nsec < 0) {
++		left->tv_nsec += nanos_per_second;
++		left->tv_sec--;
++	}
++	return 0;
++}
++
++// Stacks are committed at once.
++static constexpr size_t default_stacksize = 0x40000;
+ static constexpr size_t default_guardsize = 4096;
+ 
+ int thread_attr_init(struct __mlibc_threadattr *attr) {
+@@ -119,19 +213,22 @@ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex,
+ 	}
+ 
+ 	// TODO: Other values aren't supported yet.
+-	__ensure(robust == __MLIBC_THREAD_MUTEX_STALLED);
+-	__ensure(protocol == __MLIBC_THREAD_PRIO_NONE);
+-	__ensure(pshared == __MLIBC_THREAD_PROCESS_PRIVATE);
++	if (robust != __MLIBC_THREAD_MUTEX_STALLED || protocol != __MLIBC_THREAD_PRIO_NONE
++			|| pshared != __MLIBC_THREAD_PROCESS_PRIVATE)
++		return ENOTSUP;
+ 
+ 	return 0;
+ }
+ 
+ int thread_mutex_destroy(struct __mlibc_mutex *mutex) {
+-	__ensure(!mutex->__mlibc_state);
+-	return 0;
++	return __atomic_load_n(&mutex->__mlibc_state, __ATOMIC_RELAXED) ? EBUSY : 0;
+ }
+ 
+ int thread_mutex_lock(struct __mlibc_mutex *mutex) {
++	return thread_mutex_timedlock(mutex, nullptr);
++}
++
++int thread_mutex_timedlock(struct __mlibc_mutex *mutex, const struct timespec *abstime) {
+ 	unsigned int this_tid = mlibc::this_tid();
+ 	unsigned int expected = 0;
+ 	while(true) {
+@@ -145,26 +242,28 @@ int thread_mutex_lock(struct __mlibc_mutex *mutex) {
+ 			}
+ 		}else{
+ 			// If this (recursive) mutex is already owned by us, increment the recursion level.
+-			if((expected & mutex_owner_mask) == this_tid) {
+-				if(!(mutex->__mlibc_flags & mutexRecursive)) {
+-					if (mutex->__mlibc_flags & mutexErrorCheck)
+-						return EDEADLK;
+-					else
+-						mlibc::panicLogger() << "mlibc: pthread_mutex deadlock detected!"
+-							<< frg::endlog;
+-				}
++			// A normal one deadlocks, as POSIX demands, until the time is up.
++			if((expected & mutex_owner_mask) == this_tid && mutex->__mlibc_flags) {
++				if(mutex->__mlibc_flags & mutexErrorCheck)
++					return EDEADLK;
+ 				++mutex->__mlibc_recursion;
+ 				return 0;
+ 			}
+ 
+ 			// Wait on the futex if the waiters flag is set.
+ 			if(expected & mutex_waiters_bit) {
+-				int e = mlibc::sys_futex_wait((int *)&mutex->__mlibc_state, expected, nullptr);
++				struct timespec left;
++				if (abstime)
++					if (int e = time_until(CLOCK_REALTIME, abstime, &left); e)
++						return e;
++				int e = mlibc::sys_futex_wait((int *)&mutex->__mlibc_state, expected,
++						abstime ? &left : nullptr);
+ 
+ 				// If the wait returns EAGAIN, that means that the mutex_waiters_bit was just unset by
+ 				// some other thread. In this case, we should loop back around.
+ 				// Also do so in case of a signal being caught.
+-				if (e && e != EAGAIN && e != EINTR)
++				// Once the time is up the next round notices.
++				if (e && e != EAGAIN && e != EINTR && e != ETIMEDOUT)
+ 					mlibc::panicLogger() << "sys_futex_wait() failed with error code " << e << frg::endlog;
+ 
+ 				// Opportunistically try to take the lock after we wake up.
+@@ -181,26 +280,22 @@ int thread_mutex_lock(struct __mlibc_mutex *mutex) {
+ }
+ 
+ int thread_mutex_unlock(struct __mlibc_mutex *mutex) {
++	unsigned int this_tid = mlibc::this_tid();
++	if (mutex->__mlibc_flags && (__atomic_load_n(&mutex->__mlibc_state, __ATOMIC_RELAXED)
++			& mutex_owner_mask) != this_tid)
++		return EPERM;
++
+ 	// Decrement the recursion level and unlock if we hit zero.
+ 	__ensure(mutex->__mlibc_recursion);
+ 	if(--mutex->__mlibc_recursion)
+ 		return 0;
+ 
+-	auto flags = mutex->__mlibc_flags;
+-
+ 	// Reset the mutex to the unlocked state.
+ 	auto state = __atomic_exchange_n(&mutex->__mlibc_state, 0, __ATOMIC_RELEASE);
+ 
+ 	// After this point the mutex is unlocked, and therefore we cannot access its contents as it
+ 	// may have been destroyed by another thread.
+ 
+-	unsigned int this_tid = mlibc::this_tid();
+-	if ((flags & mutexErrorCheck) && (state & mutex_owner_mask) != this_tid)
+-		return EPERM;
+-
+-	if ((flags & mutexErrorCheck) && !(state & mutex_owner_mask))
+-		return EINVAL;
+-
+ 	__ensure((state & mutex_owner_mask) == this_tid);
+ 
+ 	if(state & mutex_waiters_bit) {
+@@ -244,6 +339,9 @@ int thread_cond_init(struct __mlibc_cond *__restrict cond, const struct __mlibc_
+ 	auto clock = attr ? attr->__mlibc_clock : CLOCK_REALTIME;
+ 	auto pshared = attr ? attr->__mlibc_pshared : __MLIBC_THREAD_PROCESS_PRIVATE;
+ 
++	if (pshared != __MLIBC_THREAD_PROCESS_PRIVATE)
++		return ENOTSUP;
++
+ 	cond->__mlibc_clock = clock;
+ 	cond->__mlibc_flags = pshared;
+ 
+@@ -269,49 +367,20 @@ int thread_cond_timedwait(struct __mlibc_cond *__restrict cond, __mlibc_mutex *_
+ 	// TODO: pshared isn't supported yet.
+ 	__ensure(cond->__mlibc_flags == 0);
+ 
+-	constexpr long nanos_per_second = 1'000'000'000;
+-	if (abstime && (abstime->tv_nsec < 0 || abstime->tv_nsec >= nanos_per_second))
+-		return EINVAL;
+-
+ 	auto seq = __atomic_load_n(&cond->__mlibc_seq, __ATOMIC_ACQUIRE);
+ 
+ 	// TODO: handle locking errors and cancellation properly.
+ 	while (true) {
+-		if (thread_mutex_unlock(mutex))
+-			__ensure(!"Failed to unlock the mutex");
+-
+-		int e;
+-		if (abstime) {
+-			// Adjust for the fact that sys_futex_wait accepts a *timeout*, but
+-			// pthread_cond_timedwait accepts an *absolute time*.
+-			// Note: mlibc::sys_clock_get is available unconditionally.
+-			struct timespec now;
+-			if (mlibc::sys_clock_get(cond->__mlibc_clock, &now.tv_sec, &now.tv_nsec))
+-				__ensure(!"sys_clock_get() failed");
+-
+-			struct timespec timeout;
+-			timeout.tv_sec = abstime->tv_sec - now.tv_sec;
+-			timeout.tv_nsec = abstime->tv_nsec - now.tv_nsec;
+-
+-			// Check if abstime has already passed.
+-			if (timeout.tv_sec < 0 || (timeout.tv_sec == 0 && timeout.tv_nsec < 0)) {
+-				if (thread_mutex_lock(mutex))
+-					__ensure(!"Failed to lock the mutex");
+-				return ETIMEDOUT;
+-			} else if (timeout.tv_nsec >= nanos_per_second) {
+-				timeout.tv_nsec -= nanos_per_second;
+-				timeout.tv_sec++;
+-				__ensure(timeout.tv_nsec < nanos_per_second);
+-			} else if (timeout.tv_nsec < 0) {
+-				timeout.tv_nsec += nanos_per_second;
+-				timeout.tv_sec--;
+-				__ensure(timeout.tv_nsec >= 0);
+-			}
++		struct timespec timeout;
++		if (abstime)
++			if (int e = time_until(cond->__mlibc_clock, abstime, &timeout); e)
++				return e;
+ 
+-			e = mlibc::sys_futex_wait((int *)&cond->__mlibc_seq, seq, &timeout);
+-		} else {
+-			e = mlibc::sys_futex_wait((int *)&cond->__mlibc_seq, seq, nullptr);
+-		}
++		if (int e = thread_mutex_unlock(mutex); e)
++			return e;
++
++		int e = mlibc::sys_futex_wait((int *)&cond->__mlibc_seq, seq,
++				abstime ? &timeout : nullptr);
+ 
+ 		if (thread_mutex_lock(mutex))
+ 			__ensure(!"Failed to lock the mutex");
+--- a/options/internal/include/mlibc/tcb.hpp
++++ b/options/internal/include/mlibc/tcb.hpp
+@@ -113,8 +113,10 @@ struct Tcb {
+ 		AtforkHandler *prev;
+ 	};
+ 
+-	AtforkHandler *atforkBegin;
+-	AtforkHandler *atforkEnd;
++	// What allocateTcb() got from the allocator.
++	void *allocation;
++	// Detached threads wait here until thread_create() frees them.
++	Tcb *nextDetached;
+ 
+ 	struct CleanupHandler {
+ 		void (*func)(void *);
+--- a/options/internal/include/mlibc/threads.hpp
++++ b/options/internal/include/mlibc/threads.hpp
+@@ -2,16 +2,30 @@
+ 
+ #include <bits/ansi/timespec.h>
+ #include <bits/threads.h>
++#include <mlibc/lock.hpp>
++#include <mlibc/tcb.hpp>
+ 
+ namespace mlibc {
+ 
+ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct __mlibc_threadattr *__restrict attrp, void *entry, void *__restrict user_arg, bool returns_int);
+ int thread_attr_init(struct __mlibc_threadattr *attr);
+ int thread_join(struct __mlibc_thread_data *thread, void *res);
++int thread_detach(struct __mlibc_thread_data *thread);
++
++// Guards the detached threads and additions to the atfork handlers. fork() holds it as well.
++extern FutexLock thread_list_lock;
++extern Tcb::AtforkHandler *atfork_begin;
++extern Tcb::AtforkHandler *atfork_end;
++// Threads that have not begun to exit; the last one ends the process with exit().
++extern int live_threads;
++
++// Time left until abstime, or ETIMEDOUT, or EINVAL.
++int time_until(int clock, const struct timespec *abstime, struct timespec *left);
+ 
+ int thread_mutex_init(struct __mlibc_mutex *__restrict mutex, const struct __mlibc_mutexattr *__restrict attr);
+ int thread_mutex_destroy(struct __mlibc_mutex *mutex);
+ int thread_mutex_lock(struct __mlibc_mutex *mutex);
++int thread_mutex_timedlock(struct __mlibc_mutex *mutex, const struct timespec *abstime);
+ int thread_mutex_unlock(struct __mlibc_mutex *mutex);
+ 
+ int thread_mutexattr_init(struct __mlibc_mutexattr *attr);
+--- a/options/posix/generic/pthread.cpp
++++ b/options/posix/generic/pthread.cpp
+@@ -58,7 +58,7 @@ static constexpr unsigned int mutex_excl_bit = static_cast<uint32_t>(1) << 30;
+ static constexpr unsigned int rc_count_mask = (static_cast<uint32_t>(1) << 31) - 1;
+ static constexpr unsigned int rc_waiters_bit = static_cast<uint32_t>(1) << 31;
+ 
+-static constexpr size_t default_stacksize = 0x200000;
++static constexpr size_t default_stacksize = 0x40000;
+ static constexpr size_t default_guardsize = 4096;
+ 
+ // ----------------------------------------------------------------------------
+@@ -384,20 +384,19 @@ __attribute__ ((__noreturn__)) void pthread_exit(void *ret_val) {
+ 				key_mutex_.unlock();
+ 
+ 				if (dtor) {
+-					dtor(v);
++					// The destructor may set it again.
+ 					(*self->localKeys)[i].value = nullptr;
++					dtor(v);
+ 				}
+ 			}
+ 		}
+ 	}
+ 
+ 	self->returnValue.voidPtr = ret_val;
+-	__atomic_store_n(&self->didExit, 1, __ATOMIC_RELEASE);
+-	mlibc::sys_futex_wake(&self->didExit);
+-
+-	// TODO: clean up thread resources when we are detached.
++	if (__atomic_sub_fetch(&mlibc::live_threads, 1, __ATOMIC_ACQ_REL) == 0)
++		exit(0);
+ 
+-	// TODO: do exit(0) when we're the only thread instead
++	// sys_thread_exit() sets didExit when nothing uses the stack and the TCB any more.
+ 	mlibc::do_exit();
+ }
+ 
+@@ -406,16 +405,7 @@ int pthread_join(pthread_t thread, void **ret) {
+ }
+ 
+ int pthread_detach(pthread_t thread) {
+-	auto tcb = reinterpret_cast<Tcb*>(thread);
+-	if (!__atomic_load_n(&tcb->isJoinable, __ATOMIC_RELAXED))
+-		return EINVAL;
+-
+-	int expected = 1;
+-	if(!__atomic_compare_exchange_n(&tcb->isJoinable, &expected, 0, false, __ATOMIC_RELEASE,
+-				__ATOMIC_RELAXED))
+-		return EINVAL;
+-
+-	return 0;
++	return mlibc::thread_detach(thread);
+ }
+ 
+ void pthread_cleanup_push(void (*func) (void *), void *arg) {
+@@ -716,25 +706,22 @@ int pthread_cancel(pthread_t thread) {
+ }
+ 
+ int pthread_atfork(void (*prepare) (void), void (*parent) (void), void (*child) (void)) {
+-	auto self = mlibc::get_current_tcb();
+-
+ 	auto hand = frg::construct<Tcb::AtforkHandler>(getAllocator());
+ 	if (!hand)
+-		return -1;
++		return ENOMEM;
+ 
+ 	hand->prepare = prepare;
+ 	hand->parent = parent;
+ 	hand->child = child;
+ 	hand->next = nullptr;
+-	hand->prev = self->atforkEnd;
+-
+-	if (self->atforkEnd)
+-		self->atforkEnd->next = hand;
+ 
+-	self->atforkEnd = hand;
+-
+-	if (!self->atforkBegin)
+-		self->atforkBegin = self->atforkEnd;
++	auto g = frg::guard(&mlibc::thread_list_lock);
++	hand->prev = mlibc::atfork_end;
++	if (mlibc::atfork_end)
++		mlibc::atfork_end->next = hand;
++	else
++		mlibc::atfork_begin = hand;
++	mlibc::atfork_end = hand;
+ 
+ 	return 0;
+ }
+@@ -977,10 +964,11 @@ int pthread_mutex_trylock(pthread_mutex_t *mutex) {
+ 	return EBUSY;
+ }
+ 
+-int pthread_mutex_timedlock(pthread_mutex_t *__restrict,
+-		const struct timespec *__restrict) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int pthread_mutex_timedlock(pthread_mutex_t *__restrict mutex,
++		const struct timespec *__restrict abstime) {
++	SCOPE_TRACE();
++
++	return mlibc::thread_mutex_timedlock(mutex, abstime);
+ }
+ 
+ int pthread_mutex_unlock(pthread_mutex_t *mutex) {
+@@ -1335,7 +1323,7 @@ int pthread_rwlock_wrlock(pthread_rwlock_t *rw) {
+ 
+ 		// Try to set the waiters bit.
+ 		if(!(rc_expected & rc_waiters_bit)) {
+-			unsigned int desired = rc_expected | rc_count_mask;
++			unsigned int desired = rc_expected | rc_waiters_bit;
+ 			if(!__atomic_compare_exchange_n(&rw->__mlibc_rc,
+ 					&rc_expected, desired, false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE))
+ 				continue;
+--- a/options/posix/generic/semaphore.cpp
++++ b/options/posix/generic/semaphore.cpp
+@@ -5,6 +5,7 @@
+ #include <mlibc/debug.hpp>
+ #include <mlibc/ansi-sysdeps.hpp>
+ #include <mlibc/posix-sysdeps.hpp>
++#include <mlibc/threads.hpp>
+ 
+ static constexpr unsigned int semaphoreHasWaiters = static_cast<uint32_t>(1 << 31);
+ static constexpr unsigned int semaphoreCountMask = static_cast<uint32_t>(1 << 31) - 1;
+@@ -31,14 +32,28 @@ int sem_destroy(sem_t *) {
+ }
+ 
+ int sem_wait(sem_t *sem) {
++	return sem_timedwait(sem, nullptr);
++}
++
++int sem_timedwait(sem_t *__restrict sem, const struct timespec *__restrict abstime) {
+ 	unsigned int state = 0;
+ 
+ 	while (1) {
+ 		if (!(state & semaphoreCountMask)) {
+ 			if (__atomic_compare_exchange_n(&sem->__mlibc_count, &state, semaphoreHasWaiters,
+ 						false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+-				int e = mlibc::sys_futex_wait((int *)&sem->__mlibc_count, state, nullptr);
+-				if (e == 0 || e == EAGAIN) {
++				struct timespec left;
++				if (abstime) {
++					if (int e = mlibc::time_until(CLOCK_REALTIME, abstime, &left); e) {
++						errno = e;
++						return -1;
++					}
++				}
++				int e = mlibc::sys_futex_wait((int *)&sem->__mlibc_count,
++						static_cast<int>(semaphoreHasWaiters), abstime ? &left : nullptr);
++				if (e == 0 || e == EAGAIN || e == ETIMEDOUT) {
++					// Look again: this may have been woken for a post at the last moment.
++					state = __atomic_load_n(&sem->__mlibc_count, __ATOMIC_RELAXED);
+ 					continue;
+ 				} else if (e == EINTR) {
+ 					errno = EINTR;
+@@ -50,30 +65,26 @@ int sem_wait(sem_t *sem) {
+ 		} else {
+ 			unsigned int desired = (state - 1);
+ 			if (__atomic_compare_exchange_n(&sem->__mlibc_count, &state, desired, false,
+-						__ATOMIC_RELAXED, __ATOMIC_RELAXED))
++						__ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+ 				return 0;
+ 		}
+ 	}
+ }
+ 
+-int sem_timedwait(sem_t *sem, const struct timespec *) {
+-	mlibc::infoLogger() << "\e[31mmlibc: sem_timedwait is implemented as sem_wait\e[0m" << frg::endlog;
+-	return sem_wait(sem);
+-}
+-
+ int sem_post(sem_t *sem) {
+-	auto old_count = __atomic_load_n(&sem->__mlibc_count, __ATOMIC_RELAXED) & semaphoreCountMask;
++	auto state = __atomic_load_n(&sem->__mlibc_count, __ATOMIC_RELAXED);
+ 
+-	if (old_count + 1 > SEM_VALUE_MAX) {
+-		errno = EOVERFLOW;
+-		return -1;
+-	}
+-
+-	auto state = __atomic_exchange_n(&sem->__mlibc_count, old_count + 1, __ATOMIC_RELEASE);
++	do {
++		if ((state & semaphoreCountMask) >= SEM_VALUE_MAX) {
++			errno = EOVERFLOW;
++			return -1;
++		}
++	} while (!__atomic_compare_exchange_n(&sem->__mlibc_count, &state,
++			(state & semaphoreCountMask) + 1, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+ 
++	// Whoever got the count may have freed the semaphore already, so this may fail.
+ 	if (state & semaphoreHasWaiters)
+-		if (int e = mlibc::sys_futex_wake((int *)&sem->__mlibc_count); e)
+-			__ensure(!"sys_futex_wake() failed");
++		mlibc::sys_futex_wake((int *)&sem->__mlibc_count);
+ 
+ 	return 0;
+ }
+@@ -88,9 +99,9 @@ int sem_close(sem_t *) {
+ 	__builtin_unreachable();
+ }
+ 
+-int sem_getvalue(sem_t *, int *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int sem_getvalue(sem_t *__restrict sem, int *__restrict value) {
++	*value = __atomic_load_n(&sem->__mlibc_count, __ATOMIC_RELAXED) & semaphoreCountMask;
++	return 0;
+ }
+ 
+ int sem_unlink(const char *) {
+@@ -108,7 +119,7 @@ int sem_trywait(sem_t *sem) {
+ 		}
+ 
+ 		auto desired = state - 1;
+-		if (__atomic_compare_exchange_n(&sem->__mlibc_count, &state, desired, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
++		if (__atomic_compare_exchange_n(&sem->__mlibc_count, &state, desired, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+ 			return 0;
+ 		}
+ 	}
+--- a/options/posix/generic/unistd.cpp
++++ b/options/posix/generic/unistd.cpp
+@@ -20,6 +20,7 @@
+ #include <mlibc/posix-sysdeps.hpp>
+ #include <mlibc/bsd-sysdeps.hpp>
+ #include <mlibc/thread.hpp>
++#include <mlibc/threads.hpp>
+ 
+ #if __MLIBC_LINUX_OPTION
+ #include <mlibc/linux-sysdeps.hpp>
+@@ -1107,7 +1108,11 @@ int usleep(useconds_t usecs) {
+ 		MLIBC_MISSING_SYSDEP();
+ 		__ensure(!"Cannot continue without sys_sleep()");
+ 	}
+-	return mlibc::sys_sleep(&seconds, &nanos);
++	if (int e = mlibc::sys_sleep(&seconds, &nanos); e) {
++		errno = e;
++		return -1;
++	}
++	return 0;
+ }
+ 
+ int dup(int fd) {
+@@ -1130,12 +1135,15 @@ int dup2(int fd, int newfd) {
+ }
+ 
+ pid_t fork(void) {
+-	auto self = mlibc::get_current_tcb();
+-	pid_t child;
++	pid_t child = -1;
+ 
+ 	MLIBC_CHECK_OR_ENOSYS(mlibc::sys_fork, -1);
+ 
+-	auto hand = self->atforkEnd;
++	mlibc::thread_list_lock.lock();
++	auto first = mlibc::atfork_begin, last = mlibc::atfork_end;
++	mlibc::thread_list_lock.unlock();
++
++	auto hand = last;
+ 	while (hand) {
+ 		if (hand->prepare)
+ 			hand->prepare();
+@@ -1143,12 +1151,15 @@ pid_t fork(void) {
+ 		hand = hand->prev;
+ 	}
+ 
+-	if(int e = mlibc::sys_fork(&child); e) {
+-		errno = e;
+-		return -1;
+-	}
++	// The child has this thread only.
++	mlibc::thread_list_lock.lock();
++	int e = mlibc::sys_fork(&child);
++	if (!child)
++		mlibc::live_threads = 1;
++	mlibc::thread_list_lock.unlock();
+ 
+-	hand = self->atforkBegin;
++	// After a failure, too: they undo what the first ones did.
++	hand = first;
+ 	while (hand) {
+ 		if (!child) {
+ 			if (hand->child)
+@@ -1157,9 +1168,12 @@ pid_t fork(void) {
+ 			if (hand->parent)
+ 				hand->parent();
+ 		}
+-		hand = hand->next;
++		// Later ones had no prepare.
++		hand = hand == last ? nullptr : hand->next;
+ 	}
+ 
++	if (e)
++		errno = e;
+ 	return child;
+ }
+ 
+--- a/options/rtld/generic/linker.cpp
++++ b/options/rtld/generic/linker.cpp
+@@ -1396,6 +1396,7 @@ Tcb *allocateTcb() {
+ 
+ 	Tcb *tcb_ptr = new ((char *)tcbAddress) Tcb;
+ 	tcb_ptr->selfPointer = tcb_ptr;
++	tcb_ptr->allocation = reinterpret_cast<void *>(allocation);
+ 
+ 	tcb_ptr->stackCanary = __stack_chk_guard;
+ 	tcb_ptr->cancelBits = tcbCancelEnableBit;
+@@ -1421,6 +1422,12 @@ Tcb *allocateTcb() {
+ 	return tcb_ptr;
+ }
+ 
++void freeTcb(Tcb *tcb) {
++	frg::destruct_n(getAllocator(), tcb->dtvPointers, tcb->dtvSize);
++	frg::destruct(getAllocator(), tcb->localKeys);
++	getAllocator().free(tcb->allocation);
++}
++
+ void *accessDtv(SharedObject *object) {
+ 	Tcb *tcb_ptr = mlibc::get_current_tcb();
+ 
+--- a/options/rtld/generic/linker.hpp
++++ b/options/rtld/generic/linker.hpp
+@@ -344,6 +344,7 @@ struct RuntimeTlsMap {
+ extern frg::manual_box<RuntimeTlsMap> runtimeTlsMap;
+ 
+ Tcb *allocateTcb();
++void freeTcb(Tcb *tcb);
+ void initTlsObjects(Tcb *tcb, const frg::vector<SharedObject *, MemoryAllocator> &objects, bool checkInitialized);
+ void *accessDtv(SharedObject *object);
+ // Tries to access the DTV, if not allocated, or object doesn't have
+--- a/options/rtld/generic/main.cpp
++++ b/options/rtld/generic/main.cpp
+@@ -228,6 +228,10 @@ extern "C" [[ gnu::visibility("default") ]] void *__rtld_allocateTcb() {
+ 	return tcb;
+ }
+ 
++extern "C" [[ gnu::visibility("default") ]] void __rtld_freeTcb(Tcb *tcb) {
++	freeTcb(tcb);
++}
++
+ extern "C" {
+ 	[[ gnu::visibility("hidden") ]] void dl_debug_state() {
+ 		// This function is used to signal changes in the debugging link map,

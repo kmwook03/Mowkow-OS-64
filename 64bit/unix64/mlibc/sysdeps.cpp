@@ -1,13 +1,16 @@
 /* mlibc 6.3.1 adapter. No Linux gate and no legacy CRT dependencies. */
 #include <errno.h>
 #include <mlibc/all-sysdeps.hpp>
+#include <mlibc/thread.hpp>
 #include <mowkow/syscall64.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/select.h>
 #include <sys/time.h>
 #include <sys/wait.h>
@@ -101,13 +104,14 @@ int sys_tcb_set(void *pointer)
 	return unix64_result_errno(call(UNIX64_SYS_TCB_SET, (uintptr_t) pointer));
 }
 
-/* Process-local identity: exactly one thread and private futexes until B1. */
-int sys_futex_tid() { return 1; }
+int sys_futex_tid() { return (int) call(UNIX64_SYS_THREAD_ID); }
 
 int sys_futex_wait(int *pointer, int expected, const struct timespec *timeout)
 {
 	struct UNIX_TIMESPEC64 time;
-	if (timeout) { time = {timeout->tv_sec, timeout->tv_nsec}; }
+	/* The kernel refuses centuries. Callers look at the clock after waking. */
+	if (timeout) { time = {timeout->tv_sec < INT32_MAX ? timeout->tv_sec : INT32_MAX,
+		timeout->tv_nsec}; }
 	return unix64_result_errno(call(UNIX64_SYS_FUTEX_WAIT, (uintptr_t) pointer,
 		(uint32_t) expected, timeout ? (uintptr_t) &time : 0));
 }
@@ -117,27 +121,112 @@ int sys_futex_wake(int *pointer)
 	return unix64_result_errno(call(UNIX64_SYS_FUTEX_WAKE, (uintptr_t) pointer));
 }
 
-int sys_anon_allocate(size_t size, void **pointer)
+static_assert(PROT_READ == UNIX64_PROT_READ && PROT_WRITE == UNIX64_PROT_WRITE &&
+	PROT_EXEC == UNIX64_PROT_EXEC && MAP_SHARED == UNIX64_MAP_SHARED &&
+	MAP_PRIVATE == UNIX64_MAP_PRIVATE && MAP_FIXED == UNIX64_MAP_FIXED &&
+	MAP_ANONYMOUS == UNIX64_MAP_ANONYMOUS, "mmap ABI");
+
+/* NOTE: anonymous only, the kernel answers ENODEV to a file. */
+int sys_vm_map(void *hint, size_t size, int protection, int flags, int, off_t, void **window)
 {
-	size_t rounded;
-	int error = rounded_size(size, &rounded);
-	if (error) { return error; }
-	int64_t result = call(UNIX64_SYS_ANON_ALLOC, rounded);
-	error = unix64_result_errno(result);
-	if (!error) { *pointer = (void *) result; }
+	int64_t result = call(UNIX64_SYS_MMAP, (uintptr_t) hint, size, protection, flags);
+	int error = unix64_result_errno(result);
+	if (!error) { *window = (void *) result; }
 	return error;
 }
 
-int sys_anon_free(void *pointer, size_t size)
+int sys_vm_unmap(void *pointer, size_t size)
 {
-	size_t rounded;
-	int error = rounded_size(size, &rounded);
-	return error ? error : unix64_result_errno(call(UNIX64_SYS_ANON_FREE,
-		(uintptr_t) pointer, rounded));
+	return unix64_result_errno(call(UNIX64_SYS_MUNMAP, (uintptr_t) pointer, size));
 }
 
-int sys_vm_map(void *, size_t, int, int, int, off_t, void **) { return ENOSYS; }
-int sys_vm_unmap(void *, size_t) { return ENOSYS; }
+int sys_anon_allocate(size_t size, void **pointer)
+{
+	return sys_vm_map(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+		-1, 0, pointer);
+}
+
+int sys_anon_free(void *pointer, size_t size) { return sys_vm_unmap(pointer, size); }
+
+int sys_vm_protect(void *pointer, size_t size, int protection)
+{
+	return unix64_result_errno(call(UNIX64_SYS_MPROTECT, (uintptr_t) pointer, size, protection));
+}
+
+namespace {
+/* The top of a new stack. */
+struct START64 {
+	void *entry;
+	void *argument;
+};
+
+/* A forked child keeps its thread's ID in libc: locks taken before belong to
+ * it. The kernel knows the thread by the child's PID.
+ */
+int forked_tid64, forked_kernel_tid64;
+
+[[noreturn]] void thread_entry64(uintptr_t argument)
+{
+	auto start = (const START64 *) argument;
+	auto self = get_current_tcb();
+
+	/* The creator stores it and must be done with the TCB before this ends. */
+	while (!__atomic_load_n(&self->tid, __ATOMIC_ACQUIRE)) { sys_futex_wait(&self->tid, 0, nullptr); }
+	self->invokeThreadFunc(start->entry, start->argument);
+	pthread_exit(self->returnValue.voidPtr);
+}
+}
+
+/* A guard of at least a page always lies below; thread_free() counts on it. */
+int sys_prepare_stack(void **stack, void *entry, void *argument, void *, size_t *size,
+	size_t *guard, void **base)
+{
+	if (*stack) {
+		*guard = 0;
+		*base = *stack;
+	} else {
+		void *map;
+		if (rounded_size(*size, size) || rounded_size(*guard ? *guard : 1, guard) ||
+			*size > SIZE_MAX - *guard) { return EINVAL; }
+		int error = sys_vm_map(nullptr, *guard + *size, PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS, -1, 0, &map);
+		if (error) { return EAGAIN; }
+		error = sys_vm_protect(map, *guard, PROT_NONE);
+		if (error) { sys_vm_unmap(map, *guard + *size); return EAGAIN; }
+		*base = (char *) map + *guard;
+	}
+	auto top = (START64 *) (((uintptr_t) *base + *size - sizeof(START64)) & ~(uintptr_t) 15);
+	*top = {entry, argument};
+	*stack = top;
+	return 0;
+}
+
+int sys_clone(void *tcb, pid_t *tid, void *stack)
+{
+	uintptr_t pointer = (uintptr_t) tcb;
+#ifdef __aarch64__
+	pointer += sizeof(Tcb) - TP_TCB_OFFSET;
+#endif
+	int64_t result = call(UNIX64_SYS_THREAD_CREATE, (uintptr_t) thread_entry64,
+		(uintptr_t) stack, pointer, (uintptr_t) stack);
+	int error = unix64_result_errno(result);
+	if (!error) { *tid = (pid_t) result; }
+	return error;
+}
+
+[[noreturn]] void sys_thread_exit()
+{
+	(void) call(UNIX64_SYS_THREAD_EXIT, (uintptr_t) &get_current_tcb()->didExit);
+	__builtin_trap();
+}
+
+int sys_tgkill(int pid, int tid, int number)
+{
+	if (pid != sys_getpid()) { return ESRCH; }
+	return unix64_result_errno(call(UNIX64_SYS_THREAD_KILL,
+		tid == forked_tid64 ? forked_kernel_tid64 : tid, number));
+}
+
 int sys_clock_get(int clock, time_t *seconds, long *nanoseconds)
 {
 	if (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME) { return EINVAL; }
@@ -701,6 +790,10 @@ int sys_fork(pid_t *child)
 	int64_t result = call(UNIX64_SYS_FORK);
 	int error = unix64_result_errno(result);
 	if (!error) { *child = (pid_t) result; }
+	if (!error && result == 0) {
+		forked_tid64 = get_current_tcb()->tid;
+		forked_kernel_tid64 = sys_futex_tid();
+	}
 	return error;
 }
 
