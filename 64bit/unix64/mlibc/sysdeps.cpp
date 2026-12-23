@@ -2,9 +2,11 @@
 #include <errno.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mowkow/syscall64.h>
+#include <signal.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 namespace {
 int64_t call(uint64_t number, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0,
@@ -19,7 +21,37 @@ int rounded_size(size_t size, size_t *rounded)
 	*rounded = (size + UNIX64_PAGE_SIZE - 1) & ~(size_t) (UNIX64_PAGE_SIZE - 1);
 	return 0;
 }
+
+/* The wire uses the same signal numbers, how values and flag bits. */
+static_assert(SIGCHLD == UNIX64_SIGCHLD && SIGCONT == UNIX64_SIGCONT &&
+	SIGTTOU == UNIX64_SIGTTOU && SIGWINCH == UNIX64_SIGWINCH &&
+	SIGUSR1 == UNIX64_SIGUSR1 && SIGBUS == UNIX64_SIGBUS);
+static_assert(SIG_UNBLOCK == UNIX64_SIG_UNBLOCK && SIG_SETMASK == UNIX64_SIG_SETMASK);
+static_assert(SA_RESTART == UNIX64_SA_RESTART && SA_NOCLDSTOP == UNIX64_SA_NOCLDSTOP &&
+	SA_NOCLDWAIT == UNIX64_SA_NOCLDWAIT && SA_NODEFER == UNIX64_SA_NODEFER &&
+	SA_RESETHAND == UNIX64_SA_RESETHAND);
+constexpr unsigned long SA_ALL64 = SA_RESTART | SA_NOCLDSTOP | SA_NOCLDWAIT |
+	SA_NODEFER | SA_RESETHAND;
+
+/* Signals beyond 32 do not exist here, so their set bits are dropped. */
+uint32_t signal_set64(const sigset_t *set) { return (uint32_t) set->sig[0]; }
+
+void signal_unpack64(sigset_t *set, uint32_t wire)
+{
+	memset(set, 0, sizeof(*set));
+	set->sig[0] = wire;
 }
+}
+
+/* A handler returns here with its entry stack pointer. */
+extern "C" void mowkow_signal_restorer64(void);
+__asm__ (".text\n.globl mowkow_signal_restorer64\nmowkow_signal_restorer64:\n"
+#ifdef __aarch64__
+	"mov x8, #0x114\nsvc #0\nbrk #0\n");
+#else
+	"mov $0x114, %eax\nint $0x80\nud2\n");
+#endif
+static_assert(UNIX64_SYS_SIGNAL_RETURN == 0x114);
 
 namespace mlibc {
 void sys_libc_log(const char *message)
@@ -91,7 +123,89 @@ int sys_clock_get(int clock, time_t *seconds, long *nanoseconds)
 /* 6.3.1's PthreadSignalInstaller explicitly accepts ENOSYS to opt out of
  * cancellation. Do not accept a handler without a delivery/return protocol.
  */
-int sys_sigaction(int, const struct sigaction *, struct sigaction *) { return ENOSYS; }
+int sys_sigaction(int number, const struct sigaction *action, struct sigaction *old)
+{
+	struct UNIX_SIGACTION64 wire = {}, previous;
+
+	if (number == SIGCANCEL) { return ENOSYS; }
+	if (action) {
+		/* NOTE: no siginfo or alternate stack until B1. */
+		if (action->sa_flags & ~SA_ALL64) { return ENOTSUP; }
+		wire.handler = (uintptr_t) action->sa_handler;
+		wire.restorer = (uintptr_t) mowkow_signal_restorer64;
+		wire.mask = signal_set64(&action->sa_mask);
+		wire.flags = (uint32_t) action->sa_flags;
+	}
+	int error = unix64_result_errno(call(UNIX64_SYS_SIGACTION, number,
+		action ? (uintptr_t) &wire : 0, old ? (uintptr_t) &previous : 0));
+	if (!error && old) {
+		memset(old, 0, sizeof(*old));
+		old->sa_handler = (void (*)(int)) (uintptr_t) previous.handler;
+		old->sa_flags = previous.flags;
+		signal_unpack64(&old->sa_mask, previous.mask);
+	}
+	return error;
+}
+
+int sys_sigprocmask(int how, const sigset_t *set, sigset_t *old)
+{
+	/* Blocking nothing only reads. */
+	int64_t result = call(UNIX64_SYS_SIGMASK, set ? how : SIG_BLOCK,
+		set ? signal_set64(set) : 0);
+	int error = unix64_result_errno(result);
+	if (!error && old) { signal_unpack64(old, (uint32_t) result); }
+	return error;
+}
+
+int sys_thread_sigmask(int how, const sigset_t *set, sigset_t *old)
+{
+	return sys_sigprocmask(how, set, old);
+}
+
+int sys_sigpending(sigset_t *set)
+{
+	signal_unpack64(set, (uint32_t) call(UNIX64_SYS_SIGPENDING));
+	return 0;
+}
+
+int sys_sigsuspend(const sigset_t *set)
+{
+	return unix64_result_errno(call(UNIX64_SYS_SIGSUSPEND, signal_set64(set)));
+}
+
+int sys_pause()
+{
+	return unix64_result_errno(call(UNIX64_SYS_SIGSUSPEND, call(UNIX64_SYS_SIGMASK, SIG_BLOCK, 0)));
+}
+
+int sys_kill(int pid, int number)
+{
+	return unix64_result_errno(call(UNIX64_SYS_KILL, (int64_t) pid, (int64_t) number));
+}
+
+int sys_setpgid(pid_t pid, pid_t pgid)
+{
+	return unix64_result_errno(call(UNIX64_SYS_SETPGID, (int64_t) pid, (int64_t) pgid));
+}
+
+static int identity64(int64_t result, pid_t *output)
+{
+	int error = unix64_result_errno(result);
+	if (!error) { *output = (pid_t) result; }
+	return error;
+}
+
+int sys_getpgid(pid_t pid, pid_t *pgid)
+{
+	return identity64(call(UNIX64_SYS_GETPGID, (int64_t) pid), pgid);
+}
+
+int sys_getsid(pid_t pid, pid_t *sid)
+{
+	return identity64(call(UNIX64_SYS_GETSID, (int64_t) pid), sid);
+}
+
+int sys_setsid(pid_t *sid) { return identity64(call(UNIX64_SYS_SETSID), sid); }
 
 /* FAT has no permission bits, so mode is ignored. Other flags are unsupported
  * until the VFS; O_RDONLY with O_CREAT/O_TRUNC and O_EXCL without O_CREAT are
@@ -360,9 +474,11 @@ int sys_fork(pid_t *child)
 int sys_waitpid(pid_t pid, int *status, int flags, struct rusage *usage, pid_t *child)
 {
 	if (usage) { return ENOTSUP; }
-	if (flags & ~WNOHANG) { return EINVAL; }
+	if (flags & ~(WNOHANG | WUNTRACED | WCONTINUED)) { return EINVAL; }
 	int64_t result = call(UNIX64_SYS_WAITPID, (int64_t) pid, (uintptr_t) status,
-		(flags & WNOHANG) ? UNIX64_WAIT_NOHANG : 0);
+		((flags & WNOHANG) ? UNIX64_WAIT_NOHANG : 0) |
+		((flags & WUNTRACED) ? UNIX64_WAIT_UNTRACED : 0) |
+		((flags & WCONTINUED) ? UNIX64_WAIT_CONTINUED : 0));
 	int error = unix64_result_errno(result);
 	if (!error) { *child = (pid_t) result; }
 	return error;

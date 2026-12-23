@@ -25,7 +25,8 @@
 #define UNIX64_SYS_WRITE 0x102      /* fd, buffer, count -> signed byte count */
 #define UNIX64_SYS_FORK 0x103       /* -> child PID in parent, 0 in child */
 #define UNIX64_SYS_EXECVE 0x104     /* path, argv, envp */
-#define UNIX64_SYS_WAITPID 0x105    /* pid, int32_t *status, options -> PID */
+/* pid (> 0, -1 any, 0 own group, < -1 group), int32_t *status, options -> PID */
+#define UNIX64_SYS_WAITPID 0x105
 #define UNIX64_SYS_GETPID 0x106
 #define UNIX64_SYS_GETPPID 0x107
 #define UNIX64_SYS_TCB_SET 0x108     /* aligned writable user thread pointer */
@@ -40,7 +41,8 @@
 #define UNIX64_SYS_CLOCK_GET 0x111   /* monotonic timespec output, 10-ms resolution */
 /* A1 internal signal 32. Not POSIX sigaction/kill/job control.
  * SET(handler, restorer), zero/zero disables; RAISE() calls handler(32).
- * One active delivery; nested RAISE returns EBUSY. RETURN() is restorer-only.
+ * Blocked while its handler runs; nested RAISE returns EBUSY. RETURN() is
+ * for restorers only, those of SIGACTION handlers included.
  */
 #define UNIX64_SYS_SIGNAL_SET 0x112
 #define UNIX64_SYS_SIGNAL_RAISE 0x113
@@ -119,6 +121,57 @@
 #define UNIX64_SYS_PIPE 0x127
 #define UNIX64_PIPE_CLOEXEC 1
 #define UNIX64_PIPE_NONBLOCK 2
+/* number, const struct UNIX_SIGACTION64 *, struct UNIX_SIGACTION64 *old -> 0.
+ * Either pointer may be null. KILL and STOP are EINVAL. A handler is called
+ * as f(number) and returns to the restorer, which issues SIGNAL_RETURN.
+ */
+#define UNIX64_SYS_SIGACTION 0x128
+/* how, set -> the previous set. Sets hold bit number - 1. */
+#define UNIX64_SYS_SIGMASK 0x129
+#define UNIX64_SYS_SIGPENDING 0x12a  /* -> blocked signals that are pending */
+#define UNIX64_SYS_SIGSUSPEND 0x12b  /* set -> EINTR after a handler ran */
+/* pid (> 0, 0 own group, -1 every other process, < -1 group), number or 0. */
+#define UNIX64_SYS_KILL 0x12c
+#define UNIX64_SYS_SETPGID 0x12d     /* pid or 0, pgid or 0 -> 0 */
+#define UNIX64_SYS_GETPGID 0x12e     /* pid or 0 -> pgid */
+#define UNIX64_SYS_SETSID 0x12f      /* -> new session ID */
+#define UNIX64_SYS_GETSID 0x130      /* pid or 0 -> session ID */
+
+#define UNIX64_SIGHUP 1
+#define UNIX64_SIGINT 2
+#define UNIX64_SIGQUIT 3
+#define UNIX64_SIGILL 4
+#define UNIX64_SIGTRAP 5
+#define UNIX64_SIGABRT 6
+#define UNIX64_SIGBUS 7
+#define UNIX64_SIGFPE 8
+#define UNIX64_SIGKILL 9
+#define UNIX64_SIGUSR1 10
+#define UNIX64_SIGSEGV 11
+#define UNIX64_SIGUSR2 12
+#define UNIX64_SIGPIPE 13
+#define UNIX64_SIGALRM 14
+#define UNIX64_SIGTERM 15
+#define UNIX64_SIGCHLD 17
+#define UNIX64_SIGCONT 18
+#define UNIX64_SIGSTOP 19
+#define UNIX64_SIGTSTP 20
+#define UNIX64_SIGTTIN 21
+#define UNIX64_SIGTTOU 22
+#define UNIX64_SIGURG 23
+#define UNIX64_SIGWINCH 28
+
+#define UNIX64_SIG_DFL 0
+#define UNIX64_SIG_IGN 1
+#define UNIX64_SIG_BLOCK 0
+#define UNIX64_SIG_UNBLOCK 1
+#define UNIX64_SIG_SETMASK 2
+#define UNIX64_SA_NOCLDSTOP 0x1U
+#define UNIX64_SA_NOCLDWAIT 0x2U
+/* Reissue an interrupted READ, WRITE or WAITPID; others report EINTR. */
+#define UNIX64_SA_RESTART 0x10000000U
+#define UNIX64_SA_NODEFER 0x40000000U
+#define UNIX64_SA_RESETHAND 0x80000000U
 /* Wire commands are independent of libc's F_* values. GETFD ignores argument;
  * SETFD accepts only FD_CLOEXEC bits. Unsupported commands return EINVAL.
  */
@@ -158,6 +211,12 @@
 #define UNIX64_OPEN_APPEND 32
 #define UNIX64_OPEN_EXCL 64
 #define UNIX64_WAIT_NOHANG 1
+#define UNIX64_WAIT_UNTRACED 2
+#define UNIX64_WAIT_CONTINUED 8
+/* Status: exit code << 8, or the fatal signal, or a stop's signal << 8 | 0x7f,
+ * or this.
+ */
+#define UNIX64_WAIT_CONTINUED_STATUS 0xffff
 
 #define UNIX64_ENOEXEC 8
 #define UNIX64_ENOSYS 38
@@ -172,6 +231,13 @@
  * Sysdeps convert these records field by field to libc structures. Callers
  * zero reserved fields; the kernel never exports its padding or private data.
  */
+struct UNIX_SIGACTION64 {
+	uint64_t handler;
+	uint64_t restorer;
+	uint32_t mask;
+	uint32_t flags;
+};
+
 struct UNIX_TIMESPEC64 {
 	int64_t seconds;
 	int64_t nanoseconds;

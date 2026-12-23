@@ -1,6 +1,8 @@
 #ifndef MOWKOW64_PROCESS_FORK_FIXTURE64_H
 #define MOWKOW64_PROCESS_FORK_FIXTURE64_H
 
+#define INTERNAL_BIT64 SIGNAL_BIT64(32)
+
 static void signal_boundaries64(struct PROCESS64 *parent)
 {
 	uintptr_t stack = parent->memory->stack.base + parent->memory->stack.size;
@@ -34,14 +36,14 @@ static void signal_boundaries64(struct PROCESS64 *parent)
 #else
 	frame.cs = 8;
 #endif
-	assert(process64_native_return64(&frame, fp) == 0 && parent->signal_pending);
+	assert(process64_native_return64(&frame, fp) == 0 && (parent->signals.pending & INTERNAL_BIT64));
 #ifdef TEST_AS_AARCH64
 	frame.spsr = 0;
 #else
 	frame.cs = 0x33;
 #endif
-	assert(process64_native_return64(&frame, fp) == 0 && parent->signal_active);
-	assert(!parent->signal_pending);
+	assert(process64_native_return64(&frame, fp) == 0 && parent->signals.depth == 1);
+	assert(!parent->signals.pending);
 	assert(process64_signal_user64(UNIX64_SYS_SIGNAL_RAISE, &frame, fp) == -16);
 	assert(process64_signal_send64(parent->pid) == 0);
 	assert(!process64_signal_pending64(parent));
@@ -51,16 +53,16 @@ static void signal_boundaries64(struct PROCESS64 *parent)
 	frame.rsp -= 16;
 #endif
 	assert(process64_signal_user64(UNIX64_SYS_SIGNAL_RETURN, &frame, fp) == -22);
-	assert(parent->signal_active);
+	assert(parent->signals.depth == 1);
 #ifdef TEST_AS_AARCH64
-	frame.sp_el0 = parent->signal_return_sp;
+	frame.sp_el0 = parent->signals.frames[0].return_sp;
 	frame.q[3] = 0; frame.fpcr = 0;
 #else
-	frame.rsp = parent->signal_return_sp;
+	frame.rsp = parent->signals.frames[0].return_sp;
 	memset(fp, 0, sizeof(fp)); frame.r15 = 0;
 #endif
 	assert(process64_signal_user64(UNIX64_SYS_SIGNAL_RETURN, &frame, fp) == 0);
-	assert(!parent->signal_active && process64_signal_pending64(parent));
+	assert(parent->signals.depth == 0 && process64_signal_pending64(parent));
 	assert(tls_pointer64 == 0x12345000);
 #ifdef TEST_AS_AARCH64
 	assert(frame.x[0] == 0x7788 && frame.q[3] == 0x9988 && frame.fpcr == 0x400000);
@@ -72,8 +74,8 @@ static void signal_boundaries64(struct PROCESS64 *parent)
 	frame.rsp = parent->memory->stack.base;
 #endif
 	assert(process64_signal_user64(UNIX64_SYS_SIGNAL_RAISE, &frame, fp) == -14);
-	assert(!parent->signal_active);
-	assert(process64_signal_set64(0, 0) == 0 && !parent->signal_pending);
+	assert(parent->signals.depth == 0);
+	assert(process64_signal_set64(0, 0) == 0 && !parent->signals.pending);
 	parent->started = 0; capture_native64 = 0;
 }
 
@@ -162,6 +164,7 @@ static void fork_transaction64(void)
 	assert(live_pages64 == base && parent->files[3].shared->references == 1);
 	assert(cwd_node64.references == 1 && parent->cwd == &cwd_node64);
 	signal_boundaries64(parent);
+	signal_delivery64(parent);
 	irq_off64 = 1; assert(address_space_activate64(NULL) == 0); irq_off64 = 0;
 	task.process = NULL; parent->thread.task = NULL; parent->state = PROCESS_READY64;
 	assert(process64_discard_prepared(&parent) == 0 && live_pages64 == empty);

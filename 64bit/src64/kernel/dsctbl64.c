@@ -178,9 +178,8 @@ uint64_t exception_handler64(const struct INTERRUPT_FRAME64 *frame)
 		unsigned int signal = frame->vector == 6 ? 4 :
 			(frame->vector == 0 || frame->vector == 16 || frame->vector == 19 ? 8 : 11);
 
-		process64_terminate_current(PROCESS64_EXIT_FAULT_BASE +
+		return (uint64_t) signal64_fault(PROCESS64_EXIT_FAULT_BASE +
 			(int) frame->vector, signal);
-		return 1;
 	}
 	serial_print("kernel exception halted\r\n");
 	io_cli();

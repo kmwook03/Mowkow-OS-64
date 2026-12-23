@@ -81,6 +81,24 @@ static int process_owned64(const struct PROCESS64 *process)
 	return 0;
 }
 
+struct PROCESS64 *process64_slot64(size_t index)
+{
+	return index < PROCESS64_MAX - 1 && process_table[index].state != PROCESS_FREE64 ?
+		&process_table[index] : NULL;
+}
+
+/* A group or session outlives the process it is named after. */
+static int pid_taken64(uint32_t pid)
+{
+	for (size_t i = 0; i < PROCESS64_MAX - 1; i++) {
+		const struct PROCESS64 *process = &process_table[i];
+
+		if (process->state != PROCESS_FREE64 && (process->pid == pid ||
+			process->pgid == pid || process->sid == pid)) { return 1; }
+	}
+	return 0;
+}
+
 static struct PROCESS64 *process_by_pid64(uint32_t pid)
 {
 	if (pid == 1) { return &init_process64; }
@@ -113,17 +131,21 @@ int process64_reserve_child(struct PROCESS64 *parent, struct PROCESS64 **result)
 		}
 	}
 	if (process != NULL) {
-		/* At most MAX-1 IDs are occupied; MAX probes must find a free PID. */
-		for (size_t attempt = 0; attempt < PROCESS64_MAX; attempt++) {
+		/* Each process occupies at most three IDs. */
+		for (size_t attempt = 0; attempt < 3 * PROCESS64_MAX; attempt++) {
 			uint32_t pid = next_pid;
 
 			if (pid < 2 || pid > PROCESS64_PID_MAX) { pid = 2; }
 			next_pid = pid == PROCESS64_PID_MAX ? 2 : pid + 1;
-			if (process_by_pid64(pid) != NULL) { continue; }
+			if (pid_taken64(pid)) { continue; }
 			memzero(process, sizeof(*process));
 			process->memory = &process->images[0];
 			process->pid = pid;
 			process->parent_pid = parent->pid;
+			/* A program the kernel starts leads its own session. */
+			process->pgid = parent == &init_process64 ? pid : parent->pgid;
+			process->sid = parent == &init_process64 ? pid : parent->sid;
+			signal64_init(process);
 			process->state = PROCESS_LOADING64;
 			*result = process;
 			platform_irq_restore64(irq);
@@ -477,6 +499,7 @@ static void process_wake_parent64(uint32_t pid)
 static int process_finish64(struct PROCESS64 *process)
 {
 	int status = process_release64(process);
+	struct PROCESS64 *parent;
 	uint64_t irq;
 	uint32_t parent_pid;
 
@@ -485,6 +508,17 @@ static int process_finish64(struct PROCESS64 *process)
 	process->console = NULL;
 	process->state = PROCESS_ZOMBIE64;
 	parent_pid = process->parent_pid;
+	parent = process_by_pid64(parent_pid);
+	if (parent != NULL && parent != &init_process64) {
+		const struct SIGNAL_ACTION64 *action = &parent->signals.actions[UNIX64_SIGCHLD - 1];
+
+		/* Such a parent never waits: leave the zombie to init. */
+		if (action->handler == UNIX64_SIG_IGN || (action->flags & UNIX64_SA_NOCLDWAIT)) {
+			process->parent_pid = 1;
+			process->orphan = 1;
+		}
+		signal64_send(parent, UNIX64_SIGCHLD);
+	}
 	platform_irq_restore64(irq);
 	process_wake_parent64(parent_pid);
 	return 0;
@@ -553,7 +587,8 @@ int process64_wait_child(struct PROCESS64 *parent, int32_t pid,
 	struct TASK64 *task = task_now64();
 
 	if (reaped_pid == NULL || wait_status == NULL ||
-		(pid != -1 && pid <= 0) || (options & ~PROCESS64_WAIT_NOHANG) != 0) {
+		(options & ~(PROCESS64_WAIT_NOHANG | PROCESS64_WAIT_UNTRACED |
+		PROCESS64_WAIT_CONTINUED)) != 0) {
 		return -22;
 	}
 	if (parent == NULL) { parent = &init_process64; }
@@ -578,8 +613,19 @@ int process64_wait_child(struct PROCESS64 *parent, int32_t pid,
 
 			if (child->state == PROCESS_FREE64 || !child->started || child->legacy_owner ||
 				child->parent_pid != parent->pid ||
-				(pid != -1 && child->pid != (uint32_t) pid)) { continue; }
+				(pid > 0 && child->pid != (uint32_t) pid) ||
+				(pid == 0 && child->pgid != parent->pgid) ||
+				(pid < -1 && child->pgid != -(uint32_t) pid)) { continue; }
 			children = 1;
+			if (child->job_status != 0 && child->state != PROCESS_ZOMBIE64 &&
+				(options & (child->job_status == UNIX64_WAIT_CONTINUED_STATUS ?
+				PROCESS64_WAIT_CONTINUED : PROCESS64_WAIT_UNTRACED))) {
+				*reaped_pid = (int32_t) child->pid;
+				*wait_status = child->job_status;
+				child->job_status = 0;
+				platform_irq_restore64(irq);
+				return 0;
+			}
 			if (child->state != PROCESS_ZOMBIE64) { continue; }
 			*reaped_pid = (int32_t) child->pid;
 			*wait_status = child->wait_status;
@@ -666,6 +712,7 @@ int process64_run_prepared(struct PROCESS64 *process)
 	process64_switch_task64(task);
 	process->state = PROCESS_REAP64;
 	process_reparent64(process);
+	signal64_orphans(process);
 	platform_irq_restore64(irq);
 	process_wake_parent64(1);
 	if (process->fork_task != NULL) {
@@ -844,11 +891,7 @@ int64_t process64_fork_user64(const void *frame, const void *fp)
 	status = process64_reserve_child(parent, &child);
 	if (status != 0) { return status; }
 	child->console = parent->console;
-	child->signal_context = parent->signal_context;
-	child->signal_handler = parent->signal_handler;
-	child->signal_restorer = parent->signal_restorer;
-	child->signal_return_sp = parent->signal_return_sp;
-	child->signal_active = parent->signal_active;
+	signal64_fork(parent, child);
 	source = parent->memory; target = child->memory;
 	platform_user_capture64(&child->thread.fork_context, frame, fp, 1);
 	status = address_space_clone64(source->space, &target->space);
@@ -903,8 +946,7 @@ int64_t process64_wait_user64(int64_t pid, void *output, uint64_t options)
 	int32_t reaped = 0, status_value = 0;
 	int status;
 
-	if ((pid != -1 && (pid <= 0 || pid > INT32_MAX)) ||
-		(options & ~(uint64_t) PROCESS64_WAIT_NOHANG) != 0) { return -22; }
+	if (pid > INT32_MAX || pid < -INT32_MAX || options > UINT32_MAX) { return -22; }
 	/* Freeze the destination before consuming a zombie. A failed preflight
 	 * leaves it waitable; the lease guarantees copyout across a blocking wait.
 	 */
@@ -919,53 +961,6 @@ int64_t process64_wait_user64(int64_t pid, void *output, uint64_t options)
 	}
 	user_access_end64(&access);
 	return status != 0 ? status : reaped;
-}
-
-int process64_signal_set64(uintptr_t handler, uintptr_t restorer)
-{
-	struct PROCESS64 *process = process64_current();
-
-	if (process == NULL || process->memory->abi != UNIX64_ABI_VERSION) { return -38; }
-	if ((handler == 0) != (restorer == 0)) { return -22; }
-	if (handler != 0 &&
-		(address_space_validate64(process->memory->space, handler, 1, USER_EXEC64) != 0 ||
-		address_space_validate64(process->memory->space, restorer, 1, USER_EXEC64) != 0)) {
-		return -14;
-	}
-	uint64_t irq = platform_irq_save64();
-
-	process->signal_handler = handler;
-	process->signal_restorer = restorer;
-	if (handler == 0) { process->signal_pending = 0; }
-	platform_irq_restore64(irq);
-	return 0;
-}
-
-int process64_signal_user64(uint64_t number, void *frame, void *fp)
-{
-	struct PROCESS64 *process = process64_current();
-	int status;
-
-	if (process == NULL || process->memory->abi != UNIX64_ABI_VERSION) { return -38; }
-	if (number == UNIX64_SYS_SIGNAL_RETURN) {
-		if (!process->signal_active) { return -22; }
-		status = platform_user_signal_restore64(&process->signal_context,
-			frame, fp, process->signal_return_sp);
-		if (status == 0) { process->signal_active = 0; }
-		return status;
-	}
-	if (number != UNIX64_SYS_SIGNAL_RAISE) { return -38; }
-	if (process->signal_active) { return -16; }
-	if (process->signal_handler == 0) { return -22; }
-	status = platform_user_signal_enter64(&process->signal_context, frame, fp,
-		process->signal_handler, process->signal_restorer, &process->signal_return_sp, 1);
-	if (status == 0) { process->signal_active = 1; }
-	return status;
-}
-
-int process64_signal_pending64(const struct PROCESS64 *process)
-{
-	return process != NULL && process->signal_pending && !process->signal_active;
 }
 
 int process64_wait_on64(const void *channel)
@@ -1008,51 +1003,10 @@ void process64_wake_tick64(void)
 		struct PROCESS64 *process = &process_table[i];
 
 		if (process->state != PROCESS_RUNNING64 || process->thread.task == NULL) { continue; }
-		if (process64_signal_pending64(process) ||
+		if ((process64_signal_pending64(process) && !process->stopped) ||
 			(process->fork_task != NULL && console64_close_requested(process->console))) {
 			(void) task_run64(process->thread.task, -1, 0);
 		}
 	}
 	platform_irq_restore64(irq);
-}
-
-int process64_signal_send64(int64_t pid)
-{
-	uint64_t irq;
-	struct PROCESS64 *process;
-	int status = 0;
-
-	if (pid <= 1 || pid > INT32_MAX) { return -22; }
-	irq = platform_irq_save64();
-	process = process_by_pid64((uint32_t) pid);
-	if (process == NULL || (process->state != PROCESS_READY64 &&
-		process->state != PROCESS_RUNNING64) || !process->started || process->exited) {
-		status = -3;
-	} else if (process->signal_handler == 0) { status = -22; }
-	else {
-		process->signal_pending = 1;
-		if (process->thread.task != NULL) { (void) task_run64(process->thread.task, -1, 0); }
-	}
-	platform_irq_restore64(irq);
-	return status;
-}
-
-int process64_native_return64(void *frame, void *fp)
-{
-	struct PROCESS64 *process = process64_current();
-	int user = platform_user_mode64(frame);
-
-	if (process64_return_to_user64(user)) { return 1; }
-	if (!user || !process64_signal_pending64(process)) { return 0; }
-	/* No user-supplied context is imported. Kernel IRQ frames, which may own
-	 * locks and pinned buffers, must always finish their original continuation.
-	 */
-	if (platform_user_signal_enter64(&process->signal_context, frame, fp,
-		process->signal_handler, process->signal_restorer, &process->signal_return_sp, 0) != 0) {
-		process64_terminate_current(139, 11);
-		return 1;
-	}
-	process->signal_pending = 0;
-	process->signal_active = 1;
-	return 0;
 }

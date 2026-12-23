@@ -44,8 +44,11 @@ ext2의 mkdir·rmdir·unlink·rename·link·remove(`unlinkat`은 AT_FDCWD만), f
 fcntl(F_DUPFD·F_DUPFD_CLOEXEC·F_GETFD·F_SETFD·F_GETFL·F_SETFL)·dup·dup2, chdir·getcwd·fchdir(항상 ENOTDIR/EBADF), FAT 파일 pread·pwrite·ftruncate·truncate·fsync·fdatasync·stat·fstat와 sync, PID, private futex와
 monotonic clock이다. syscall 실패는 positive errno와 성공 out parameter라는
 mlibc 계약으로 변환한다.
-`sigaction=ENOSYS`로 upstream의 cancellation opt-out을 선택한다. pthread,
-POSIX signal, mmap/munmap, 일반 VFS를 제공하지 않는다. 내부 signal 32의
+sigaction·signal·sigprocmask·sigpending·sigsuspend·kill·raise와 setpgid·getpgid·
+setsid·getsid, waitpid의 WUNTRACED·WCONTINUED를 제공한다. SA_SIGINFO와
+SA_ONSTACK은 ENOTSUP이며 `longjmp`로 handler를 벗어날 수 있다.
+SIGCANCEL의 sigaction은 ENOSYS로 upstream의 cancellation opt-out을 선택한다. pthread,
+mmap/munmap, 일반 VFS를 제공하지 않는다. 내부 signal 32의
 등록·전달·커널 snapshot 복귀는 raw UAPI로 검증하며 libc cancellation과 구분한다.
 자식의 콘솔 stdin은 A3의 reader queue 전까지 ENOTSUP다. stdio는 콘솔 OFD이므로
 `dup()`·`dup2()`로 복제·리다이렉션할 수 있다. F_SETFL은 O_APPEND·O_NONBLOCK만

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pipes between forked and exec'd processes on a disposable image.
+"""Pipes, signals and process groups on a disposable image.
 
 tests/unix_ipc_probe64.c checks itself; this boots it, types its modes and
 closes the window of one that waits forever.
@@ -38,6 +38,8 @@ def run(ahci: bool, log: str) -> None:
         with IpcConsole(str(image), ahci, log) as console:
             console.probe("pipes")
             print("EOF, EPIPE, backpressure and exec'd pipelines: PASS", flush=True)
+            console.probe("signals")
+            print("handlers, EINTR and restart, stop and continue, groups: PASS", flush=True)
             console.close_waiting()
             print("window close during a pipe wait: PASS", flush=True)
 

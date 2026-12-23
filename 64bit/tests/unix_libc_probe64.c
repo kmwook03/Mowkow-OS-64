@@ -2,6 +2,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mowkow/syscall64.h>
+#include <setjmp.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,6 +77,53 @@ static void signal_handler64(int number)
 	REQUIRE(unix64_syscall6(UNIX64_SYS_SIGNAL_RETURN, 0, 0, 0, 0, 0, 0) == -EINVAL);
 	fp_control64(0, 0);
 	signal_count64++;
+}
+
+static sigjmp_buf jump64;
+static volatile sig_atomic_t caught64;
+static void catch64(int number) { caught64 = number; }
+static void escape64(int number) { siglongjmp(jump64, number); }
+
+static void posix_signals64(void)
+{
+	struct sigaction action = {.sa_handler = catch64, .sa_flags = SA_RESTART}, old;
+	sigset_t set, before;
+	int status;
+
+	sigemptyset(&action.sa_mask);
+	REQUIRE(sigaction(SIGUSR1, &action, NULL) == 0);
+	REQUIRE(sigaction(SIGUSR1, NULL, &old) == 0 && old.sa_handler == catch64);
+	REQUIRE(old.sa_flags == SA_RESTART);
+	REQUIRE(sigaction(SIGKILL, &action, NULL) == -1 && errno == EINVAL);
+	REQUIRE(raise(SIGUSR1) == 0 && caught64 == SIGUSR1);
+	sigemptyset(&set); sigaddset(&set, SIGUSR1);
+	REQUIRE(sigprocmask(SIG_BLOCK, &set, &before) == 0 && !sigismember(&before, SIGUSR1));
+	caught64 = 0;
+	REQUIRE(kill(getpid(), SIGUSR1) == 0 && caught64 == 0);
+	REQUIRE(sigpending(&set) == 0 && sigismember(&set, SIGUSR1));
+	REQUIRE(sigsuspend(&before) == -1 && errno == EINTR && caught64 == SIGUSR1);
+	REQUIRE(sigprocmask(SIG_SETMASK, &before, NULL) == 0);
+	/* More escapes than the kernel keeps frames for. */
+	REQUIRE(signal(SIGINT, escape64) == SIG_DFL);
+	for (volatile int round = 0; round < 20; round++) {
+		if (sigsetjmp(jump64, 1) == 0) { raise(SIGINT); REQUIRE(0); }
+	}
+	REQUIRE(signal(SIGINT, SIG_DFL) == escape64);
+	pid_t child = fork();
+
+	if (child == 0) {
+		if (setpgid(0, 0) != 0 || getpgrp() != getpid()) { _exit(1); }
+		(void) raise(SIGSTOP);
+		abort();
+	}
+	REQUIRE(waitpid(child, &status, WUNTRACED) == child);
+	REQUIRE(WIFSTOPPED(status) && WSTOPSIG(status) == SIGSTOP);
+	REQUIRE(killpg(child, SIGCONT) == 0);
+	REQUIRE(waitpid(child, &status, WCONTINUED) == child && WIFCONTINUED(status));
+	REQUIRE(waitpid(child, &status, 0) == child);
+	REQUIRE(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+	REQUIRE(getsid(0) == getpid() && kill(child, 0) == -1 && errno == ESRCH);
+	printf("libc %d: SIGNAL PASS\n", identifier);
 }
 
 static void fork_probe64(void)
@@ -490,6 +539,7 @@ int main(int argc, char **argv)
 		execve(round == 1 ? "../bin/libcprobe" : "libcprobe", args, env);
 		REQUIRE(0);
 	}
+	posix_signals64();
 	fork_probe64();
 	REQUIRE(atexit(finished) == 0);
 	printf("libc %d: WAIT\n", identifier);
