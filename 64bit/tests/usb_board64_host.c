@@ -87,6 +87,7 @@ int block64_init(void) { return 0; }
 int fd64_init(void) { return 0; }
 int vfs_fat_mount64(const char *path) { (void) path; return 0; }
 int vfs_tmpfs_mount64(void) { return 0; }
+int vfs_devfs_mount64(void) { return 0; }
 int vfs_ext2_mount64(const char *path) { (void) path; return 0; }
 int fd64_open(struct FDHANDLE64 *file, const char *name)
 {

@@ -1742,8 +1742,9 @@ static int test_unix_stat64(void)
 	int calls = checked_calls64;
 
 	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 1, &wire) == 0);
-	CHECK64(wire.mode == (UNIX64_S_IFCHR | 0600) && wire.links == 1 && wire.size == 0);
-	CHECK64(wire.inode == 0 && wire.reserved[0] == 0 && checked_calls64 == calls);
+	CHECK64(wire.mode == (UNIX64_S_IFCHR | 0666) && wire.links == 1 && wire.size == 0);
+	CHECK64(wire.inode == VFS_TTY_IDENTITY64 && wire.special_device == wire.inode);
+	CHECK64(wire.blocks == 0 && wire.reserved[0] == 0 && checked_calls64 == calls);
 	/* Failures leave the output untouched and precede backend work. */
 	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 9, &wire) == -9);
 	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 1ULL << 32 | 3, &wire) == -9);

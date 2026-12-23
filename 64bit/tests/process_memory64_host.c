@@ -963,6 +963,7 @@ int main(void)
 	file_duplicates64(); file_pool_exhaustion64();
 	file_cloexec64();
 	stdio_cloexec64();
+	console_open64();
 	puts("process memory: private ELF, argv, W^X, slots, execution, exit/reap and rollback PASS");
 	return 0;
 }

@@ -234,10 +234,13 @@ class Fat32LayoutTest(unittest.TestCase):
             self.assertEqual(entry[:11], name)
             self.assertEqual(struct.unpack_from("<H", entry, 26)[0], cluster)
             self.assertEqual(struct.unpack_from("<I", entry, 28)[0], size)
-        # tmp follows the files: a lowercase 8.3 directory in cluster 34.
+        # tmp and dev follow the files: lowercase 8.3 directories, clusters 34/35.
         tmp = root[17 * 32:18 * 32]
         self.assertEqual((tmp[:11], tmp[11], tmp[12]), (b"TMP        ", 0x10, 0x18))
         self.assertEqual(struct.unpack_from("<HI", tmp, 26), (34, 0))
+        device = root[18 * 32:19 * 32]
+        self.assertEqual((device[:11], device[11], device[12]), (b"DEV        ", 0x10, 0x18))
+        self.assertEqual(struct.unpack_from("<HI", device, 26), (35, 0))
         self.assertEqual(root[19 * 32:], bytes(1024 - 19 * 32))
         self.assertEqual(struct.unpack_from("<I", fat, 34 * 4)[0], 0x0FFFFFFF)
         directory = image[(3026 + 32) * 512:(3026 + 33) * 512]

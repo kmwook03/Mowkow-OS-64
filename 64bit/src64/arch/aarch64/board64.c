@@ -243,6 +243,12 @@ void aarch64_high_main(void)
 		aarch64_boot_log_hex64((uint32_t) status);
 		arch64_dbg_puts("\n");
 	}
+	status = vfs_devfs_mount64();
+	if (status != 0) {
+		arch64_dbg_puts("M4a: devices not mounted on /dev, status=");
+		aarch64_boot_log_hex64((uint32_t) status);
+		arch64_dbg_puts("\n");
+	}
 #if MOWKOW64_BOOT_TESTS
 	arch64_dbg_puts("destructive boot tests=enabled\n");
 	status = aarch64_boot_smoke_storage64();
