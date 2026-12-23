@@ -8,6 +8,7 @@
 #define AS_USER_FLAGS64 (0xf43ULL | AS_PXN64)
 
 /* Slots: L1, image L2, high L2, image L3[2], heap L3, stack L3, UNIX arena L3[4].
+ * Then the mmap window's L3[128] from slot 12, on demand.
  * TTBR1 is never modified or owned by these objects.
  */
 _Static_assert((USER_IMAGE_BASE64 >> 21) == 2 &&
@@ -50,6 +51,14 @@ int as_arch_build64(const struct AS_TABLES64 *tables)
 	return 0;
 }
 
+void as_arch_link64(const struct AS_TABLES64 *tables, unsigned int slot)
+{
+	uint64_t *high = (uint64_t *) tables->page[2];
+
+	high[((UNIX_MAP_BASE64 >> 21) & 511) + slot - AS_TABLES_EAGER64] =
+		table_link64(tables->page[slot]);
+}
+
 uint64_t *as_arch_leaf64(const struct AS_TABLES64 *tables, uintptr_t address)
 {
 	uint64_t *root = (uint64_t *) tables->page[0];
@@ -67,6 +76,10 @@ uint64_t *as_arch_leaf64(const struct AS_TABLES64 *tables, uintptr_t address)
 	} else if (address >= UNIX_HEAP_BASE64 && address < UNIX_HEAP_BASE64 + UNIX_HEAP_SIZE64) {
 		l1_index = 4; l2_slot = 2; l2_index = (unsigned int) ((address >> 21) & 511);
 		l3_slot = 7 + (unsigned int) ((address - UNIX_HEAP_BASE64) >> 21);
+	} else if (address >= UNIX_MAP_BASE64 && address < UNIX_MAP_END64) {
+		l1_index = 4; l2_slot = 2; l2_index = (unsigned int) ((address >> 21) & 511);
+		l3_slot = AS_TABLES_EAGER64 + (unsigned int) ((address - UNIX_MAP_BASE64) >> 21);
+		if (tables->page[l3_slot] == 0) { return NULL; }
 	} else { return NULL; }
 	l2 = (uint64_t *) tables->page[l2_slot];
 	if (root[l1_index] != table_link64(tables->page[l2_slot]) ||

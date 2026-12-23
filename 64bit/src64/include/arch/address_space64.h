@@ -3,10 +3,12 @@
 
 #include <address_space64.h>
 
-#define AS_TABLES_MAX64 12U
+/* Those every space has, at most, then one per 2 MiB of the mmap window. */
+#define AS_TABLES_EAGER64 12U
+#define AS_TABLES_MAX64 (AS_TABLES_EAGER64 + UNIX_MAP_TABLES64)
 
-/* Kernel aliases, allocated and owned by the common layer. All tables are
- * eagerly allocated, so map/activate never allocate. Backends may reference
+/* Kernel aliases, allocated and owned by the common layer. Activation never
+ * allocates; only mmap adds tables, and they stay until destroy. Backends may reference
  * immutable kernel-lifetime tables but must never add them to this list.
  */
 struct AS_TABLES64 {
@@ -22,6 +24,8 @@ int as_arch_build64(const struct AS_TABLES64 *tables);
  * must exactly match this object's table links, never follow arbitrary PAs.
  */
 uint64_t *as_arch_leaf64(const struct AS_TABLES64 *tables, uintptr_t address);
+/* Hang an allocated, clear window table into the space, live or not. */
+void as_arch_link64(const struct AS_TABLES64 *tables, unsigned int slot);
 uint64_t as_arch_encode64(uintptr_t physical, unsigned int permissions);
 int as_arch_decode64(uint64_t entry, uintptr_t *physical, unsigned int *permissions);
 int as_arch_irq_off64(void);

@@ -259,6 +259,23 @@ int64_t process64_thread_user64(const void *frame, const void *fp, uintptr_t ent
 	assert(frame != NULL && fp == NULL && tls == 33 && argument == 44);
 	return signal_call64(entry, stack, 10);
 }
+int64_t unix_mmap64(struct PROCESS64 *owner, uint64_t address, uint64_t size,
+	uint64_t protection, uint64_t flags)
+{
+	assert(owner == &process && protection == 33 && flags == 44);
+	return signal_call64(address, size, 11);
+}
+int unix_munmap64(struct PROCESS64 *owner, uint64_t address, uint64_t size)
+{
+	assert(owner == &process);
+	return (int) signal_call64(address, size, 12);
+}
+int unix_mprotect64(struct PROCESS64 *owner, uint64_t address, uint64_t size,
+	uint64_t protection)
+{
+	assert(owner == &process && protection == 33);
+	return (int) signal_call64(address, size, 13);
+}
 static uintptr_t thread_flag64;
 void process64_thread_exit64(uintptr_t flag) { thread_flag64 = flag; }
 int64_t job64_setpgid(int64_t pid, int64_t pgid)
@@ -340,8 +357,11 @@ int address_space_query64(const struct ADDRESS_SPACE64 *space, uintptr_t address
 	assert(space == (struct ADDRESS_SPACE64 *) (void *) &space_token64 && pins64 > 0);
 	if (!process64_user_range_valid((void *) address, 1)) { return -14; }
 	page->kernel_address = address;
+	page->permissions = USER_READ64 | (readonly64 ? 0 : USER_WRITE64);
+	page->born = 0;
 	return 0;
 }
+uint64_t address_space_serial64(const struct ADDRESS_SPACE64 *space) { (void) space; return 0; }
 
 void *process64_io_buffer(size_t size)
 {
@@ -2063,7 +2083,8 @@ static int test_unix_signals64(void)
 		{UNIX64_SYS_KILL, {11, 22, 3}}, {UNIX64_SYS_SETPGID, {11, 22, 4}},
 		{UNIX64_SYS_GETPGID, {11, 0, 5}}, {UNIX64_SYS_SETSID, {0, 0, 6}},
 		{UNIX64_SYS_GETSID, {11, 0, 7}}, {UNIX64_SYS_THREAD_KILL, {11, 22, 8}},
-		{UNIX64_SYS_SIGPENDING, {0, 0, 9}},
+		{UNIX64_SYS_SIGPENDING, {0, 0, 9}}, {UNIX64_SYS_MMAP, {11, 22, 11}},
+		{UNIX64_SYS_MUNMAP, {11, 22, 12}}, {UNIX64_SYS_MPROTECT, {11, 22, 13}},
 	};
 
 	reset64();

@@ -43,6 +43,8 @@ def run(ahci: bool, log: str) -> None:
             print("thread and process signals, stop and continue: PASS", flush=True)
             console.probe("ends")
             print("exit, fault, kill and exec with waiting threads: PASS", flush=True)
+            console.probe("maps")
+            print("mappings changed under I/O, fork and other threads: PASS", flush=True)
             console.close_waiting()
             print("window close with waiting threads: PASS", flush=True)
 

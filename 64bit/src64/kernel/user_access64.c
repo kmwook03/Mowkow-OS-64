@@ -1,3 +1,4 @@
+#include <arch/platform64.h>
 #include <kstring64.h>
 #include <process64.h>
 #include <user_access64.h>
@@ -6,6 +7,7 @@ int user_access_begin64(struct USER_ACCESS64 *access, const void *user,
 	size_t size, unsigned int permissions)
 {
 	struct PROCESS64 *process = process64_current();
+	uint64_t serial;
 	int status;
 
 	if (access == NULL || access->permissions != 0 || access->space != NULL ||
@@ -16,6 +18,7 @@ int user_access_begin64(struct USER_ACCESS64 *access, const void *user,
 	 */
 	status = address_space_pin64(process->memory->space);
 	if (status != 0) { return -14; }
+	serial = address_space_serial64(process->memory->space);
 	if (!(permissions == USER_WRITE64 ? process64_user_write_valid((void *) user, size) :
 		process64_user_range_valid(user, size))) {
 		(void) address_space_unpin64(process->memory->space);
@@ -23,7 +26,7 @@ int user_access_begin64(struct USER_ACCESS64 *access, const void *user,
 	}
 	*access = (struct USER_ACCESS64) {
 		.space = process->memory->space, .address = (uintptr_t) user,
-		.size = size, .permissions = permissions
+		.size = size, .permissions = permissions, .serial = serial
 	};
 	return 0;
 }
@@ -48,12 +51,21 @@ static int copy_access64(const struct USER_ACCESS64 *access, void *kernel,
 	while (size != 0) {
 		struct USER_PAGE64 page;
 		size_t count = USER_PAGE_SIZE64 - (user & (USER_PAGE_SIZE64 - 1));
+		uint64_t irq;
 
 		if (count > size) { count = size; }
-		/* The lease proved every leaf and freezes the original mappings. */
-		if (address_space_query64(access->space, user, &page) != 0) { return -14; }
+		/* Another thread may have changed the mapping since the lease began;
+		 * it cannot between this look and the end of the page.
+		 */
+		irq = platform_irq_save64();
+		if (address_space_query64(access->space, user, &page) != 0 ||
+			(page.permissions & access->permissions) == 0 || page.born > access->serial) {
+			platform_irq_restore64(irq);
+			return -14;
+		}
 		if (output) { memcpy((void *) page.kernel_address, bytes, count); }
 		else { memcpy(bytes, (const void *) page.kernel_address, count); }
+		platform_irq_restore64(irq);
 		user += count;
 		bytes += count;
 		size -= count;

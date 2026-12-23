@@ -228,6 +228,9 @@ struct PROCESS_THREAD64 *process64_current_thread(void)
 
 static int process_user_access64(const void *ptr, size_t size, unsigned int access)
 {
+	static const struct PROCESS64_RANGE window = {
+		.base = UNIX_MAP_BASE64, .size = UNIX_MAP_END64 - UNIX_MAP_BASE64
+	};
 	struct PROCESS64 *process = process64_current();
 	uintptr_t p;
 
@@ -240,7 +243,8 @@ static int process_user_access64(const void *ptr, size_t size, unsigned int acce
 	}
 	if (!range_contains64(&process->memory->image, p, size) &&
 		!range_contains64(&process->memory->stack, p, size) &&
-		!range_contains64(&process->memory->heap, p, size)) { return 0; }
+		!range_contains64(&process->memory->heap, p, size) &&
+		!range_contains64(&window, p, size)) { return 0; }
 	return size == 0 || address_space_validate64(process->memory->space, p, size, access) == 0;
 }
 
@@ -1165,7 +1169,9 @@ int64_t process64_fork_user64(const void *frame, const void *fp)
 	signal64_fork(parent, child);
 	source = parent->memory; target = child->memory;
 	platform_user_capture64(&child->thread.fork_context, frame, fp, 1);
+	(void) mutex64_lock(&source->mm_mutex);
 	status = address_space_clone64(source->space, &target->space);
+	(void) mutex64_unlock(&source->mm_mutex);
 	if (status != 0) { goto failed; }
 	/* Only scalar image metadata is copied. Clone owns all mapped backing;
 	 * the child's embedded backing descriptors remain empty and stable.

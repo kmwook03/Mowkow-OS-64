@@ -1,5 +1,6 @@
 #include "address_space_fixture64.h"
 #include "address_space_clone64.h"
+#include "address_space_window64.h"
 
 static void initialization64(void)
 {
@@ -301,6 +302,7 @@ int main(void)
 {
 	initialization64(); failures64(); mappings64(); activation64(); preservation64(); backing64();
 	mapping_lifetime64(); clone_spaces64();
+	window_changes64(); window_limits64(); window_clone64();
 	puts("address spaces: lifecycle, isolation, permissions, rollback, activation PASS");
 	return 0;
 }

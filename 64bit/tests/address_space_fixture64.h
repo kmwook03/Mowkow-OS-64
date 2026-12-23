@@ -17,7 +17,7 @@ static void *copy_with_preemption64(void *destination, const void *source, size_
 #include "../src64/arch/x86_64/address_space64.c"
 #endif
 
-#define ARENA_PAGES64 16384U
+#define ARENA_PAGES64 32768U
 static unsigned char arena64[ARENA_PAGES64 * 4096U] __attribute__((aligned(4096)));
 static size_t allocations64[ARENA_PAGES64];
 static unsigned char occupied64[ARENA_PAGES64];
@@ -149,6 +149,7 @@ static void reset64(void)
 {
 	memset(&kernel_space64, 0, sizeof(kernel_space64));
 	memset(spaces64, 0, sizeof(spaces64));
+	memset(backings64, 0, sizeof(backings64));
 	memset(allocations64, 0, sizeof(allocations64));
 	memset(occupied64, 0, sizeof(occupied64));
 	active_space64 = NULL;

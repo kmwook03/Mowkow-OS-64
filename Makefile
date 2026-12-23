@@ -73,7 +73,7 @@ help :
 	@echo "    make test64-shutdown[-ahci]  시스템 종료·재부팅 파일 보존 검사"
 	@echo "    make test64-ext2[-ahci]      ext2 재부팅 확인·디스크 오류 주입 검사"
 	@echo "    make test64-ipc[-ahci]       파이프·시그널·다단 실행·대기 중 창 닫기 검사"
-	@echo "    make test64-thread[-ahci]    thread 선점·종료·exec·시그널·공유 파일 검사"
+	@echo "    make test64-thread[-ahci]    thread 선점·종료·exec·시그널·공유 파일·mmap 검사"
 	@echo "    make test64-tty[-ahci]       터미널 입력·작업 제어·한글 조합·창 크기·끊김 검사"
 	@echo "    make test64-shell[-ahci]     UNIX 셸의 명령·파이프·작업 제어·창 닫기 검사"
 	@echo ""

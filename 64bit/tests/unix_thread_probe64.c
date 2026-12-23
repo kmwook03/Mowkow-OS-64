@@ -550,6 +550,177 @@ static void files64(void)
 	join64(0);
 }
 
+#define RW64 (UNIX64_PROT_READ | UNIX64_PROT_WRITE)
+#define ANON64 (UNIX64_MAP_PRIVATE | UNIX64_MAP_ANONYMOUS)
+#define FIXED64 (ANON64 | UNIX64_MAP_FIXED)
+
+static int64_t map64(uintptr_t address, size_t size, unsigned int flags)
+{
+	return call64(UNIX64_SYS_MMAP, address, size, RW64, flags);
+}
+
+static void unmap64(uintptr_t address, size_t size)
+{
+	EXPECT64(call64(UNIX64_SYS_MUNMAP, address, size, 0, 0), 0);
+}
+
+static volatile unsigned char *region64;
+
+static void pipe_read64(struct WORKER64 *worker)
+{
+	worker->result = call64(UNIX64_SYS_READ, (uintptr_t) pipe64[0], (uintptr_t) region64, 16, 0);
+}
+
+static void churns64(struct WORKER64 *worker)
+{
+	for (int i = 0; i < 150; i++) {
+		const size_t size = 4096 * (size_t) (1 + (i * 7 + worker->index) % 40);
+		int64_t place = map64(0, size, ANON64);
+		volatile uint64_t *data = (volatile uint64_t *) place;
+
+		EXPECT64(place > 0, 1);
+		for (size_t at = 0; at < size / 8; at += 512) {
+			EXPECT64(data[at], 0);
+			data[at] = (uint64_t) worker->tid;
+		}
+		if (i % 16 == 0) { sleep64(0); }
+		for (size_t at = 0; at < size / 8; at += 512) { EXPECT64(data[at], worker->tid); }
+		unmap64((uintptr_t) place, size);
+	}
+}
+
+/* Fill the region from a file over and over while others replace it. */
+static void fills64(struct WORKER64 *worker)
+{
+	int64_t fd = call64(UNIX64_SYS_OPEN, (uintptr_t) "/boot/ioprobe", 0, 0, 0);
+
+	EXPECT64(fd > 2, 1);
+	while (__atomic_load_n(&ready64, __ATOMIC_ACQUIRE) == 0) {
+		int64_t count = call64(UNIX64_SYS_PREAD, (uintptr_t) fd, (uintptr_t) region64, 8192, 0);
+
+		EXPECT64(count == 8192 || count == -14, 1);
+		worker->result += count == 8192;
+	}
+	EXPECT64(call64(UNIX64_SYS_CLOSE, (uintptr_t) fd, 0, 0, 0), 0);
+}
+
+/* A deep enough recursion leaves the mapped stack for its guard. */
+static int descend64(int depth)
+{
+	volatile char frame[1024];
+
+	frame[0] = (char) depth;
+	return depth == 0 ? 0 : descend64(depth - 1) + frame[0];
+}
+static void overflows64(struct WORKER64 *worker) { worker->result = descend64(1000); }
+
+static void maps64(void)
+{
+	static const unsigned char code[] = {
+#ifdef __aarch64__
+		0x40, 0x05, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6
+#else
+		0xb8, 42, 0, 0, 0, 0xc3
+#endif
+	};
+	volatile unsigned char *data, *shared;
+	int64_t place, pid;
+
+	place = map64(0, 3 * 4096, ANON64);
+	EXPECT64(place > 0, 1);
+	data = (volatile unsigned char *) place;
+	/* Code, once it is no longer writable. */
+	for (size_t i = 0; i < sizeof(code); i++) { data[i] = code[i]; }
+	EXPECT64(call64(UNIX64_SYS_MPROTECT, (uintptr_t) data, 4096,
+		UNIX64_PROT_WRITE | UNIX64_PROT_EXEC, 0), -95);
+	EXPECT64(call64(UNIX64_SYS_MPROTECT, (uintptr_t) data, 4096,
+		UNIX64_PROT_READ | UNIX64_PROT_EXEC, 0), 0);
+	EXPECT64(((int (*)(void)) (uintptr_t) data)(), 42);
+	shared = (volatile unsigned char *) map64(0, 4096, UNIX64_MAP_SHARED | UNIX64_MAP_ANONYMOUS);
+	EXPECT64((int64_t) (uintptr_t) shared > 0, 1);
+	unmap64((uintptr_t) data + 2 * 4096, 4096);
+	/* Each fault ends one child: read-only, gone, and a plain copy. */
+	for (int kind = 0; kind < 3; kind++) {
+		pid = call64(UNIX64_SYS_FORK, 0, 0, 0, 0);
+		if (pid == 0) {
+			shared[kind] = 5;
+			data[4096] = 9;
+			data[kind == 0 ? 0 : kind == 1 ? 2 * 4096 : 4097] = 1;
+			stop64(0);
+		}
+		reap64(pid, kind == 2 ? 0 : UNIX64_SIGSEGV);
+		EXPECT64(shared[kind], 5);
+		EXPECT64(data[4096], 0);
+	}
+	unmap64((uintptr_t) data, 2 * 4096);
+	unmap64((uintptr_t) shared, 4096);
+
+	/* A read sleeps; its buffer goes, or something else comes there. */
+	EXPECT64(call64(UNIX64_SYS_PIPE, (uintptr_t) pipe64, 0, 0, 0), 0);
+	for (int kind = 0; kind < 2; kind++) {
+		region64 = (volatile unsigned char *) map64(0, 4096, ANON64);
+		EXPECT64(start64(0, pipe_read64) > 0, 1);
+		sleep64(30);
+		unmap64((uintptr_t) region64, 4096);
+		if (kind == 1) {
+			EXPECT64(map64((uintptr_t) region64, 4096, FIXED64), (int64_t) (uintptr_t) region64);
+		}
+		EXPECT64(call64(UNIX64_SYS_WRITE, (uintptr_t) pipe64[1], (uintptr_t) "old", 3, 0), 3);
+		join64(0);
+		EXPECT64(workers64[0].result, -14);
+		if (kind == 1) {
+			EXPECT64(region64[0], 0);
+			unmap64((uintptr_t) region64, 4096);
+		}
+	}
+
+	/* Mappings come and go in several threads, and forks copy them. */
+	for (int i = 0; i < 6; i++) { EXPECT64(start64(i, churns64) > 0, 1); }
+	for (int i = 0; i < 5; i++) {
+		pid = call64(UNIX64_SYS_FORK, 0, 0, 0, 0);
+		if (pid == 0) { stop64(3); }
+		reap64(pid, 3 << 8);
+	}
+	for (int i = 0; i < 6; i++) { join64(i); }
+	ready64 = 0;
+	region64 = (volatile unsigned char *) map64(0, 8192, ANON64);
+	EXPECT64(start64(0, fills64) > 0, 1);
+	EXPECT64(start64(1, fills64) > 0, 1);
+	for (int i = 0; i < 3000; i++) {
+		if (i % 3 == 0) { unmap64((uintptr_t) region64, 8192); }
+		EXPECT64(map64((uintptr_t) region64, 8192, FIXED64), (int64_t) (uintptr_t) region64);
+		if (i % 100 == 0) { sleep64(10); }
+	}
+	ready64 = 1;
+	join64(0);
+	join64(1);
+	EXPECT64(workers64[0].result > 0 && workers64[1].result > 0, 1);
+	unmap64((uintptr_t) region64, 8192);
+
+	/* The guard page stops a thread, not some other mapping. */
+	pid = call64(UNIX64_SYS_FORK, 0, 0, 0, 0);
+	if (pid == 0) {
+		uintptr_t stack = (uintptr_t) map64(0, 65536 + 4096, ANON64);
+		struct WORKER64 *worker = &workers64[0];
+
+		EXPECT64(call64(UNIX64_SYS_MPROTECT, stack, 4096, 0, 0), 0);
+		*worker = (struct WORKER64) {.self = worker, .body = overflows64};
+		EXPECT64(call64(UNIX64_SYS_THREAD_CREATE, (uintptr_t) entry64, stack + 65536 + 4096,
+			(uintptr_t) worker, (uintptr_t) worker) > 0, 1);
+		join64(0);
+		stop64(0);
+	}
+	reap64(pid, UNIX64_SIGSEGV);
+
+	/* The limit, and that all of it comes back. */
+	for (int i = 0; i < 20; i++) {
+		place = map64(0, 32 << 20, ANON64);
+		EXPECT64(place > 0, 1);
+		EXPECT64(map64(0, (32 << 20) + 4096, ANON64), -12);
+		unmap64((uintptr_t) place, 32 << 20);
+	}
+}
+
 static int same64(const char *left, const char *right)
 {
 	while (*left != 0 && *left == *right) { left++; right++; }
@@ -567,6 +738,7 @@ void exec_probe_entry64(uintptr_t argument, char **legacy_argv)
 		ends64();
 	} else if (same64(mode, "signals")) { signals64(); }
 	else if (same64(mode, "files")) { files64(); }
+	else if (same64(mode, "maps")) { maps64(); }
 	else if (same64(mode, "alone")) { alone64(); }
 	else if (same64(mode, "block")) {
 		EXPECT64(call64(UNIX64_SYS_PIPE, (uintptr_t) pipe64, 0, 0, 0), 0);

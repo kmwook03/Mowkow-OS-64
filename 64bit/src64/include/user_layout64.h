@@ -14,6 +14,10 @@
 #define USER_STACK_GUARD_END64 0x100301000ULL
 #define UNIX_HEAP_BASE64 0x110000000ULL
 #define UNIX_HEAP_SIZE64 0x800000ULL
+/* Where mmap places things. Leaf tables appear as mappings need them. */
+#define UNIX_MAP_BASE64 0x120000000ULL
+#define UNIX_MAP_END64 0x130000000ULL
+#define UNIX_MAP_TABLES64 128U
 /* Init, a shell, a pipeline of eight and the image that each one's exec
  * prepares beside its old one, with some left for other windows.
  */
@@ -23,6 +27,11 @@ _Static_assert(UNIX_HEAP_BASE64 >= USER_STACK_GUARD_END64 &&
 	UNIX_HEAP_SIZE64 % USER_PAGE_SIZE64 == 0 &&
 	UNIX_HEAP_SIZE64 <= (1ULL << 39) - UNIX_HEAP_BASE64,
 	"UNIX arena separated from legacy heap and stack");
+
+_Static_assert(UNIX_MAP_BASE64 >= UNIX_HEAP_BASE64 + UNIX_HEAP_SIZE64 &&
+	UNIX_MAP_END64 - UNIX_MAP_BASE64 == (uint64_t) UNIX_MAP_TABLES64 << 21 &&
+	(UNIX_MAP_BASE64 >> 30) == 4 && ((UNIX_MAP_END64 - 1) >> 30) == 4,
+	"mmap window beside the arena, in the same GiB");
 
 _Static_assert(USER_PAGE_SIZE64 == MEMMAN64_PAGE_SIZE, "user/allocator page size");
 _Static_assert(((USER_IMAGE_BASE64 | USER_IMAGE_END64 | USER_HEAP_BASE64 |
