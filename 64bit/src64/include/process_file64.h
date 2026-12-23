@@ -67,6 +67,11 @@ int process_file_inherit64(struct PROCESS64 *parent, struct PROCESS64 *child);
  * Returns 0 or -ENFILE, leaving the table empty on failure.
  */
 int process_file_stdio64(struct PROCESS64 *process, struct CONSOLE64 *console);
+/* Make a reserved OFD a stream on the calling process's console, in the
+ * directions its access bits allow; for /dev's open callback. Task context.
+ * Returns 0, or -ENXIO without a console, leaving the OFD unchanged.
+ */
+int process_file_console64(struct UNIX_FILE64 *file);
 /* Nonzero when an open descriptor names a console stream. irq-safe snapshot. */
 int process_file_tty64(const struct PROCESS64_FILE *file);
 /* Validate an open descriptor's access mode for one direction without I/O:

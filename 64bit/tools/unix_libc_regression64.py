@@ -105,7 +105,9 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str) -> None:
                 console.wait_seen(offset, "libc: DTOR\n", 20)
                 console.wait_seen(offset, "종료 코드: 37\n", 20)
             output = console.text()[before:]
+            # Three rounds of each probe write one line through /dev/tty.
             if (output.count("종료 코드: 37") != 2 or "FAIL" in output or
+                    output.count("libc: DEVTTY\n") != 6 or
                     output.count("USER EXCEPTION") != 2):
                 raise AssertionError(output)
         # QEMU is gone without a shutdown: still mounted read-write, yet every

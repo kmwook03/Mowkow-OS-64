@@ -27,8 +27,13 @@ static const struct PROCESS_FILE_OPS64 fat_ops64 = {
 
 static int64_t console_read64(struct UNIX_FILE64 *file, void *buffer, size_t size);
 static int64_t console_write64(struct UNIX_FILE64 *file, const void *buffer, size_t size);
-static const struct PROCESS_FILE_OPS64 console_input_ops64 = {.read = console_read64};
-static const struct PROCESS_FILE_OPS64 console_output_ops64 = {.write = console_write64};
+static int console_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info);
+/* Each OFD's access bits select the direction. */
+static const struct PROCESS_FILE_OPS64 console_ops64 = {
+	.read = console_read64,
+	.write = console_write64,
+	.stat = console_stat64,
+};
 
 static int seekable64(const struct UNIX_FILE64 *shared)
 {
@@ -444,6 +449,26 @@ static int64_t console_write64(struct UNIX_FILE64 *file, const void *buffer, siz
 	return (int64_t) size;
 }
 
+/* Stdio has no node; it is the terminal /dev/tty names. */
+static int console_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info)
+{
+	*info = (struct FILE_INFO64) {
+		.identity64 = file->node != NULL ? file->node->identity : VFS_TTY_IDENTITY64,
+		.flags64 = FILE_DEVICE64,
+	};
+	return 0;
+}
+
+int process_file_console64(struct UNIX_FILE64 *file)
+{
+	struct PROCESS64 *process = process64_current();
+
+	if (process == NULL || process->console == NULL) { return -6; }
+	file->ops = &console_ops64;
+	file->console = process->console;
+	return 0;
+}
+
 int process_file_stdio64(struct PROCESS64 *process, struct CONSOLE64 *console)
 {
 	if (process == NULL || console == NULL) { return -22; }
@@ -453,8 +478,7 @@ int process_file_stdio64(struct PROCESS64 *process, struct CONSOLE64 *console)
 	int status = -23;
 
 	if (input != NULL && output != NULL) {
-		input->ops = &console_input_ops64;
-		output->ops = &console_output_ops64;
+		input->ops = output->ops = &console_ops64;
 		input->console = output->console = console;
 		output->references = 2;
 		process->files[0] = (struct PROCESS64_FILE) {.used = 1, .shared = input};
@@ -473,8 +497,7 @@ int process_file_tty64(const struct PROCESS64_FILE *file)
 {
 	uint64_t irq = platform_irq_save64();
 	const struct UNIX_FILE64 *shared = file != NULL && file->used ? file->shared : NULL;
-	int tty = shared != NULL && (shared->ops == &console_input_ops64 ||
-		shared->ops == &console_output_ops64);
+	int tty = shared != NULL && shared->ops == &console_ops64;
 
 	platform_irq_restore64(irq);
 	return tty;

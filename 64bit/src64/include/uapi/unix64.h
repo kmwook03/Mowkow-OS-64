@@ -75,7 +75,8 @@
  * or permission bits: uid/gid are 0 and mode is S_IFREG 0644 or S_IFDIR 0755,
  * minus write bits for the read-only attribute. All three times are the FAT
  * modification time read as UTC (0 if absent); links is 1 and blocks counts
- * 512-byte units. The root directory is inode 1. Console FSTAT is S_IFCHR.
+ * 512-byte units. FAT's root directory is inode 1. Devices and console
+ * stdio are S_IFCHR 0666; stdio reports /dev/tty's inode.
  */
 #define UNIX64_SYS_FSTAT 0x11d
 #define UNIX64_SYS_STAT 0x11e

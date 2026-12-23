@@ -399,6 +399,18 @@ int main(int argc, char **argv)
 	REQUIRE(other.st_ino == info.st_ino && stat("../boot/libc.out", &other) == 0);
 	REQUIRE(open("absent", O_RDONLY) == -1 && errno == ENOENT && close(fd) == 0);
 	REQUIRE(chdir("..") == 0 && getcwd(cwd, sizeof(cwd)) == cwd && strcmp(cwd, "/") == 0);
+	/* /dev: null, and the console under its device name with stdio's inode. */
+	fd = open("/dev/null", O_RDWR | O_CREAT | O_TRUNC, 0666);
+	REQUIRE(fd >= 0 && write(fd, "gone", 4) == 4 && read(fd, buffer, 4) == 0);
+	REQUIRE(fstat(fd, &info) == 0 && S_ISCHR(info.st_mode) && !isatty(fd) && close(fd) == 0);
+	fd = open("/dev/tty", O_RDWR);
+	REQUIRE(fd >= 0 && isatty(fd) && fstat(fd, &info) == 0 && fstat(1, &other) == 0);
+	REQUIRE(info.st_ino == other.st_ino && lseek(fd, 0, SEEK_CUR) == -1 && errno == ESPIPE);
+	REQUIRE(write(fd, "libc: DEVTTY\n", 13) == 13 && close(fd) == 0);
+	fd = open("/dev/console", O_WRONLY);
+	REQUIRE(fd >= 0 && isatty(fd) && read(fd, buffer, 1) == -1 && errno == EBADF);
+	REQUIRE(close(fd) == 0 && open("/dev/new", O_WRONLY | O_CREAT, 0666) == -1);
+	REQUIRE(errno == EACCES && rmdir("/dev") == -1 && errno == EBUSY);
 	/* ext2 on "/" is read-write: overwrite, create with a hole, fsync. The
 	 * runner checks the files with e2fsck and debugfs after QEMU exits.
 	 */

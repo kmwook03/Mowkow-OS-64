@@ -152,9 +152,9 @@ LFN_LAST = 0x40
 LFN_UNITS_PER_ENTRY = 13
 NT_LOWER_BASE = 0x08
 NT_LOWER_EXT = 0x10
-# Empty FAT root directory for tmpfs when FAT is "/" for lack of a usable ext2.
-MOUNT_DIRECTORIES = ("tmp",)
-# Every ext2 root has these (docs/unix/storage.md); boot and tmp are mounted on.
+# Empty FAT mount points, used when FAT is "/" for lack of a usable ext2.
+MOUNT_DIRECTORIES = ("tmp", "dev")
+# Every ext2 root has these (docs/unix/storage.md); boot, dev and tmp are mounted on.
 EXT2_DIRECTORIES = ("bin", "boot", "dev", "etc", "home", "tmp", "usr")
 
 

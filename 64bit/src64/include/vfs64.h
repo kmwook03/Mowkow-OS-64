@@ -47,6 +47,11 @@ int vfs_path_join64(char *out, const char *base, const char *text);
 #define VFS_NODE_DIR64 1U
 #define VFS_NODE_FILE64 2U
 #define VFS_MOUNTS64 4
+/* Identities are unique across mounts: FAT stays below 1 << 60, /dev, ext2 and
+ * tmpfs set bits 61, 62 and 63. Console stdio reports the tty's.
+ */
+#define VFS_DEV_IDENTITY64 (1ULL << 61)
+#define VFS_TTY_IDENTITY64 (VFS_DEV_IDENTITY64 + 2)
 
 struct VFS_NODE64;
 struct VFS_MOUNT64;
@@ -201,6 +206,10 @@ int vfs_fat_mount64(const char *path);
  * vfs_mount64() errors; the system runs without /tmp on failure.
  */
 int vfs_tmpfs_mount64(void);
+/* Boot, after "/" is mounted: mount the device files null, tty and console on
+ * the "/dev" directory. Same errors as tmpfs; the system runs without /dev.
+ */
+int vfs_devfs_mount64(void);
 /* Boot, after block64_init(): mount the first MBR slice of type 0x83 as ext2
  * on `path`. ENODEV without such a slice, EINVAL/
  * ENOTSUP/EIO for a superblock outside the supported format, EBUSY when
