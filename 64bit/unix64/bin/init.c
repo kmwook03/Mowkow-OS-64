@@ -1,20 +1,22 @@
-/* Leader of a console window's session. It starts the shell and waits; a shell
- * that a signal ends is started again, one that exits ends the session. The
- * kernel's PID 1 adopts orphans, so this init has none to collect.
+/* Leader of a console window's session. It starts login, which becomes the
+ * user's shell, and waits; a shell that a signal ends is started again through
+ * login, one that exits ends the session. The kernel's PID 1 adopts orphans, so
+ * this init has none to collect.
  */
 #include "lib.h"
 
 int main(int argc, char **argv, char **envp)
 {
-	static char *const shell[] = {"sh", NULL};
-	static char *const environment[] = {"PATH=/bin", "HOME=/home", NULL};
+	static char *const login[] = {"login", NULL};
+	static char *const environment[] = {NULL};
 	int32_t status = 0;
 
 	(void) argc; (void) argv; (void) envp;
-	if (call(UNIX64_SYS_CHDIR, ADDRESS("/home"), 0, 0, 0) != 0) {
-		(void) call(UNIX64_SYS_CHDIR, ADDRESS("/"), 0, 0, 0);
-	}
+	/* login shares this group until its shell has one, and undoes these. */
 	handle(UNIX64_SIGTTOU, UNIX64_SIG_IGN);
+	handle(UNIX64_SIGINT, UNIX64_SIG_IGN);
+	handle(UNIX64_SIGQUIT, UNIX64_SIG_IGN);
+	handle(UNIX64_SIGTSTP, UNIX64_SIG_IGN);
 	/* One that cannot even start must not keep this busy for ever. */
 	for (int attempt = 0; attempt < 5; attempt++) {
 		int64_t pid, result;
@@ -23,9 +25,9 @@ int main(int argc, char **argv, char **envp)
 		(void) terminal(0, UNIX64_TTY_SETPGRP, (uint64_t) call(UNIX64_SYS_GETPGID, 0, 0, 0, 0));
 		pid = call(UNIX64_SYS_FORK, 0, 0, 0, 0);
 		if (pid == 0) {
-			result = call(UNIX64_SYS_EXECVE, ADDRESS("/bin/sh"), ADDRESS(shell),
+			result = call(UNIX64_SYS_EXECVE, ADDRESS("/bin/login"), ADDRESS(login),
 				ADDRESS(environment), 0);
-			complain("init", "/bin/sh", result);
+			complain("init", "/bin/login", result);
 			quit(127);
 		}
 		if (pid < 0) {

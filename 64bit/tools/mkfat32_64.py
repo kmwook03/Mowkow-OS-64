@@ -486,12 +486,22 @@ def mbr_sector(code: bytes) -> bytes:
     return bytes(sector)
 
 
+def home_owners(root: Path | None) -> list[tuple[str, int, int]]:
+    """(directory, uid, gid) of the users' directories under /home in `root`."""
+    if root is None or not (root / "etc/passwd").is_file():
+        return []
+    users = [line.split(":") for line in (root / "etc/passwd").read_text().splitlines()]
+    return [(user[5], int(user[2]), int(user[3])) for user in users
+            if len(user) == 7 and user[5] == f"/home/{user[0]}" and
+            (root / "home" / user[0]).is_dir()]
+
+
 def ext2_partition(root: Path | None) -> bytes:
     """Format the ext2 partition in the kernel's accepted subset.
 
     `root`, if given, is copied in by mke2fs -d; debugfs then makes root own
-    the copies (-d records this host's owner and last access) and adds the missing
-    EXT2_DIRECTORIES.
+    the copies (-d records this host's owner and last access), but /home/NAME goes to NAME of
+    its etc/passwd, and adds the missing EXT2_DIRECTORIES.
     A fixed time and a cleared UUID keep the bytes reproducible. Requires
     e2fsprogs.
     """
@@ -514,7 +524,9 @@ def ext2_partition(root: Path | None) -> bytes:
                   for path in root.rglob("*")} if root is not None else ()
         script.write_text("".join(f"sif <{12 + i}> {field}\n" for i in range(len(copied))
                                   for field in ("uid 0", "gid 0", "atime @1767225600")) +
-                          "".join(f"mkdir /{name}\n" for name in missing))
+                          "".join(f"mkdir /{name}\n" for name in missing) +
+                          "".join(f"sif {home} uid {uid}\nsif {home} gid {gid}\n"
+                                  for home, uid, gid in home_owners(root)))
         environment = {**os.environ, "E2FSPROGS_FAKE_TIME": "1767225600"}
         try:
             subprocess.run(command, check=True, capture_output=True, timeout=60, env=environment)
