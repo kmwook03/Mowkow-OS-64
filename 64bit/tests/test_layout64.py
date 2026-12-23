@@ -281,7 +281,7 @@ class Fat32LayoutTest(unittest.TestCase):
                                    capture_output=True, text=True, check=True).stdout
             for name in ("boot", "dev", "etc", "home", "tmp", "usr"):
                 self.assertRegex(names, rf"/\d+/040755/0/0/{name}/")
-            self.assertRegex(names, r"/\d+/040\d+/\d+/\d+/bin/")
+            self.assertRegex(names, r"/\d+/040\d+/0/0/bin/")
             self.assertEqual(subprocess.run(["debugfs", "-R", "cat /bin/tool", str(image)],
                                             capture_output=True, check=True).stdout, b"x")
             subprocess.run(["e2fsck", "-fn", str(image)], capture_output=True, check=True)

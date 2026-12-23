@@ -489,8 +489,9 @@ def mbr_sector(code: bytes) -> bytes:
 def ext2_partition(root: Path | None) -> bytes:
     """Format the ext2 partition in the kernel's accepted subset.
 
-    `root`, if given, is copied in by mke2fs -d; debugfs then adds the missing
-    EXT2_DIRECTORIES, root-owned (-d would record this host's owner and ctime).
+    `root`, if given, is copied in by mke2fs -d; debugfs then makes root own
+    the copies (-d records this host's owner) and adds the missing
+    EXT2_DIRECTORIES.
     A fixed time and a cleared UUID keep the bytes reproducible. Requires
     e2fsprogs.
     """
@@ -508,7 +509,12 @@ def ext2_partition(root: Path | None) -> bytes:
         missing = [name for name in EXT2_DIRECTORIES
                    if root is None or not (root / name).is_dir()]
         script = Path(temporary) / "mkdir.cmd"
-        script.write_text("".join(f"mkdir /{name}\n" for name in missing))
+        # -d numbers inodes in order from 12, after lost+found.
+        copied = {(path.lstat().st_dev, path.lstat().st_ino)
+                  for path in root.rglob("*")} if root is not None else ()
+        script.write_text("".join(f"sif <{12 + i}> {field} 0\n" for i in range(len(copied))
+                                  for field in ("uid", "gid")) +
+                          "".join(f"mkdir /{name}\n" for name in missing))
         environment = {**os.environ, "E2FSPROGS_FAKE_TIME": "1767225600"}
         try:
             subprocess.run(command, check=True, capture_output=True, timeout=60, env=environment)
