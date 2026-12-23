@@ -197,6 +197,41 @@ int process64_signal_set64(uintptr_t handler, uintptr_t restorer)
 {
 	(void) handler; (void) restorer; return -38;
 }
+/* signal64.c has its own fixture; these record what reaches it. */
+static uint64_t signal_args64[3], interrupted64[2];
+static int sent64;
+static int64_t signal_call64(uint64_t a, uint64_t b, uint64_t c)
+{
+	signal_args64[0] = a; signal_args64[1] = b; signal_args64[2] = c;
+	return 5;
+}
+int64_t signal64_action(uint64_t number, const void *action, void *old)
+{
+	return signal_call64(number, (uintptr_t) action, (uintptr_t) old);
+}
+int64_t signal64_mask(uint64_t how, uint64_t mask) { return signal_call64(how, mask, 1); }
+int64_t signal64_suspend(uint64_t mask) { (void) signal_call64(mask, 0, 2); return -4; }
+int64_t signal64_kill(int64_t pid, uint64_t number)
+{
+	return signal_call64((uint64_t) pid, number, 3);
+}
+int64_t job64_setpgid(int64_t pid, int64_t pgid)
+{
+	return signal_call64((uint64_t) pid, (uint64_t) pgid, 4);
+}
+int64_t job64_getpgid(int64_t pid) { return signal_call64((uint64_t) pid, 0, 5); }
+int64_t job64_setsid(void) { return signal_call64(0, 0, 6); }
+int64_t job64_getsid(int64_t pid) { return signal_call64((uint64_t) pid, 0, 7); }
+void signal64_send(struct PROCESS64 *target, unsigned int number)
+{
+	assert(irq_off64 && target == current);
+	sent64 = (int) number;
+}
+void signal64_interrupted(struct PROCESS64 *target, uint64_t number, uint64_t argument)
+{
+	assert(target == current);
+	interrupted64[0] = number; interrupted64[1] = argument;
+}
 int process64_signal_user64(uint64_t number, void *frame, void *fp)
 {
 	(void) number; (void) frame; (void) fp; return -38;
@@ -1949,6 +1984,32 @@ static int test_unix_reservation64(void)
 	return 0;
 }
 
+static int test_unix_signals64(void)
+{
+	static const struct { uint64_t number, expected[3]; } calls[] = {
+		{UNIX64_SYS_SIGACTION, {11, 22, 33}}, {UNIX64_SYS_SIGMASK, {11, 22, 1}},
+		{UNIX64_SYS_KILL, {11, 22, 3}}, {UNIX64_SYS_SETPGID, {11, 22, 4}},
+		{UNIX64_SYS_GETPGID, {11, 0, 5}}, {UNIX64_SYS_SETSID, {0, 0, 6}},
+		{UNIX64_SYS_GETSID, {11, 0, 7}},
+	};
+
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+		CHECK64(call64(calls[i].number, 11, 22, 33, 0, 0) == 5);
+		CHECK64(memcmp(signal_args64, calls[i].expected, sizeof(signal_args64)) == 0);
+	}
+	interrupted64[0] = 0;
+	process.signals.pending = 6; process.signals.blocked = 3;
+	CHECK64(call64(UNIX64_SYS_SIGPENDING, 0, 0, 0, 0, 0) == 2);
+	/* EINTR, and only it, is remembered with the call that got it. */
+	CHECK64(interrupted64[0] == 0);
+	CHECK64((int64_t) call64(UNIX64_SYS_SIGSUSPEND, 9, 0, 0, 0, 0) == -4);
+	CHECK64(interrupted64[0] == UNIX64_SYS_SIGSUSPEND && interrupted64[1] == 9);
+	return 0;
+}
+
 static struct UNIX_FILE64 *pipe_ends64[2];
 static unsigned char pipe_data64[3 * PIPE64_CAPACITY + 77], pipe_sink64[sizeof(pipe_data64)];
 static size_t pipe_drained64;
@@ -2067,8 +2128,8 @@ static int test_unix_pipe64(void)
 	CHECK64(call64(UNIX64_SYS_DUP2, 3, 5, 0, 0, 0) == 5);
 	CHECK64(call64(UNIX64_SYS_CLOSE, 5, 0, 0, 0, 0) == 0);
 	CHECK64(ops->write(pipe_ends64[1], pipe_data64, 1) == -4);
-	pipe_peer64 = peer_close_reader64;
-	CHECK64(pipe_io64(UNIX64_SYS_WRITE, 4, 1) == -32);
+	pipe_peer64 = peer_close_reader64; sent64 = 0;
+	CHECK64(pipe_io64(UNIX64_SYS_WRITE, 4, 1) == -32 && sent64 == UNIX64_SIGPIPE);
 	CHECK64(pipe_io64(UNIX64_SYS_WRITE, 4, 1) == -32);
 	CHECK64(call64(UNIX64_SYS_CLOSE, 4, 0, 0, 0, 0) == 0);
 
@@ -2195,6 +2256,7 @@ int main(void)
 	CHECK64(test_unix_fcntl64() == 0);
 	CHECK64(test_unix_dupfd64() == 0);
 	CHECK64(test_unix_dup264() == 0);
+	CHECK64(test_unix_signals64() == 0);
 	CHECK64(test_unix_pipe64() == 0);
 	CHECK64(test_unix_seek64() == 0);
 	CHECK64(test_file_ops64() == 0);

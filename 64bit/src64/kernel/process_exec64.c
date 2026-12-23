@@ -177,9 +177,8 @@ int process64_execve_user64(const char *path, const void *argv, const void *envp
 	else { status = address_space_replace64(old->space, next->space); }
 	if (status == 0) {
 		process->memory = next;
-		process->signal_handler = process->signal_restorer = 0;
-		process->signal_active = 0;
-		process->signal_pending = 0;
+		signal64_exec(process);
+		process->execed = 1;
 		process->thread.initial_rsp = next->initial_rsp;
 		process->thread.initial_argc = 0;
 		process->thread.initial_argv = 0;

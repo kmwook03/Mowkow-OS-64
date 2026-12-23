@@ -13,6 +13,7 @@
 #include "../src64/kernel/process_file64.c"
 #include "../src64/kernel/pipe64.c"
 #include "../src64/kernel/process64.c"
+#include "../src64/kernel/signal64.c"
 #include "../src64/kernel/user_access64.c"
 #include "../src64/kernel/process_exec64.c"
 #ifdef TEST_AS_AARCH64
@@ -135,14 +136,20 @@ int task_run64(struct TASK64 *task, int level, int priority)
 	waiter_wakes64++;
 	return wake_fail64 ? -12 : 0;
 }
+static const void *channel_sleep64;
+static void (*stop_sleep64)(struct PROCESS64 *process);
 int task_sleep_prepare64(struct TASK64 *task)
 {
 	assert(irq_off64 && task == current_task64);
-	return collect_on_sleep64 ? 0 : -22;
+	return collect_on_sleep64 || stop_sleep64 != NULL ? 0 : -22;
 }
-static const void *channel_sleep64;
 int task_sleep_commit64(struct TASK64 *task)
 {
+	if (stop_sleep64 != NULL) {
+		assert(irq_off64);
+		stop_sleep64(task->process);
+		return 0;
+	}
 	if (channel_sleep64 != NULL) {
 		/* The wake finds the sleeper by its channel alone. */
 		int wakes = waiter_wakes64;
@@ -494,7 +501,7 @@ static void channels64(void)
 	closing_console64 = process->console;
 	assert(process64_wait_on64(&token) == -4 && process->channel == NULL);
 	closing_console64 = NULL;
-	process->signal_pending = 1;
+	process->signals.pending = SIGNAL_BIT64(UNIX64_SIGINT);
 	assert(process64_wait_on64(&token) == -4);
 	irq_off64 = 0;
 	channel_sleep64 = NULL; collect_on_sleep64 = 0;
@@ -888,8 +895,8 @@ static void lifecycle64(void)
 	assert(process64_wait_child(parent, -1, 0, &pid, &status) == -16);
 	assert(pid == -99 && status == -99);
 	parent->waiter = NULL;
-	assert(process64_wait_child(parent, -2, 0, &pid, &status) == -22);
-	assert(process64_wait_child(parent, -1, 2, &pid, &status) == -22);
+	assert(process64_wait_child(parent, -2, 0, &pid, &status) == -10);
+	assert(process64_wait_child(parent, -1, 4, &pid, &status) == -22);
 	assert(process64_wait_child(parent, -1, 0, NULL, &status) == -22);
 	for (int mode = 0; mode < 5; mode++) {
 		/* wait encodes only the low byte, independently of the console result. */
@@ -900,7 +907,7 @@ static void lifecycle64(void)
 		uint32_t child_pid = child->pid;
 
 		assert(process64_wait_child(parent, -1, 1, &pid, &status) == -10);
-		assert(process64_wait_child(parent, 0, 0, &pid, &status) == -22);
+		assert(process64_wait_child(parent, 0, 0, &pid, &status) == -10);
 		if (mode == 1) { termination_signal64 = 11; }
 		if (mode >= 2) { fail_exit_free64 = 0; }
 		assert(process64_run_prepared(child) == 0);
@@ -991,6 +998,7 @@ static void lifecycle64(void)
 }
 
 #include "process_exec_fixture64.h"
+#include "process_signal_fixture64.h"
 #include "process_fork_fixture64.h"
 #include "process_file_fixture64.h"
 
@@ -999,6 +1007,7 @@ int main(void)
 	(void) cleaned64;
 	reset64(); assert(address_space_init64() == 0);
 	channels64();
+	jobs64();
 	isolation64();
 	user_copy64(); failures_process64(); permissions_process64();
 	execution64(); close_lifetime64(); command_limits64();

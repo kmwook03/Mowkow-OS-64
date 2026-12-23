@@ -306,6 +306,15 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	switch (number) {
 	case UNIX64_SYS_SIGNAL_SET: return process64_signal_set64(a0, a1);
 	case UNIX64_SYS_SIGNAL_SEND: return process64_signal_send64((int64_t) a0);
+	case UNIX64_SYS_SIGACTION: return signal64_action(a0, (const void *) a1, (void *) a2);
+	case UNIX64_SYS_SIGMASK: return signal64_mask(a0, a1);
+	case UNIX64_SYS_SIGPENDING: return process->signals.pending & process->signals.blocked;
+	case UNIX64_SYS_SIGSUSPEND: return signal64_suspend(a0);
+	case UNIX64_SYS_KILL: return signal64_kill((int64_t) a0, a1);
+	case UNIX64_SYS_SETPGID: return job64_setpgid((int64_t) a0, (int64_t) a1);
+	case UNIX64_SYS_GETPGID: return job64_getpgid((int64_t) a0);
+	case UNIX64_SYS_SETSID: return job64_setsid();
+	case UNIX64_SYS_GETSID: return job64_getsid((int64_t) a0);
 	case UNIX64_SYS_FUTEX_WAIT: return unix_futex_wait64(a0, (int32_t) a1, a2);
 	case UNIX64_SYS_FUTEX_WAKE: return unix_futex_wake64(a0);
 	case UNIX64_SYS_CLOCK_GET: return unix_clock_get64(a0);

@@ -98,7 +98,9 @@ static int64_t pipe_read64(struct UNIX_FILE64 *file, void *buffer, size_t size)
 	return (int64_t) done;
 }
 
-/* All of it, or what fit before an error. Without a reader it is EPIPE. */
+/* All of it, or what fit before an error. Without a reader it is SIGPIPE and,
+ * where that does not kill, EPIPE.
+ */
 static int64_t pipe_write64(struct UNIX_FILE64 *file, const void *buffer, size_t size)
 {
 	struct PIPE64 *pipe = file->pipe;
@@ -113,6 +115,7 @@ static int64_t pipe_write64(struct UNIX_FILE64 *file, const void *buffer, size_t
 		int status = 0;
 
 		if (!pipe->open[PIPE_READER64]) {
+			signal64_send(process64_current(), UNIX64_SIGPIPE);
 			status = -32;
 		} else if (space < needed) {
 			status = file->flags & PROCESS_FILE_NONBLOCK64 ? -11 :

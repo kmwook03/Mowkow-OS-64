@@ -4,6 +4,7 @@
 #include <address_space64.h>
 #include <arch/user_context64.h>
 #include <fd64.h>
+#include <signal64.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <vfs64.h>
@@ -21,6 +22,8 @@
 #define PROCESS64_MAX 32U
 #define PROCESS64_PID_MAX 0x7fffffffU
 #define PROCESS64_WAIT_NOHANG 1U
+#define PROCESS64_WAIT_UNTRACED 2U
+#define PROCESS64_WAIT_CONTINUED 8U
 
 struct PROCESS64_RANGE {
 	uintptr_t base;
@@ -104,17 +107,20 @@ struct PROCESS64 {
 	int auto_reap;
 	int legacy_owner;
 	int wait_status;
+	/* Process group and session, IDs of their first members. */
+	uint32_t pgid;
+	uint32_t sid;
+	/* setpgid may no longer move it from outside. */
+	int execed;
+	int stopped;
+	/* A stop or continue WAITPID has not reported yet, in its encoding. */
+	int job_status;
 	int exited;
 	int exit_status;
 	/* Fork runner is parked before collect kills it and releases its stack. */
 	struct TASK64 *fork_task;
 	struct USER_BACKING64 runner_storage;
-	struct USER_CONTEXT64 signal_context;
-	uintptr_t signal_handler;
-	uintptr_t signal_restorer;
-	uintptr_t signal_return_sp;
-	int signal_active;
-	int signal_pending;
+	struct PROCESS64_SIGNALS signals;
 	struct PROCESS64_FILE files[PROCESS64_MAX_FILES];
 	/* Working directory, NULL and "" meaning "/". Owned like files[] by the
 	 * single execution flow: chdir replaces it, fork takes a reference, exec
@@ -180,7 +186,9 @@ int process64_reserve_child(struct PROCESS64 *parent, struct PROCESS64 **result)
  * must not dereference it after return.
  */
 int process64_run_prepared(struct PROCESS64 *process);
-/* pid > 0 or -1; only NOHANG is supported. Outputs are unchanged on error.
+/* pid as for waitpid: > 0 one child, -1 any, 0 the caller's group, < -1 group
+ * -pid. Outputs are unchanged on error. UNTRACED and CONTINUED also report,
+ * once each, a child that stopped or continued; it stays a child.
  * Returns 0 with reaped_pid=0 when NOHANG finds only live children.
  * One waiter per parent (A: one execution flow); second waiter gets -EBUSY.
  * A console close interrupts blocking wait with -EINTR; caller unwinds to
@@ -201,6 +209,8 @@ int process64_reap_console64(const struct CONSOLE64 *console);
 /* IRQ-safe ownership query, including detached cleanup in progress. */
 int process64_console_busy64(const struct CONSOLE64 *console);
 struct PROCESS64 *process64_current(void);
+/* For walks under irq-save: a table entry, NULL if free or past the end. */
+struct PROCESS64 *process64_slot64(size_t index);
 /* Current task only, no nested use. Lazily grows a supervisor-only I/O buffer
  * up to the largest user range. Failed frees retain ownership; return NULL.
  * Size zero returns a valid kernel address without allocating.

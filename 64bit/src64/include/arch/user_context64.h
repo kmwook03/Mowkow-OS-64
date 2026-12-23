@@ -21,8 +21,11 @@ void platform_user_capture64(struct USER_CONTEXT64 *context,
 int platform_user_resume64(const struct USER_CONTEXT64 *context, uintptr_t *runner);
 void platform_user_restore_tls64(const struct USER_CONTEXT64 *context);
 int platform_user_mode64(const void *frame);
+uintptr_t platform_user_stack64(const void *frame);
+/* Make a user frame issue its syscall again; only the first argument is lost. */
+void platform_user_restart64(void *frame, uint64_t number, uint64_t argument);
 int platform_user_signal_enter64(struct USER_CONTEXT64 *context, void *frame, void *fp,
-	uintptr_t handler, uintptr_t restorer, uintptr_t *return_sp, int zero_result);
+	unsigned int number, uintptr_t handler, uintptr_t restorer, uintptr_t *return_sp, int zero_result);
 int platform_user_signal_restore64(const struct USER_CONTEXT64 *context,
 	void *frame, void *fp, uintptr_t return_sp);
 

@@ -128,9 +128,8 @@ uint64_t arch64_sync_dispatch(struct ARCH64_EXCEPTION_FRAME *frame,
 			(exception_class == 0x20 || exception_class == 0x24 ||
 			 exception_class == 0x22 || exception_class == 0x26 ? 11 : 4);
 
-		process64_terminate_current(PROCESS64_EXIT_FAULT_BASE +
+		return (uint64_t) signal64_fault(PROCESS64_EXIT_FAULT_BASE +
 			(int) exception_class, signal);
-		return 1;
 	}
 	if ((frame->spsr & SPSR64_MODE_MASK) != SPSR64_MODE_EL0T) {
 		arch64_kernel_sync_handler(frame, esr, far);
