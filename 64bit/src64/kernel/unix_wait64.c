@@ -1,5 +1,6 @@
 #include <arch/platform64.h>
 #include <mtask64.h>
+#include <net64.h>
 #include <process64.h>
 #include <uapi/unix64.h>
 #include <unix_wait64.h>
@@ -51,6 +52,7 @@ void unix_wait_tick64(uint64_t ticks)
 			wake_waiter64(waiter, -110);
 		}
 	}
+	net64_tick();
 	platform_irq_restore64(irq);
 }
 
