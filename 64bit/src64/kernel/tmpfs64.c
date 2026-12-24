@@ -233,7 +233,7 @@ static int tmpfs_open64(struct VFS_NODE64 *dir, const char *name, unsigned int f
 
 	(void) dir;
 	flags &= 0xffff;
-	if ((flags & ~31U) || ((flags & 3U) && !(flags & FILE_WRITING64)) ||
+	if ((flags & ~63U) || ((flags & 3U) && !(flags & FILE_WRITING64)) ||
 		((flags & FD64_OPEN_EXCL) && !(flags & FILE_CREATE64))) { return -22; }
 	if (mutex64_lock(&tmpfs_mutex64) != 0) { return -5; }
 	file = find64(name);
@@ -243,6 +243,8 @@ static int tmpfs_open64(struct VFS_NODE64 *dir, const char *name, unsigned int f
 		status = -2;
 	} else if (file != NULL) {
 		status = vfs_permit_open64(&file->attr, ofd, flags);
+		if (status == 0 && (file->attr.mode & UNIX64_S_IFMT) == UNIX64_S_IFSOCK &&
+			!(flags & FD64_OPEN_SOCKET64)) { status = -6; }
 	} else if ((status = vfs_permit64(&tmpfs_root_attr64, VFS_WRITE64 | VFS_EXEC64)) == 0) {
 		/* No inodes left is ENOSPC, as on a full disk. */
 		status = -28;
@@ -255,7 +257,8 @@ static int tmpfs_open64(struct VFS_NODE64 *dir, const char *name, unsigned int f
 				&tmpfs_mount64, &tmpfs_ops64,
 			};
 			memcpy(file->name, name, strlen(name) + 1);
-			vfs_attr_new64(&file->attr, &tmpfs_root_attr64, UNIX64_S_IFREG | mode);
+			vfs_attr_new64(&file->attr, &tmpfs_root_attr64, mode |
+				(flags & FD64_OPEN_SOCKET64 ? UNIX64_S_IFSOCK : UNIX64_S_IFREG));
 			vfs_attr_written64(&tmpfs_root_attr64);
 			status = 0;
 		}

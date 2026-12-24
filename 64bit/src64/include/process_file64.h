@@ -6,6 +6,7 @@
 
 struct UNIX_FILE64;
 struct PIPE64;
+struct SOCKET64;
 struct TTY64;
 
 /* Immutable for the OFD lifetime. Called in task context; callbacks may sleep
@@ -64,6 +65,8 @@ struct UNIX_FILE64 {
 	struct TTY64 *tty;
 	/* Pipe ends only; see pipe64.c. */
 	struct PIPE64 *pipe;
+	/* Sockets only; see socket64.c. */
+	struct SOCKET64 *socket;
 	/* Node-backed files (tmpfs): a reference dropped with the last OFD
 	 * reference, and the shared cursor under the OFD mutex.
 	 */
@@ -136,6 +139,12 @@ int process_file_open_legacy64(struct PROCESS64 *process, const char *name,
  */
 int process_file_pipe64(struct PROCESS64 *process, unsigned int flags, int cloexec,
 	int fds[2]);
+/* Install a socket's one OFD, which owns it from then on, in the lowest free
+ * slot. flags as for a pipe. Caller holds irq-save. Returns 0, -EMFILE or
+ * -ENFILE.
+ */
+int process_file_socket64(struct PROCESS64 *process, struct SOCKET64 *socket,
+	unsigned int flags, int cloexec, int *newfd);
 /* A sibling thread may close or replace a descriptor at any time. Copy it with
  * a reference of its own to `held`, for a whole operation; end that with
  * process_file_close64(held). 0 or -EBADF.

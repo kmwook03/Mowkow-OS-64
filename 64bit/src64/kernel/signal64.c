@@ -285,7 +285,9 @@ void signal64_interrupted(uint64_t number, uint64_t argument)
 	 * FUTEX_WAIT would start its timeout over, so it reports EINTR. */
 	if (number == UNIX64_SYS_READ || number == UNIX64_SYS_WRITE ||
 		number == UNIX64_SYS_WAITPID || number == UNIX64_SYS_SIGSUSPEND ||
-		number == UNIX64_SYS_TTY_CONTROL || number == UNIX64_SYS_POLL) {
+		number == UNIX64_SYS_TTY_CONTROL || number == UNIX64_SYS_POLL ||
+		number == UNIX64_SYS_ACCEPT || number == UNIX64_SYS_CONNECT ||
+		number == UNIX64_SYS_SEND || number == UNIX64_SYS_RECEIVE) {
 		signals->restart_number = number;
 		signals->restart_argument = argument;
 	}

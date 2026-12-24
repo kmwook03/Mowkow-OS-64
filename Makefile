@@ -72,6 +72,7 @@ help :
 	@echo "    make test64-nano-storage[-ahci]  일회용 이미지 nano 저장 검증"
 	@echo "    make test64-shutdown[-ahci]  시스템 종료·재부팅 파일 보존 검사"
 	@echo "    make test64-ext2[-ahci]      ext2 재부팅 확인·디스크 오류 주입 검사"
+	@echo "    make test64-socket[-ahci]    소켓: 연결·거절·부분 전송·대기 중 닫기 검사"
 	@echo "    make test64-ipc[-ahci]       파이프·시그널·다단 실행·대기 중 창 닫기 검사"
 	@echo "    make test64-thread[-ahci]    thread 선점·종료·exec·시그널·공유 파일·mmap 검사"
 	@echo "    make test64-tty[-ahci]       터미널 입력·작업 제어·한글 조합·창 크기·끊김 검사"
@@ -120,6 +121,15 @@ test64-ext2 : $(IMG64_FILE) unix64-sdk
 
 test64-ext2-ahci : $(IMG64_FILE) unix64-sdk
 	$(PYTHON) $(TOOL64PATH)/ext2_regression64.py --ahci $(if $(EXT2_LOG64),--log $(EXT2_LOG64))
+
+# Sockets between processes and threads.
+.PHONY : test64-socket test64-socket-ahci
+test64-socket : $(IMG64_FILE) unix64-sdk
+	$(PYTHON) $(TOOL64PATH)/socket_regression64.py $(if $(SOCKET_LOG64),--log $(SOCKET_LOG64))
+
+test64-socket-ahci : $(IMG64_FILE) unix64-sdk
+	$(PYTHON) $(TOOL64PATH)/socket_regression64.py --ahci \
+		$(if $(SOCKET_LOG64),--log $(SOCKET_LOG64))
 
 # Pipes, signals and groups between processes, and closing one that waits.
 .PHONY : test64-ipc test64-ipc-ahci

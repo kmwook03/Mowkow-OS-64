@@ -5,6 +5,7 @@
 #include <pipe64.h>
 #include <process_file64.h>
 #include <pty64.h>
+#include <socket64.h>
 #include <vfs64.h>
 
 static int64_t fat_read64(struct UNIX_FILE64 *file, void *buffer, size_t size);
@@ -353,6 +354,24 @@ int process_file_pipe64(struct PROCESS64 *process, unsigned int flags, int cloex
 	}
 	platform_irq_restore64(irq);
 	return status;
+}
+
+int process_file_socket64(struct PROCESS64 *process, struct SOCKET64 *socket,
+	unsigned int flags, int cloexec, int *newfd)
+{
+	int fd = free_slot64(process, 0);
+	struct UNIX_FILE64 *file;
+
+	if (fd == PROCESS64_MAX_FILES) { return -24; }
+	file = allocate_file64(PROCESS_FILE_READ64 | PROCESS_FILE_WRITE64 | flags);
+	if (file == NULL) { return -23; }
+	file->ops = &socket64_ops;
+	file->socket = socket;
+	process->files[fd] = (struct PROCESS64_FILE) {
+		.used = 1, .cloexec = cloexec, .shared = file
+	};
+	*newfd = fd;
+	return 0;
 }
 
 int process_file_get_cloexec64(struct PROCESS64 *process, int fd, int *cloexec)
