@@ -72,14 +72,16 @@ ROOTFS64 = $(BUILD64_DIR)/rootfs
 # Modes go into the image, so they do not depend on the builder's umask. The
 # image builder gives /home/NAME to NAME.
 ROOTFS64_FILES = $(addprefix $(ROOTFS64)/bin/,init sh $(UNIX64_TOOL_NAMES) \
-	$(UNIX64_LOGIN_NAMES)) $(addprefix $(ROOTFS64)/etc/,passwd group shadow)
+	$(UNIX64_LOGIN_NAMES)) $(addprefix $(ROOTFS64)/etc/,passwd group shadow \
+	hosts resolv.conf services)
 $(ROOTFS64)/bin/init $(ROOTFS64)/bin/sh : $(ROOTFS64)/bin/% : $(UNIX64_BUILD)/x86_64/bin/%.elf
 	install -D -m 0755 $< $@
 $(addprefix $(ROOTFS64)/bin/,$(UNIX64_TOOL_NAMES)) : $(UNIX64_BUILD)/x86_64/bin/tools.elf
 	install -D -m 0755 $< $@
 $(addprefix $(ROOTFS64)/bin/,$(UNIX64_LOGIN_NAMES)) : $(UNIX64_BUILD)/x86_64/bin/login.elf
 	install -D -m 0755 $< $@
-$(ROOTFS64)/etc/group : $(UNIX64_DIR)/etc/group
+$(addprefix $(ROOTFS64)/etc/,group hosts resolv.conf services) : \
+		$(ROOTFS64)/etc/% : $(UNIX64_DIR)/etc/%
 	install -D -m 0644 $< $@
 $(ROOTFS64)/etc/passwd : $(UNIX64_DIR)/etc/passwd
 	install -d -m 0755 $(ROOTFS64)/home
