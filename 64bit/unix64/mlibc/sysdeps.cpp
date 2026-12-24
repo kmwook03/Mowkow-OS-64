@@ -4,16 +4,21 @@
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/thread.hpp>
 #include <mowkow/syscall64.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <termios.h>
 
@@ -865,6 +870,365 @@ int sys_write(int fd, const void *buffer, size_t size, ssize_t *count)
 	int error = unix64_result_errno(result);
 	if (!error) { *count = result; }
 	return error;
+}
+
+/* Without address for a datagram or accept; family 0 is AF_UNSPEC. */
+static int address_in64(UNIX_ADDRESS64 *wire, const struct sockaddr *address, socklen_t size)
+{
+	*wire = {};
+	if (address == nullptr) { return EFAULT; }
+	if (size < sizeof(address->sa_family)) { return EINVAL; }
+	switch (address->sa_family) {
+	case AF_UNSPEC: return 0;
+	case AF_INET: {
+		struct sockaddr_in inet;
+
+		if (size < sizeof(inet)) { return EINVAL; }
+		memcpy(&inet, address, sizeof(inet));
+		wire->family = UNIX64_AF_INET;
+		wire->port = inet.sin_port;
+		wire->address = inet.sin_addr.s_addr;
+		return 0;
+	}
+	case AF_UNIX: {
+		size_t length = size - offsetof(struct sockaddr_un, sun_path);
+		const char *path = reinterpret_cast<const struct sockaddr_un *>(address)->sun_path;
+
+		if (size <= offsetof(struct sockaddr_un, sun_path)) { return EINVAL; }
+		length = strnlen(path, length);
+		/* Neither names without a file, nor one without room for the NUL. */
+		if (length == 0) { return EINVAL; }
+		if (length >= sizeof(wire->path)) { return ENAMETOOLONG; }
+		wire->family = UNIX64_AF_LOCAL;
+		memcpy(wire->path, path, length);
+		return 0;
+	}
+	default: return EAFNOSUPPORT;
+	}
+}
+
+/* Cut to `size` bytes; the result is the whole length. */
+static socklen_t address_out64(const UNIX_ADDRESS64 *wire, struct sockaddr *address,
+	socklen_t size)
+{
+	union {
+		struct sockaddr_in inet;
+		struct sockaddr_un local;
+	} out = {};
+	socklen_t length;
+
+	if (wire->family == UNIX64_AF_INET) {
+		out.inet.sin_family = AF_INET;
+		out.inet.sin_port = wire->port;
+		out.inet.sin_addr.s_addr = wire->address;
+		length = sizeof(out.inet);
+	} else if (wire->family == UNIX64_AF_LOCAL) {
+		out.local.sun_family = AF_UNIX;
+		length = (socklen_t) strnlen(wire->path, sizeof(wire->path));
+		memcpy(out.local.sun_path, wire->path, length);
+		length += offsetof(struct sockaddr_un, sun_path) + (length != 0);
+	} else {
+		return 0;
+	}
+	if (address != nullptr) { memcpy(address, &out, length < size ? length : size); }
+	return length;
+}
+
+static uint64_t socket_type64(int type)
+{
+	uint64_t wire = type & ~(SOCK_CLOEXEC | SOCK_NONBLOCK);
+
+	/* What is not a type here must not look like a flag there. */
+	if (wire > 0xff) { return 0xff; }
+	return wire | (type & SOCK_CLOEXEC ? UNIX64_SOCK_CLOEXEC : 0) |
+		(type & SOCK_NONBLOCK ? UNIX64_SOCK_NONBLOCK : 0);
+}
+
+/* Families and types have the kernel's numbers. */
+static_assert(AF_UNIX == UNIX64_AF_LOCAL && AF_INET == UNIX64_AF_INET &&
+	SOCK_STREAM == UNIX64_SOCK_STREAM && SOCK_DGRAM == UNIX64_SOCK_DATAGRAM &&
+	SHUT_RD == UNIX64_SHUT_READ && SHUT_WR == UNIX64_SHUT_WRITE &&
+	SHUT_RDWR == UNIX64_SHUT_BOTH);
+
+int sys_socket(int family, int type, int protocol, int *fd)
+{
+	int64_t result = call(UNIX64_SYS_SOCKET, family, socket_type64(type), protocol);
+	int error = unix64_result_errno(result);
+
+	if (!error) { *fd = (int) result; }
+	return error;
+}
+
+int sys_socketpair(int family, int type, int protocol, int *fds)
+{
+	return unix64_result_errno(call(UNIX64_SYS_SOCKETPAIR, family, socket_type64(type),
+		protocol, (uintptr_t) fds));
+}
+
+int sys_bind(int fd, const struct sockaddr *address, socklen_t size)
+{
+	UNIX_ADDRESS64 wire;
+	int error = address_in64(&wire, address, size);
+
+	return error ? error : unix64_result_errno(call(UNIX64_SYS_BIND, fd, (uintptr_t) &wire));
+}
+
+int sys_connect(int fd, const struct sockaddr *address, socklen_t size)
+{
+	UNIX_ADDRESS64 wire;
+	int error = address_in64(&wire, address, size);
+
+	return error ? error :
+		unix64_result_errno(wait_call(UNIX64_SYS_CONNECT, fd, (uintptr_t) &wire));
+}
+
+int sys_listen(int fd, int backlog)
+{
+	return unix64_result_errno(call(UNIX64_SYS_LISTEN, fd, backlog));
+}
+
+int sys_accept(int fd, int *newfd, struct sockaddr *address, socklen_t *size, int flags)
+{
+	UNIX_ADDRESS64 wire;
+
+	if (flags & ~(SOCK_CLOEXEC | SOCK_NONBLOCK)) { return EINVAL; }
+	if (address != nullptr && size == nullptr) { return EFAULT; }
+	int64_t result = wait_call(UNIX64_SYS_ACCEPT, fd, (uintptr_t) &wire, socket_type64(flags));
+	int error = unix64_result_errno(result);
+
+	if (error) { return error; }
+	if (address != nullptr) { *size = address_out64(&wire, address, *size); }
+	*newfd = (int) result;
+	return 0;
+}
+
+static int socket_name64(int fd, struct sockaddr *address, socklen_t size, socklen_t *actual,
+	int peer)
+{
+	UNIX_ADDRESS64 wire;
+	int error = unix64_result_errno(call(UNIX64_SYS_SOCKET_NAME, fd, (uintptr_t) &wire, peer));
+
+	if (!error) { *actual = address_out64(&wire, address, size); }
+	return error;
+}
+
+int sys_sockname(int fd, struct sockaddr *address, socklen_t size, socklen_t *actual)
+{
+	return socket_name64(fd, address, size, actual, 0);
+}
+
+int sys_peername(int fd, struct sockaddr *address, socklen_t size, socklen_t *actual)
+{
+	return socket_name64(fd, address, size, actual, 1);
+}
+
+int sys_shutdown(int fd, int how)
+{
+	return unix64_result_errno(call(UNIX64_SYS_SHUTDOWN, fd, how));
+}
+
+static int64_t socket_option64(int fd, int option, int64_t *value, int writing)
+{
+	return call(UNIX64_SYS_SOCKET_OPTION, fd, option, (uintptr_t) value, writing);
+}
+
+static int message_flags64(int flags, uint64_t *wire)
+{
+	*wire = (flags & MSG_PEEK ? UNIX64_MSG_PEEK : 0) |
+		(flags & MSG_DONTWAIT ? UNIX64_MSG_DONTWAIT : 0) |
+		(flags & MSG_WAITALL ? UNIX64_MSG_WAITALL : 0) |
+		(flags & MSG_NOSIGNAL ? UNIX64_MSG_NOSIGNAL : 0);
+	/* MORE only asks for fewer packets; no descriptors ever arrive to be closed. */
+	return flags & ~(MSG_PEEK | MSG_DONTWAIT | MSG_WAITALL | MSG_NOSIGNAL | MSG_MORE |
+		MSG_CMSG_CLOEXEC) ? EOPNOTSUPP : 0;
+}
+
+ssize_t sys_sendto(int fd, const void *buffer, size_t size, int flags,
+	const struct sockaddr *address, socklen_t address_size, ssize_t *count)
+{
+	UNIX_MESSAGE64 message = {};
+	uint64_t wire;
+	int error = message_flags64(flags, &wire);
+
+	if (!error && address != nullptr) {
+		error = address_in64(&message.address, address, address_size);
+	}
+	if (error) { return error; }
+	message.buffer = (uintptr_t) buffer;
+	message.size = size;
+	int64_t result = wait_call(UNIX64_SYS_SEND, fd, (uintptr_t) &message, wire);
+	error = unix64_result_errno(result);
+	if (!error) { *count = result; }
+	return error;
+}
+
+static int receive64(int fd, void *buffer, size_t size, int flags, struct sockaddr *address,
+	socklen_t *address_size, ssize_t *count, int *result_flags)
+{
+	UNIX_MESSAGE64 message = {};
+	uint64_t wire;
+	int error = message_flags64(flags, &wire);
+
+	if (error) { return error; }
+	if (address != nullptr && address_size == nullptr) { return EFAULT; }
+	message.buffer = (uintptr_t) buffer;
+	message.size = size;
+	int64_t result = wait_call(UNIX64_SYS_RECEIVE, fd, (uintptr_t) &message, wire);
+	error = unix64_result_errno(result);
+	if (error) { return error; }
+	if (address_size != nullptr) {
+		*address_size = address_out64(&message.address, address, *address_size);
+	}
+	*result_flags = message.flags & UNIX64_MSG_TRUNCATED ? MSG_TRUNC : 0;
+	*count = result;
+	return 0;
+}
+
+ssize_t sys_recvfrom(int fd, void *buffer, size_t size, int flags, struct sockaddr *address,
+	socklen_t *address_size, ssize_t *count)
+{
+	int ignored;
+
+	return receive64(fd, buffer, size, flags, address, address_size, count, &ignored);
+}
+
+/* The largest UDP datagram. */
+static constexpr size_t gather_size64 = 65507;
+
+/* In one piece: what a datagram must be, and simplest for a stream too. */
+int sys_msg_send(int fd, const struct msghdr *header, int flags, ssize_t *count)
+{
+	const struct sockaddr *address = static_cast<const struct sockaddr *>(header->msg_name);
+	size_t total = 0, done = 0;
+
+	if (header->msg_controllen != 0) { return EOPNOTSUPP; }
+	if (header->msg_iovlen == 1) {
+		return sys_sendto(fd, header->msg_iov->iov_base, header->msg_iov->iov_len, flags,
+			address, header->msg_namelen, count);
+	}
+	for (size_t i = 0; i < header->msg_iovlen; i++) {
+		if (__builtin_add_overflow(total, header->msg_iov[i].iov_len, &total)) { return EINVAL; }
+	}
+	int64_t type = 0;
+	int error = unix64_result_errno(socket_option64(fd, UNIX64_SO_TYPE, &type, 0));
+	if (error) { return error; }
+	/* A stream may take less than asked. */
+	if (total > gather_size64) {
+		if (type == UNIX64_SOCK_DATAGRAM) { return EMSGSIZE; }
+		total = gather_size64;
+	}
+	char buffer[total + 1];
+	for (size_t i = 0; done < total; i++) {
+		size_t part = header->msg_iov[i].iov_len;
+
+		if (part > total - done) { part = total - done; }
+		memcpy(buffer + done, header->msg_iov[i].iov_base, part);
+		done += part;
+	}
+	return sys_sendto(fd, buffer, total, flags, address, header->msg_namelen, count);
+}
+
+int sys_msg_recv(int fd, struct msghdr *header, int flags, ssize_t *count)
+{
+	struct sockaddr *address = static_cast<struct sockaddr *>(header->msg_name);
+	size_t total = 0, done = 0;
+
+	for (size_t i = 0; i < header->msg_iovlen; i++) {
+		if (__builtin_add_overflow(total, header->msg_iov[i].iov_len, &total)) { return EINVAL; }
+	}
+	if (total > gather_size64) { total = gather_size64; }
+	char buffer[header->msg_iovlen == 1 ? 1 : total + 1];
+	void *target = buffer;
+	if (header->msg_iovlen == 1) {
+		target = header->msg_iov->iov_base;
+		total = header->msg_iov->iov_len;
+	}
+	int error = receive64(fd, target, total, flags, address,
+		address != nullptr ? &header->msg_namelen : nullptr, count, &header->msg_flags);
+	if (error) { return error; }
+	header->msg_controllen = 0;
+	for (size_t i = 0; target == buffer && done < (size_t) *count; i++) {
+		size_t part = header->msg_iov[i].iov_len;
+
+		if (part > (size_t) *count - done) { part = (size_t) *count - done; }
+		memcpy(header->msg_iov[i].iov_base, buffer + done, part);
+		done += part;
+	}
+	return 0;
+}
+
+static int option_number64(int layer, int number)
+{
+	if (layer == IPPROTO_TCP) { return number == TCP_NODELAY ? UNIX64_SO_NO_DELAY : 0; }
+	if (layer != SOL_SOCKET) { return 0; }
+	switch (number) {
+	case SO_ERROR: return UNIX64_SO_ERROR;
+	case SO_TYPE: return UNIX64_SO_TYPE;
+	case SO_DOMAIN: return UNIX64_SO_DOMAIN;
+	case SO_ACCEPTCONN: return UNIX64_SO_LISTENING;
+	case SO_RCVTIMEO: return UNIX64_SO_RECEIVE_TIMEOUT;
+	case SO_SNDTIMEO: return UNIX64_SO_SEND_TIMEOUT;
+	case SO_REUSEADDR: return UNIX64_SO_REUSE_ADDRESS;
+	case SO_KEEPALIVE: return UNIX64_SO_KEEP_ALIVE;
+	case SO_BROADCAST: return UNIX64_SO_BROADCAST;
+	case SO_RCVBUF: return UNIX64_SO_RECEIVE_BUFFER;
+	case SO_SNDBUF: return UNIX64_SO_SEND_BUFFER;
+	default: return 0;
+	}
+}
+
+static bool option_time64(int option)
+{
+	return option == UNIX64_SO_RECEIVE_TIMEOUT || option == UNIX64_SO_SEND_TIMEOUT;
+}
+
+int sys_getsockopt(int fd, int layer, int number, void *__restrict buffer,
+	socklen_t *__restrict size)
+{
+	const int option = option_number64(layer, number);
+	int64_t value = 0;
+	/* Without an option of ours it still tells what `fd` is. */
+	int error = unix64_result_errno(socket_option64(fd, option, &value, 0));
+	struct timeval time = {(time_t) (value / 1000), (suseconds_t) (value % 1000 * 1000)};
+	int number_value = (int) value;
+
+	if (error) { return error; }
+	const void *from = option_time64(option) ? static_cast<const void *>(&time) : &number_value;
+	socklen_t length = option_time64(option) ? sizeof(time) : sizeof(number_value);
+	if (*size > length) { *size = length; }
+	memcpy(buffer, from, *size);
+	return 0;
+}
+
+int sys_setsockopt(int fd, int layer, int number, const void *buffer, socklen_t size)
+{
+	const int option = option_number64(layer, number);
+	int64_t value;
+
+	if (option_time64(option)) {
+		struct timeval time;
+
+		if (size < sizeof(time)) { return EINVAL; }
+		memcpy(&time, buffer, sizeof(time));
+		if (time.tv_usec < 0 || time.tv_usec >= 1000000) { return EDOM; }
+		if (time.tv_sec < 0 || time.tv_sec > INT64_MAX / 1000 - 1) { return EDOM; }
+		value = time.tv_sec * 1000 + (time.tv_usec + 999) / 1000;
+	} else {
+		int number_value;
+
+		if (size < sizeof(number_value)) { return EINVAL; }
+		memcpy(&number_value, buffer, sizeof(number_value));
+		value = number_value;
+	}
+	return unix64_result_errno(socket_option64(fd, option, &value, 1));
+}
+
+/* For AI_ADDRCONFIG. */
+int sys_inet_configured(bool *ipv4, bool *ipv6)
+{
+	*ipv4 = true;
+	*ipv6 = false;
+	return 0;
 }
 
 int sys_pread(int fd, void *buffer, size_t size, off_t offset, ssize_t *count)

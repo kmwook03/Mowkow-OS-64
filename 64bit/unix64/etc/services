@@ -1,0 +1,14 @@
+echo		7/tcp
+echo		7/udp
+ftp		21/tcp
+ssh		22/tcp
+telnet		23/tcp
+smtp		25/tcp		mail
+domain		53/tcp
+domain		53/udp
+tftp		69/udp
+http		80/tcp		www
+pop3		110/tcp
+ntp		123/udp
+imap2		143/tcp		imap
+https		443/tcp

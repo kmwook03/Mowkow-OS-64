@@ -12,6 +12,7 @@ import time
 
 import mkfat32_64
 from process_regression64 import ProcessConsole
+from socket_regression64 import Peer
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -33,10 +34,12 @@ PASSWD = ("root:x:0:0:root:/home:/bin/sh\nshort:x:5\n:x:5:0::/:/bin/sh\n\n"
           "last:x:1004:1004:The Last:/home/last:/bin/zsh")
 GROUP = ("root:x:0:\nbare:x:9\nteam:x:2000:last,,other,\n" +
          "".join(f"g{gid}:x:{gid}:many\n" for gid in range(100, 116)) + "end:x:3000:last")
+HOSTS = ("# comment\n127.0.0.1\tlocalhost # and more\n1.2.3 second\n10.9.8.7\n" +
+         "9.9.9.9 " + "x" * 600 + " second\n10.9.8.7   first second\tthird")
 
 
 def build_probe(folder: Path, architecture: str,
-                sysroot: Path) -> tuple[Path, Path, Path]:
+                sysroot: Path) -> tuple[Path, Path, Path, Path]:
     prefix = "x86_64-elf" if architecture == "x86_64" else "aarch64-none-elf"
     lib = sysroot / "usr/lib"
     compiler = prefix + "-gcc"
@@ -45,6 +48,7 @@ def build_probe(folder: Path, architecture: str,
         for name in ("crtbegin", "crtend")}
     probe, launcher = folder / f"{architecture}-libc.elf", folder / f"{architecture}-launch.elf"
     threads = folder / f"{architecture}-pthread.elf"
+    net = folder / f"{architecture}-net.elf"
     compiler_include = subprocess.check_output(
         [compiler, "-print-file-name=include"], text=True).strip()
     common = [compiler, "-D__mowkow__", "-D_GNU_SOURCE", "-std=c11", "-O2",
@@ -55,7 +59,8 @@ def build_probe(folder: Path, architecture: str,
               "-Wall", "-Wextra", "-Werror"]
     common += ["-mno-red-zone"] if architecture == "x86_64" else ["-mno-outline-atomics"]
     for output, sources in ((probe, ("unix_libc_probe64.c", "unix_signal_return64.S")),
-                            (threads, ("unix_pthread_probe64.c",))):
+                            (threads, ("unix_pthread_probe64.c",)),
+                            (net, ("unix_net_probe64.c",))):
         subprocess.run(common + ["-Wl,-T," + str(lib / "unix64.ld"), str(lib / "crt1.o"),
                                 compiler_objects["crtbegin"],
                                 *(str(ROOT / "64bit/tests" / source) for source in sources),
@@ -74,7 +79,7 @@ def build_probe(folder: Path, architecture: str,
         raise AssertionError("expected a static ELF with TLS and no dynamic loader")
     if subprocess.check_output([prefix + "-nm", "-u", str(probe)], text=True).strip():
         raise AssertionError("undefined symbols in static probe")
-    return probe, launcher, threads
+    return probe, launcher, threads, net
 
 
 def run_threads(console: LibcConsole) -> None:
@@ -92,13 +97,26 @@ def run_threads(console: LibcConsole) -> None:
     print("pthread lifetimes, synchronization, keys, signals, fork, exit, malloc: PASS")
 
 
+def run_net(console: LibcConsole) -> None:
+    peer = Peer()
+    before = len(console.text())
+    console.type(f"libclaunch net{peer.port}")
+    console._send(["ret"])
+    for part in ("local", "host", "cancellation", "names", "PASS"):
+        console.wait_seen(before, f"libc: NET {part}\n", 40)
+    console.wait_seen(before, "종료 코드: 0\n", 20)
+    if peer.errors:
+        raise AssertionError(f"host peer: {peer.errors}")
+    print("sockets, options, messages, cancellation, hosts, services, DNS: PASS")
+
+
 def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str, part: str) -> None:
     with tempfile.TemporaryDirectory(prefix="unix-libc64-") as temporary:
         folder = Path(temporary)
-        probe, launcher, threads = build_probe(folder, "x86_64", sysroot)
+        probe, launcher, threads, net = build_probe(folder, "x86_64", sysroot)
         # Preserve the exact executable beside serial diagnostics for addr2line.
         Path(log).resolve().parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(threads if part == "threads" else probe,
+        shutil.copyfile({"threads": threads, "net": net}.get(part, probe),
                         str(Path(log).resolve()) + ".elf")
         if aarch64 is not None:
             build_probe(folder, "aarch64", aarch64)
@@ -109,11 +127,15 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str, part: str) ->
         (tree / "bin").mkdir()
         shutil.copy(probe, tree / "bin" / "libcprobe")
         shutil.copy(threads, tree / "bin" / "pthreadprobe")
+        shutil.copy(net, tree / "bin" / "netprobe")
         (tree / "hello.txt").write_bytes(b"hello\n")
         (tree / "dir" / "note.txt").write_bytes(b"ext2\n")
         (tree / "etc").mkdir()
         (tree / "etc/passwd").write_text(PASSWD)
         (tree / "etc/group").write_text(GROUP)
+        (tree / "etc/hosts").write_text(HOSTS)
+        (tree / "etc/resolv.conf").write_text("# the probe's own\nnameserver 127.0.0.1\n")
+        shutil.copy(ROOT / "64bit/unix64/etc/services", tree / "etc")
         image = folder / "disk.img"
         mkfat32_64.build(image, (ROOT / "build64/boot/mbr64.bin").read_bytes(),
                         (ROOT / "build64/boot/boot64.bin").read_bytes(),
@@ -123,9 +145,11 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str, part: str) ->
                         [f"libclaunch={launcher}", f"libcprobe={probe}", f"libc.txt={data}"],
                         ext2_root=tree)
         with LibcConsole(str(image), ahci, log) as console:
-            if part != "main":
+            if part in ("all", "threads"):
                 run_threads(console)
-            if part == "threads":
+            if part in ("all", "net"):
+                run_net(console)
+            if part in ("threads", "net"):
                 return
             console.setup_windows()
             before = len(console.text())
@@ -181,7 +205,7 @@ def main() -> None:
     parser.add_argument("--sysroot", type=Path, required=True)
     parser.add_argument("--aarch64-sysroot", type=Path)
     parser.add_argument("--ahci", action="store_true")
-    parser.add_argument("--part", choices=("all", "main", "threads"), default="all")
+    parser.add_argument("--part", choices=("all", "main", "threads", "net"), default="all")
     parser.add_argument("--log", default="/tmp/mowkow-unix-libc64.log")
     args = parser.parse_args()
     run(args.sysroot.resolve(), args.aarch64_sysroot, args.ahci, args.log, args.part)

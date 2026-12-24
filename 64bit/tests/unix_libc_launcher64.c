@@ -5,8 +5,9 @@ void exec_probe_entry64(uintptr_t argc, char **argv);
 void exec_probe_entry64(uintptr_t argc, char **argv)
 {
 	char *args[] = {"libcprobe", argc > 1 ? argv[1] : "1", "2", NULL};
-	/* "threads" is a program of its own. */
-	const char *path = args[1][0] == 't' ? "/bin/pthreadprobe" : "/boot/libcprobe";
+	/* "threads" and "netPORT" are programs of their own. */
+	const char *path = args[1][0] == 't' ? "/bin/pthreadprobe" :
+		args[1][0] == 'n' ? "/bin/netprobe" : "/boot/libcprobe";
 	char *env[] = {"MOWKOW_LIBC=static", NULL};
 	static const char error[] = "libc: FAIL launcher\n";
 

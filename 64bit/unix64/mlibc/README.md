@@ -31,7 +31,7 @@ PYTHONDONTWRITEBYTECODE=1 make test64-unix-libc-ahci \
 이 선택적 외부 libc 빌드를 자동 실행하지 않는다. libc probe도 disposable image에만
 설치한다. AArch64 probe는 cross-link만 검사하며 Pi 5 실행 결과를 뜻하지 않는다.
 
-열 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
+열한 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
 오류 판정을 고친다. `0001-bare-metal-fast-types.patch`는 `__mowkow__`에서
 bare-metal GCC의 fast integer types와 libc 정의를 맞춘다.
 `0002-path-truncate.patch`는 6.3.1에서 abort하던 `truncate()`를 weak
@@ -45,7 +45,10 @@ futex 대기를 취소 지점으로 만들고 stdio가 잠금을 쥔 채 취소�
 tmpfs에 둔다. `0008-users.patch`는 NGROUPS_MAX를 커널의 16으로 맞춘다.
 `0009-stream-list.patch`는 여러 스레드의 fopen·fclose·`fflush(NULL)`이 공유하는 stream 목록을
 잠그고 `fputc()`가 쓴 문자를 돌려주게 한다. `0010-accounts.patch`는 사용자·그룹
-조회의 작은 버퍼(ERANGE), 없는 이름, 잘못되거나 긴 줄, 메모리 누수와 `initgroups()`를 고친다. 버전·패치를 임의로
+조회의 작은 버퍼(ERANGE), 없는 이름, 잘못되거나 긴 줄, 메모리 누수와 `initgroups()`를 고친다.
+`0011-sockets.patch`는 DNS 응답 해석을 다시 써서 길이·압축 이름·질문을 검사하고 시간 제한과
+재전송을 둔다. 옵션 오류의 errno, 여러 서비스일 때의 `getaddrinfo()` 목록, 역방향 질의,
+`/etc/hosts`·`/etc/services`의 별칭, `getnameinfo()`의 서비스와 `inet_pton()`의 판정도 고친다. 버전·패치를 임의로
 갱신하거나 최신 mlibc sysdeps 인터페이스를 이 6.3.1 포트에 섞지 않는다.
 
 지원 범위는 단일 실행 흐름의 startup/exit, TLS/errno, allocation, console stdio,
@@ -86,3 +89,12 @@ open·mkdir의 mode, umask, chmod·fchmod·fchmodat, chown·lchown·fchown·fcho
 제공한다(dirfd는 AT_FDCWD만). FAT 파일은 모두 root의 0755이고 바꿀 수 없으며(ENOTSUP), 읽기는
 접근 시각을 바꾸지 않는다. UID나 GID가 바뀔 set-ID 프로그램의 실행은 ENOTSUP이다.
 malloc은 익명 mmap을 쓰며 프로세스의 매핑 합계 64 MiB를 넘으면 NULL과 ENOMEM이다.
+소켓은 AF_UNIX stream과 AF_INET의 TCP·UDP다. socket·socketpair·bind·listen·accept·accept4·
+connect·shutdown·send·sendto·sendmsg·recv·recvfrom·recvmsg·getsockname·getpeername·getsockopt·
+setsockopt를 제공한다. accept·connect와 송수신은 취소 지점이다. MSG_PEEK·DONTWAIT·WAITALL·
+NOSIGNAL만 뜻이 있고(MORE는 무시) MSG_OOB와 control message(SCM_RIGHTS 등)는 EOPNOTSUPP다.
+SO_LINGER, IPv6, raw socket, 파일 없는(abstract) AF_UNIX 이름은 없다. iovec이 여럿이면 한 번에
+65507바이트까지 옮기며 그만큼 스택을 쓴다. getaddrinfo·getnameinfo·gethostbyname은 숫자, `/etc/hosts`, `/etc/services`,
+`/etc/resolv.conf`의 첫 서버(UDP, 2초씩 세 번, IPv4만) 순으로 찾는다. 512바이트를 넘어
+잘린 응답은 온전한 record만 쓰고 TCP로 다시 묻지 않는다. gethostbyaddr·getservent·getprotobyname 등은
+upstream에서 abort한다. `/etc/resolv.conf`는 고정 파일이며 DHCP가 고치지 않는다.
