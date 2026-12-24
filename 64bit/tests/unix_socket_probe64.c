@@ -7,6 +7,7 @@
 #ifndef EXEC_LAUNCHER64
 /* Three times what one direction holds. */
 #define STREAM64 200000
+#define POOR_STREAM64 100000
 #define NAME64 "/tmp/probe.sock"
 
 static unsigned char data64[8192];
@@ -131,6 +132,8 @@ static int same64(const char *a, const char *b)
 #define LOOPBACK64 ADDRESS64(127, 0, 0, 1)
 /* What QEMU's user network shows the guest of the host. */
 #define HOST64 ADDRESS64(10, 0, 2, 2)
+/* On the same network, but absent. */
+#define NOBODY64 ADDRESS64(10, 0, 2, 99)
 
 static uint16_t swap64(uint16_t port) { return (uint16_t) (port << 8 | port >> 8); }
 
@@ -982,8 +985,15 @@ static void datagrams64(void)
 static int host64(uint16_t port, char request)
 {
 	int fd = inet_socket64(UNIX64_SOCK_STREAM);
+	int64_t status;
 
-	EXPECT64(inet_call64(UNIX64_SYS_CONNECT, fd, HOST64, port), 0);
+	/* Without a route until DHCP has an answer. */
+	for (int i = 0; i < 200; i++) {
+		status = inet_call64(UNIX64_SYS_CONNECT, fd, HOST64, port);
+		if (status != -101) { break; }
+		sleep64(100);
+	}
+	EXPECT64(status, 0);
 	EXPECT64(send64(fd, &request, 1, 0), 1);
 	return fd;
 }
@@ -1015,7 +1025,7 @@ static void outside64(uint16_t port)
 	fd = inet_socket64(UNIX64_SOCK_STREAM);
 	set_option64(fd, UNIX64_SO_SEND_TIMEOUT, 300);
 	start = now64();
-	EXPECT64(inet_call64(UNIX64_SYS_CONNECT, fd, ADDRESS64(10, 0, 2, 99), port), -115);
+	EXPECT64(inet_call64(UNIX64_SYS_CONNECT, fd, NOBODY64, port), -115);
 	EXPECT64(now64() - start >= 300 && now64() - start < 2000, 1);
 	EXPECT64(poll64(fd, UNIX64_POLLIN | UNIX64_POLLOUT, 0), 0);
 	close64(fd);
@@ -1130,6 +1140,392 @@ static uint16_t number64(const char *text)
 	return value;
 }
 
+static void connector64(uintptr_t index)
+{
+	results64[index] = inet_call64(UNIX64_SYS_CONNECT, shared64[0], LOOPBACK64,
+		(uint16_t) shared64[1]);
+	leave64(index);
+}
+
+static void lost_connector64(uintptr_t index)
+{
+	results64[index] = inet_call64(UNIX64_SYS_CONNECT, shared64[0], NOBODY64, 9);
+	leave64(index);
+}
+
+static void bulk_sender64(uintptr_t index)
+{
+	results64[index] = send64(shared64[0], large64, 65000, UNIX64_MSG_NOSIGNAL);
+	leave64(index);
+}
+
+static void poller64(uintptr_t index)
+{
+	results64[index] = poll64(shared64[0], UNIX64_POLLIN, 5000);
+	leave64(index);
+}
+
+/* Until neither side takes more, even after a late acknowledgement. */
+static uint32_t fill64(int fd, int patience)
+{
+	uint32_t total = 0, before;
+	int64_t count;
+
+again:
+	before = total;
+	do {
+		for (size_t i = 0; i < sizeof(data64); i++) {
+			data64[i] = stream64(total + (uint32_t) i);
+		}
+		count = send64(fd, data64, sizeof(data64), UNIX64_MSG_DONTWAIT);
+		if (count > 0) { total += (uint32_t) count; }
+	} while (count > 0);
+	EXPECT64(count, -11);
+	if (patience != 0 && before != total) {
+		sleep64(patience);
+		goto again;
+	}
+	return total;
+}
+
+/* What fill64() sent, while the stream goes on. */
+static void drain64(int fd, uint32_t total)
+{
+	for (uint32_t at = 0; at < total;) {
+		uint32_t part = total - at < sizeof(data64) ? total - at : sizeof(data64);
+		int64_t count = receive64(fd, data64, part, 0);
+
+		EXPECT64(count > 0, 1);
+		for (int64_t i = 0; i < count; i++, at++) {
+			if (data64[i] != stream64(at)) { EXPECT64(at, -1); }
+		}
+	}
+}
+
+enum { ACCEPT_WAIT64, RECEIVE_WAIT64, SEND_WAIT64, DATAGRAM_WAIT64, CONNECT_WAIT64, WAITS64 };
+
+static int64_t wait64(int kind, int fd)
+{
+	switch (kind) {
+	case ACCEPT_WAIT64: return accept64(fd, NULL, 0);
+	case SEND_WAIT64: return send64(fd, "y", 1, 0);
+	case CONNECT_WAIT64: return inet_call64(UNIX64_SYS_CONNECT, fd, NOBODY64, 9);
+	default: return receive64(fd, data64, 1, 0);
+	}
+}
+
+/* A signal ends each wait, or with SA_RESTART does not. */
+static void inet_interrupts64(void)
+{
+	int64_t self = call64(UNIX64_SYS_GETPID, 0, 0, 0, 0);
+
+	for (int step = 0; step < 2 * WAITS64; step++) {
+		const int kind = step / 2, again = step % 2;
+		int32_t fds[2] = {-1, -1};
+		uint16_t port = 0;
+		uint32_t total = 0;
+
+		if (kind == RECEIVE_WAIT64 || kind == SEND_WAIT64) {
+			inet_pair64(fds);
+			if (kind == SEND_WAIT64) { total = fill64(fds[0], 300); }
+		} else if (kind == ACCEPT_WAIT64) {
+			fds[0] = serve64(0, 1);
+		} else {
+			fds[0] = inet_socket64(kind == CONNECT_WAIT64 ? UNIX64_SOCK_STREAM :
+				UNIX64_SOCK_DATAGRAM);
+			if (kind == DATAGRAM_WAIT64) {
+				EXPECT64(inet_call64(UNIX64_SYS_BIND, fds[0], LOOPBACK64, 0), 0);
+			} else {
+				set_option64(fds[0], UNIX64_SO_SEND_TIMEOUT, 300);
+			}
+		}
+		if (kind != CONNECT_WAIT64) { port = swap64(get_name64(fds[0], 0).port); }
+		handled64 = 0;
+		act64(UNIX64_SIGUSR1, (uintptr_t) handler64, again ? UNIX64_SA_RESTART : 0);
+		int64_t pid = fork64();
+
+		if (pid == 0) {
+			sleep64(50);
+			EXPECT64(call64(UNIX64_SYS_KILL, (uintptr_t) self, UNIX64_SIGUSR1, 0, 0), 0);
+			if (!again) { stop64(0); }
+			sleep64(50);
+			switch (kind) {
+			case ACCEPT_WAIT64:
+				EXPECT64(inet_call64(UNIX64_SYS_CONNECT, inet_socket64(UNIX64_SOCK_STREAM),
+					LOOPBACK64, port), 0);
+				break;
+			case RECEIVE_WAIT64: EXPECT64(send64(fds[1], "x", 1, 0), 1); break;
+			case SEND_WAIT64: drain64(fds[1], total); break;
+			case DATAGRAM_WAIT64:
+				EXPECT64(send_to64(inet_socket64(UNIX64_SOCK_DATAGRAM), "x", 1, LOOPBACK64,
+					port), 1);
+				break;
+			default: break;
+			}
+			stop64(0);
+		}
+		int64_t result = wait64(kind, fds[0]);
+
+		EXPECT64(handled64, 1);
+		if (!again) {
+			EXPECT64(result, -4);
+		} else if (kind == ACCEPT_WAIT64) {
+			EXPECT64(result >= 3, 1);
+			close64((int) result);
+		} else {
+			EXPECT64(result, kind == CONNECT_WAIT64 ? -115 : 1);
+		}
+		reap64(pid, 0);
+		close64(fds[0]);
+		if (fds[1] >= 0) { close64(fds[1]); }
+	}
+}
+
+/* As races64(), and what only a network does. */
+static void inet_races64(void)
+{
+	for (int round = 0; round < 10; round++) {
+		int32_t fds[2];
+		int64_t pid;
+		uint16_t port;
+		int fd;
+
+		/* Closed under a reader. */
+		inet_pair64(shared64);
+		thread64(0, receiver64);
+		sleep64(20);
+		close64(shared64[0]);
+		EXPECT64(send64(shared64[1], "a", 1, 0), 1);
+		join64(0);
+		EXPECT64(results64[0], 'a');
+		EXPECT64(receive64(shared64[1], data64, 1, 0), 0);
+		close64(shared64[1]);
+
+		/* Shut down under a reader and a writer. */
+		inet_pair64(shared64);
+		thread64(0, receiver64);
+		thread64(1, sender64);
+		sleep64(20);
+		EXPECT64(shutdown64(shared64[0], UNIX64_SHUT_BOTH), 0);
+		join64(0);
+		join64(1);
+		EXPECT64(results64[0], 0);
+		EXPECT64(results64[1], -32);
+		close64(shared64[0]);
+		close64(shared64[1]);
+
+		/* Reset under both: one learns why, the other that it is over. */
+		inet_pair64(shared64);
+		thread64(0, receiver64);
+		thread64(1, sender64);
+		sleep64(20);
+		close64(shared64[1]);
+		join64(0);
+		join64(1);
+		EXPECT64((results64[0] == -104 && results64[1] == -32) ||
+			(results64[0] == 0 && results64[1] == -104), 1);
+		close64(shared64[0]);
+
+		/* Reset after a part of a message: the next call learns why. */
+		inet_pair64(shared64);
+		(void) fill64(shared64[0], 0);
+		thread64(0, bulk_sender64);
+		drain64(shared64[1], 20000);
+		sleep64(20);
+		close64(shared64[1]);
+		join64(0);
+		EXPECT64(results64[0] > 0 && results64[0] < 65000, 1);
+		EXPECT64(send64(shared64[0], "x", 1, UNIX64_MSG_NOSIGNAL), -104);
+		EXPECT64(send64(shared64[0], "x", 1, UNIX64_MSG_NOSIGNAL), -32);
+		close64(shared64[0]);
+
+		/* A listener closed under two that accept listens until both have one. */
+		server64 = serve64(0, 4);
+		port = swap64(get_name64(server64, 0).port);
+		thread64(0, acceptor64);
+		thread64(1, acceptor64);
+		sleep64(20);
+		close64(server64);
+		for (int i = 0; i < 2; i++) {
+			fds[i] = inet_socket64(UNIX64_SOCK_STREAM);
+			EXPECT64(inet_call64(UNIX64_SYS_CONNECT, fds[i], LOOPBACK64, port), 0);
+		}
+		join64(0);
+		join64(1);
+		EXPECT64(results64[0] >= 3 && results64[1] >= 3 && results64[0] != results64[1], 1);
+		fd = inet_socket64(UNIX64_SOCK_STREAM);
+		EXPECT64(inet_call64(UNIX64_SYS_CONNECT, fd, LOOPBACK64, port), -111);
+		close64(fd);
+		for (int i = 0; i < 2; i++) { close64((int) results64[i]); close64(fds[i]); }
+
+		/* A datagram for a closed socket that somebody still reads. */
+		shared64[0] = inet_socket64(UNIX64_SOCK_DATAGRAM);
+		EXPECT64(inet_call64(UNIX64_SYS_BIND, shared64[0], LOOPBACK64, 7200), 0);
+		thread64(0, receiver64);
+		sleep64(20);
+		close64(shared64[0]);
+		fd = inet_socket64(UNIX64_SOCK_DATAGRAM);
+		EXPECT64(inet_call64(UNIX64_SYS_BIND, fd, LOOPBACK64, 7200), -98);
+		EXPECT64(send_to64(fd, "d", 1, LOOPBACK64, 7200), 1);
+		join64(0);
+		EXPECT64(results64[0], 'd');
+		EXPECT64(inet_call64(UNIX64_SYS_BIND, fd, LOOPBACK64, 7200), 0);
+		close64(fd);
+
+		/* Two that connect one socket, one that polls it. */
+		int server = serve64(0, 4);
+
+		shared64[0] = inet_socket64(UNIX64_SOCK_STREAM);
+		shared64[1] = swap64(get_name64(server, 0).port);
+		thread64(0, connector64);
+		thread64(1, connector64);
+		join64(0);
+		join64(1);
+		EXPECT64(results64[0] + results64[1], -106);
+		EXPECT64(results64[0] == 0 || results64[1] == 0, 1);
+		thread64(2, poller64);
+		fd = (int) accept64(server, NULL, 0);
+		sleep64(20);
+		close64(shared64[0]);
+		join64(2);
+		/* POLL looks at the descriptor, which is gone. */
+		EXPECT64(results64[2], UNIX64_POLLNVAL);
+		close64(fd);
+		close64(server);
+
+		/* Closed while it connects to nobody. */
+		shared64[0] = inet_socket64(UNIX64_SOCK_STREAM);
+		set_option64(shared64[0], UNIX64_SO_SEND_TIMEOUT, 50);
+		thread64(0, lost_connector64);
+		sleep64(20);
+		close64(shared64[0]);
+		join64(0);
+		EXPECT64(results64[0], -115);
+
+		/* A process ends while its threads wait: nothing stays behind. */
+		pid = fork64();
+		if (pid == 0) {
+			server64 = serve64(7201, 1);
+			shared64[0] = inet_socket64(UNIX64_SOCK_STREAM);
+			thread64(0, acceptor64);
+			thread64(1, lost_connector64);
+			sleep64(20);
+			stop64(0);
+		}
+		reap64(pid, 0);
+		close64(serve64(7201, 1));
+	}
+}
+
+/* Children that take every socket, then nothing, together with their connections'
+ * memory. Afterwards all of it is there again.
+ */
+static void flood64(void)
+{
+	int64_t children[3];
+
+	for (int round = 0; round < 4; round++) {
+		for (int i = 0; i < 3; i++) {
+			children[i] = fork64();
+			if (children[i] != 0) { continue; }
+			int64_t status;
+			int count = 0;
+
+			/* Streams have a pcb once they are bound. */
+			while ((status = raw_inet64(i == 0 ? UNIX64_SOCK_DATAGRAM :
+				UNIX64_SOCK_STREAM)) >= 0) {
+				count++;
+				if (i == 0) { continue; }
+				int64_t bound = inet_call64(UNIX64_SYS_BIND, (int) status, 0, 0);
+
+				EXPECT64(bound == 0 || bound == -105, 1);
+			}
+			EXPECT64(status == -23 || status == -24 || status == -105, 1);
+			EXPECT64(count > 0, 1);
+			sleep64(50);
+			stop64(0);
+		}
+		for (int i = 0; i < 3; i++) { reap64(children[i], 0); }
+	}
+	/* Both directions of all connections full at once, more than once. */
+	for (int i = 0; i < 2; i++) {
+		children[i] = fork64();
+		if (children[i] != 0) { continue; }
+		int32_t fds[14][2];
+		uint32_t sizes[14][2];
+
+		for (int j = 0; j < 14; j++) { inet_pair64(fds[j]); }
+		for (int round = 0; round < 3; round++) {
+			for (int j = 0; j < 28; j++) { sizes[j / 2][j % 2] = fill64(fds[j / 2][j % 2], 0); }
+			sleep64(100);
+			for (int j = 0; j < 28; j++) {
+				drain64(fds[j / 2][1 - j % 2], sizes[j / 2][j % 2]);
+			}
+		}
+		stop64(0);
+	}
+	for (int i = 0; i < 2; i++) { reap64(children[i], 0); }
+}
+
+/* Short connections one after the other, from several at once: neither ports nor
+ * pcbs in TIME_WAIT run out.
+ */
+static void churn64(void)
+{
+	int64_t children[3], server_pid;
+	int server = serve64(7300, 8);
+
+	server_pid = fork64();
+	if (server_pid == 0) {
+		for (int i = 0; i < 300; i++) {
+			int fd = (int) accept64(server, NULL, 0);
+
+			EXPECT64(receive64(fd, data64, 4, UNIX64_MSG_WAITALL), 4);
+			EXPECT64(send64(fd, data64, 4, 0), 4);
+			close64(fd);
+		}
+		stop64(0);
+	}
+	for (int i = 0; i < 3; i++) {
+		children[i] = fork64();
+		if (children[i] != 0) { continue; }
+		for (uint32_t j = 0; j < 100; j++) {
+			uint32_t value = j << 8 | (uint32_t) i, back = 0;
+			int fd = inet_socket64(UNIX64_SOCK_STREAM);
+
+			EXPECT64(inet_call64(UNIX64_SYS_CONNECT, fd, LOOPBACK64, 7300), 0);
+			EXPECT64(send64(fd, &value, 4, 0), 4);
+			EXPECT64(receive64(fd, &back, 4, UNIX64_MSG_WAITALL), 4);
+			EXPECT64(back, value);
+			EXPECT64(receive64(fd, data64, 1, 0), 0);
+			close64(fd);
+		}
+		stop64(0);
+	}
+	for (int i = 0; i < 3; i++) { reap64(children[i], 0); }
+	reap64(server_pid, 0);
+	close64(server);
+}
+
+/* Through a network that loses, repeats, delays and reorders frames. */
+static void poor64(uint16_t port)
+{
+	for (int i = 0; i < 2; i++) {
+		int fd = host64(port, 'e');
+		int64_t pid = fork64();
+
+		if (pid == 0) {
+			produce64(fd, POOR_STREAM64, 8192);
+			EXPECT64(shutdown64(fd, UNIX64_SHUT_WRITE), 0);
+			stop64(0);
+		}
+		consume64(fd, POOR_STREAM64, 8192);
+		EXPECT64(receive64(fd, data64, 1, 0), 0);
+		reap64(pid, 0);
+		close64(fd);
+	}
+}
+
 /* Parent and child wait, one for a connection and one for data, for a window
  * that somebody closes.
  */
@@ -1164,6 +1560,10 @@ void exec_probe_entry64(uintptr_t argument, char **legacy_argv)
 	case 'l': loopback64(); break;
 	case 'd': datagrams64(); break;
 	case 'o': outside64(number64(mode)); break;
+	case 'w': inet_interrupts64(); inet_races64(); break;
+	case 'f': flood64(); break;
+	case 'c': churn64(); break;
+	case 'p': poor64(number64(mode)); break;
 	case 'a': inside64(number64(mode)); break;
 	default: EXPECT64(mode[0], 0);
 	}
