@@ -22,7 +22,7 @@
 #define LWIP_NETIF_LOOPBACK 1
 
 #define SO_REUSE 1
-#define LWIP_TCP_KEEPALIVE 1
+#define IP_SOF_BROADCAST 1
 #define TCP_LISTEN_BACKLOG 1
 
 /* What was sent and not yet acknowledged lives in the heap, which net64_init()

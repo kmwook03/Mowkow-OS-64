@@ -1,11 +1,12 @@
 /* Sockets: endpoints that descriptors share, and the system calls on them.
  *
  * Local streams are a pair of pipes. A connection is complete once CONNECT
- * returns, whether or not anybody has accepted it.
+ * returns, whether or not anybody has accepted it. socket_inet64.c has the rest.
  */
 #include <arch/platform64.h>
 #include <fd64.h>
 #include <kstring64.h>
+#include <net64.h>
 #include <socket64.h>
 #include <unix_wait64.h>
 #include <user_access64.h>
@@ -16,8 +17,7 @@
 
 static struct SOCKET64 sockets64[SOCKET64_MAX];
 
-/* Caller holds irq-save, as for free64() and link64(). */
-static int allocate64(uint16_t domain, uint16_t type, struct SOCKET64 **result)
+int socket64_allocate(uint16_t domain, uint16_t type, struct SOCKET64 **result)
 {
 	for (size_t i = 0; i < SOCKET64_MAX; i++) {
 		struct SOCKET64 *socket = &sockets64[i];
@@ -33,11 +33,11 @@ static int allocate64(uint16_t domain, uint16_t type, struct SOCKET64 **result)
 	return -23;
 }
 
-/* Never sleeps: also what the last descriptor's release does. */
-static void free64(struct SOCKET64 *socket)
+void socket64_free(struct SOCKET64 *socket)
 {
 	struct SOCKET64 *pending = socket->pending;
 
+	if (socket->domain == UNIX64_AF_INET) { inet64_free(socket); }
 	if (socket->in != NULL) { pipe64_close(socket->in, PIPE64_READER); }
 	if (socket->out != NULL) { pipe64_close(socket->out, PIPE64_WRITER); }
 	if (socket->node != NULL) { vfs_node_put64(socket->node); }
@@ -47,11 +47,22 @@ static void free64(struct SOCKET64 *socket)
 	while (pending != NULL) {
 		struct SOCKET64 *next = pending->next;
 
-		free64(pending);
+		socket64_free(pending);
 		pending = next;
 	}
 }
 
+void socket64_queue(struct SOCKET64 *listener, struct SOCKET64 *incoming)
+{
+	struct SOCKET64 **last = &listener->pending;
+
+	while (*last != NULL) { last = &(*last)->next; }
+	*last = incoming;
+	listener->waiting++;
+	process64_wake_on64(listener);
+}
+
+/* Caller holds irq-save. */
 static int link64(struct SOCKET64 *a, struct SOCKET64 *b)
 {
 	int status = pipe64_open(&a->in);
@@ -83,18 +94,22 @@ static int64_t create64(struct PROCESS64 *process, uint64_t domain, uint64_t typ
 	uint64_t irq;
 
 	type &= ~(uint64_t) (UNIX64_SOCK_NONBLOCK | UNIX64_SOCK_CLOEXEC);
-	if (domain != UNIX64_AF_LOCAL) { return -97; }
-	if (type != UNIX64_SOCK_STREAM) { return -94; }
-	if (protocol != 0) { return -93; }
+	if (domain != UNIX64_AF_LOCAL && domain != UNIX64_AF_INET) { return -97; }
+	if (type != UNIX64_SOCK_STREAM &&
+		(type != UNIX64_SOCK_DATAGRAM || domain != UNIX64_AF_INET)) { return -94; }
+	/* TCP and UDP may be named. */
+	if (protocol != 0 && (domain != UNIX64_AF_INET ||
+		protocol != (type == UNIX64_SOCK_STREAM ? 6 : 17))) { return -93; }
 	if (output != NULL) {
 		status = user_access_begin64(&access, output, sizeof(fds), USER_WRITE64);
 		if (status != 0) { return status; }
 	}
 	irq = platform_irq_save64();
 	for (int i = 0; i < count && status == 0; i++) {
-		status = allocate64((uint16_t) domain, (uint16_t) type, &made[i]);
+		status = socket64_allocate((uint16_t) domain, (uint16_t) type, &made[i]);
 	}
 	if (status == 0 && output != NULL) { status = link64(made[0], made[1]); }
+	if (status == 0 && domain == UNIX64_AF_INET) { status = inet64_create(made[0]); }
 	for (int i = 0; i < count && status == 0; i++) {
 		status = process_file_socket64(process, made[i], flags, cloexec, &fds[i]);
 	}
@@ -102,7 +117,7 @@ static int64_t create64(struct PROCESS64 *process, uint64_t domain, uint64_t typ
 		/* A descriptor owns its socket. */
 		if (fds[0] >= 0) { process_file_close64(&process->files[fds[0]]); made[0] = NULL; }
 		for (int i = 0; i < 2; i++) {
-			if (made[i] != NULL) { free64(made[i]); }
+			if (made[i] != NULL) { socket64_free(made[i]); }
 		}
 	}
 	platform_irq_restore64(irq);
@@ -120,6 +135,12 @@ static int64_t bind64(struct PROCESS64 *process, struct SOCKET64 *socket,
 	uint64_t irq;
 	int status;
 
+	if (socket->domain == UNIX64_AF_INET) {
+		irq = platform_irq_save64();
+		status = inet64_bind(socket, address);
+		platform_irq_restore64(irq);
+		return status;
+	}
 	if (socket->node != NULL || socket->connected) { return -22; }
 	status = process_file_open_private64(process, &file, address->path, FILE_WRITING64 |
 		FD64_OPEN_SOCKET64 | FILE_CREATE64 | FD64_OPEN_EXCL |
@@ -142,13 +163,22 @@ static int64_t bind64(struct PROCESS64 *process, struct SOCKET64 *socket,
 static int64_t listen64(struct SOCKET64 *socket, int64_t backlog)
 {
 	uint64_t irq = platform_irq_save64();
-	int status = socket->connected || socket->node == NULL ? -22 : 0;
+	unsigned int old = socket->backlog;
+	int status = 0;
 
+	if (socket->domain != UNIX64_AF_INET && (socket->connected || socket->node == NULL)) {
+		status = -22;
+	}
 	if (status == 0) {
 		socket->backlog = backlog < 1 ? 1 : backlog > SOCKET64_BACKLOG ? SOCKET64_BACKLOG :
 			(unsigned int) backlog;
+		if (socket->domain == UNIX64_AF_INET) { status = inet64_listen(socket); }
+	}
+	if (status == 0) {
 		socket->listening = 1;
 		process64_wake_on64(socket);
+	} else {
+		socket->backlog = old;
 	}
 	platform_irq_restore64(irq);
 	return status;
@@ -182,6 +212,7 @@ static int64_t accept64(struct PROCESS64 *process, struct UNIX_FILE64 *file, voi
 				peer = incoming->peer;
 				socket->pending = incoming->next;
 				socket->waiting--;
+				if (incoming->domain == UNIX64_AF_INET) { inet64_accepted(incoming); }
 				process64_wake_on64(socket);
 			}
 		} else {
@@ -200,21 +231,18 @@ static int64_t accept64(struct PROCESS64 *process, struct UNIX_FILE64 *file, voi
 /* Caller holds irq-save. */
 static int connect_local64(struct SOCKET64 *socket, struct SOCKET64 *listener)
 {
-	struct SOCKET64 *incoming, **last = &listener->pending;
-	int status = allocate64(socket->domain, socket->type, &incoming);
+	struct SOCKET64 *incoming;
+	int status = socket64_allocate(socket->domain, socket->type, &incoming);
 
 	if (status != 0) { return status; }
 	status = link64(socket, incoming);
 	if (status != 0) {
-		free64(incoming);
+		socket64_free(incoming);
 		return status;
 	}
 	incoming->peer = socket->name;
 	incoming->name = socket->peer = listener->name;
-	while (*last != NULL) { last = &(*last)->next; }
-	*last = incoming;
-	listener->waiting++;
-	process64_wake_on64(listener);
+	socket64_queue(listener, incoming);
 	return 0;
 }
 
@@ -224,9 +252,11 @@ static int64_t connect64(struct PROCESS64 *process, struct UNIX_FILE64 *ofd,
 	struct SOCKET64 *socket = ofd->socket;
 	const uint64_t start = unix_ticks64();
 	struct UNIX_FILE64 file;
-	int status = process_file_open_private64(process, &file, address->path,
-		FILE_WRITING64 | FD64_OPEN_SOCKET64), done = 0;
+	int status, done = 0;
 
+	if (socket->domain == UNIX64_AF_INET) { return inet64_connect(ofd, address); }
+	status = process_file_open_private64(process, &file, address->path,
+		FILE_WRITING64 | FD64_OPEN_SOCKET64);
 	/* On other filesystems, which do not know the flag, nobody listens. */
 	if (status == -22) {
 		status = process_file_open_private64(process, &file, address->path, FILE_WRITING64);
@@ -267,26 +297,36 @@ static int64_t shutdown64(struct SOCKET64 *socket, uint64_t how)
 		platform_irq_restore64(irq);
 		return -107;
 	}
-	if (how != UNIX64_SHUT_WRITE) { pipe64_shut(socket->in, PIPE64_READER); }
-	if (how != UNIX64_SHUT_READ) { pipe64_shut(socket->out, PIPE64_WRITER); }
+	if (socket->domain == UNIX64_AF_INET) {
+		inet64_shutdown(socket, how);
+	} else {
+		if (how != UNIX64_SHUT_WRITE) { pipe64_shut(socket->in, PIPE64_READER); }
+		if (how != UNIX64_SHUT_READ) { pipe64_shut(socket->out, PIPE64_WRITER); }
+	}
 	platform_irq_restore64(irq);
 	return 0;
 }
 
 static int64_t receive64(struct UNIX_FILE64 *file, void *buffer, size_t size,
-	unsigned int flags)
+	unsigned int flags, struct UNIX_ADDRESS64 *address, uint32_t *result_flags)
 {
 	struct SOCKET64 *socket = file->socket;
 
+	if (socket->domain == UNIX64_AF_INET) {
+		return inet64_receive(file, buffer, size, flags, address, result_flags);
+	}
 	if (!socket->connected) { return -107; }
 	return pipe64_read(socket->in, buffer, size, flags, socket->receive_ticks);
 }
 
 static int64_t send64(struct UNIX_FILE64 *file, const void *buffer, size_t size,
-	unsigned int flags)
+	unsigned int flags, const struct UNIX_ADDRESS64 *address)
 {
 	struct SOCKET64 *socket = file->socket;
 
+	if (socket->domain == UNIX64_AF_INET) {
+		return inet64_send(file, buffer, size, flags, address);
+	}
 	if (!socket->connected) { return -107; }
 	return pipe64_write(socket->out, buffer, size, flags, socket->send_ticks);
 }
@@ -312,20 +352,31 @@ static int64_t message64(struct UNIX_FILE64 *file, struct UNIX_MESSAGE64 *user, 
 	snapshot = process64_io_buffer(message.size);
 	if (snapshot == NULL) { return -12; }
 	if (sending) {
-		if (message.address.family != 0) { return file->socket->connected ? -106 : -95; }
+		const struct UNIX_ADDRESS64 *to = NULL;
+
+		if (message.address.family != 0) {
+			if (file->socket->type != UNIX64_SOCK_DATAGRAM) {
+				return file->socket->connected ? -106 : -95;
+			}
+			if (message.address.family != file->socket->domain) { return -97; }
+			to = &message.address;
+		}
 		if (message.size != 0 && copy_from_user64(snapshot, (const void *) message.buffer,
 			message.size) != 0) { return -14; }
-		return send64(file, snapshot, message.size, flags);
+		return send64(file, snapshot, message.size, flags, to);
 	}
 	result = user_access_begin64(&record, user, sizeof(message), USER_WRITE64);
 	if (result == 0 && message.size != 0) {
 		result = user_access_begin64(&access, (void *) message.buffer, message.size,
 			USER_WRITE64);
 	}
-	if (result == 0) { result = receive64(file, snapshot, message.size, flags); }
+	message.address = (struct UNIX_ADDRESS64) {0};
+	message.flags = 0;
+	if (result == 0) {
+		result = receive64(file, snapshot, message.size, flags, &message.address,
+			&message.flags);
+	}
 	if (result >= 0) {
-		message.address = (struct UNIX_ADDRESS64) {0};
-		message.flags = 0;
 		if ((result != 0 && copy_to_user_access64(&access, snapshot, (size_t) result) != 0) ||
 			copy_to_user_access64(&record, &message, sizeof(message)) != 0) { result = -14; }
 	}
@@ -342,20 +393,38 @@ static int64_t option64(struct SOCKET64 *socket, uint64_t option, void *user, ui
 
 	if (writing) {
 		if (copy_from_user64(&value, user, sizeof(value)) != 0) { return -14; }
-		if (ticks == NULL) { return -92; }
+		if (ticks == NULL) {
+			uint64_t irq = platform_irq_save64();
+			int status = socket->domain != UNIX64_AF_INET ? -92 :
+				inet64_option(socket, option, &value, 1);
+
+			platform_irq_restore64(irq);
+			return status;
+		}
 		if (value < 0) { return -33; }
 		/* The current tick is partly over, so one more. */
 		*ticks = value == 0 ? 0 : (uint64_t) value / 10 + (value % 10 != 0) + 1;
 		return 0;
 	}
 	switch (option) {
-	case UNIX64_SO_ERROR: value = 0; break;
+	case UNIX64_SO_ERROR: {
+		uint64_t irq = platform_irq_save64();
+
+		value = -(int64_t) socket->error;
+		socket->error = 0;
+		platform_irq_restore64(irq);
+		break;
+	}
 	case UNIX64_SO_TYPE: value = socket->type; break;
 	case UNIX64_SO_DOMAIN: value = socket->domain; break;
 	case UNIX64_SO_LISTENING: value = socket->listening; break;
 	default:
-		if (ticks == NULL) { return -92; }
-		value = *ticks == 0 ? 0 : (int64_t) (*ticks - 1) * 10;
+		if (ticks != NULL) {
+			value = *ticks == 0 ? 0 : (int64_t) (*ticks - 1) * 10;
+		} else if (socket->domain != UNIX64_AF_INET ||
+			inet64_option(socket, option, &value, 0) != 0) {
+			return -92;
+		}
 	}
 	return copy_to_user64(user, &value, sizeof(value));
 }
@@ -381,7 +450,10 @@ static int64_t held_call64(struct PROCESS64 *process, struct UNIX_FILE64 *file,
 		if (copy_from_user64(&address, (const void *) a1, sizeof(address)) != 0) {
 			return -14;
 		}
-		if (address.family != UNIX64_AF_LOCAL) { return -97; }
+		if (address.family != file->socket->domain && (address.family != 0 ||
+			file->socket->type != UNIX64_SOCK_DATAGRAM || number == UNIX64_SYS_BIND)) {
+			return -97;
+		}
 		if (address.path[sizeof(address.path) - 1] != '\0') { return -22; }
 		return number == UNIX64_SYS_BIND ? bind64(process, file->socket, &address) :
 			connect64(process, file, &address);
@@ -416,12 +488,12 @@ int64_t socket64_call(struct PROCESS64 *process, uint64_t number, uint64_t a0,
 
 static int64_t socket_read64(struct UNIX_FILE64 *file, void *buffer, size_t size)
 {
-	return receive64(file, buffer, size, file->flags & PIPE64_NONBLOCK);
+	return receive64(file, buffer, size, file->flags & PIPE64_NONBLOCK, NULL, NULL);
 }
 
 static int64_t socket_write64(struct UNIX_FILE64 *file, const void *buffer, size_t size)
 {
-	return send64(file, buffer, size, file->flags & PIPE64_NONBLOCK);
+	return send64(file, buffer, size, file->flags & PIPE64_NONBLOCK, NULL);
 }
 
 static int socket_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info)
@@ -435,7 +507,12 @@ static int socket_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info)
 
 static void socket_release64(struct UNIX_FILE64 *file)
 {
-	free64(file->socket);
+	uint64_t irq = platform_irq_save64();
+
+	socket64_free(file->socket);
+	/* Not inside socket64_free(), which lwIP's callbacks use as well. */
+	net64_settle();
+	platform_irq_restore64(irq);
 }
 
 static int socket_poll64(const struct UNIX_FILE64 *file)
@@ -444,6 +521,7 @@ static int socket_poll64(const struct UNIX_FILE64 *file)
 	int ended, broken;
 
 	if (socket->listening) { return socket->pending != NULL ? UNIX64_POLLIN : 0; }
+	if (socket->domain == UNIX64_AF_INET) { return inet64_poll(socket); }
 	if (!socket->connected) { return UNIX64_POLLOUT | UNIX64_POLLHUP; }
 	ended = !socket->in->open[PIPE64_WRITER] || !socket->in->open[PIPE64_READER];
 	broken = !socket->out->open[PIPE64_WRITER] || !socket->out->open[PIPE64_READER];

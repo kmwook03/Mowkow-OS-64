@@ -81,6 +81,9 @@ def hangul_keys(ch):
 class Console:
     """One owned QEMU process and a private, bounded, synchronous QMP session."""
 
+    # More QEMU options; the default network has no way in from the host.
+    network: list[str] = []
+
     def __init__(self, image: str, ahci: bool, log_path: str | None = None) -> None:
         self.log_path = log_path
         self.proc = None
@@ -105,7 +108,7 @@ class Console:
                      "-device", "ide-hd,drive=disk0,bus=ahci.0"] if ahci else
                     ["-drive", f"file={image},format=raw,if=ide,{nodes}"])
             self.proc = subprocess.Popen(
-                ["qemu-system-x86_64", *disk, "-boot", "c", "-m", "512M",
+                ["qemu-system-x86_64", *disk, *self.network, "-boot", "c", "-m", "512M",
                  "-display", "none", "-serial", f"file:{self.log_path}",
                  "-qmp", f"unix:{endpoint},server,nowait"],
                 stdout=subprocess.DEVNULL, stderr=self.stderr,

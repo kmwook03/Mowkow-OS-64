@@ -163,6 +163,41 @@ int64_t process64_wait_user64(int64_t pid, void *status, uint64_t options)
 }
 void process64_wake_tick64(void) { }
 void net64_tick(void) { }
+void net64_settle(void) { }
+/* INET needs lwIP: tools/socket_regression64.py tests it in QEMU. */
+int inet64_create(struct SOCKET64 *socket) { (void) socket; return -105; }
+int inet64_bind(struct SOCKET64 *socket, const struct UNIX_ADDRESS64 *address)
+{
+	(void) socket; (void) address;
+	return -22;
+}
+int inet64_listen(struct SOCKET64 *socket) { (void) socket; return -22; }
+void inet64_accepted(struct SOCKET64 *socket) { (void) socket; }
+int inet64_connect(struct UNIX_FILE64 *file, const struct UNIX_ADDRESS64 *address)
+{
+	(void) file; (void) address;
+	return -22;
+}
+void inet64_shutdown(struct SOCKET64 *socket, uint64_t how) { (void) socket; (void) how; }
+int64_t inet64_send(struct UNIX_FILE64 *file, const void *buffer, size_t size,
+	unsigned int flags, const struct UNIX_ADDRESS64 *address)
+{
+	(void) file; (void) buffer; (void) size; (void) flags; (void) address;
+	return -22;
+}
+int64_t inet64_receive(struct UNIX_FILE64 *file, void *buffer, size_t size,
+	unsigned int flags, struct UNIX_ADDRESS64 *address, uint32_t *result_flags)
+{
+	(void) file; (void) buffer; (void) size; (void) flags; (void) address; (void) result_flags;
+	return -22;
+}
+int inet64_option(struct SOCKET64 *socket, uint64_t option, int64_t *value, int writing)
+{
+	(void) socket; (void) option; (void) value; (void) writing;
+	return -92;
+}
+int inet64_poll(const struct SOCKET64 *socket) { (void) socket; return 0; }
+void inet64_free(struct SOCKET64 *socket) { (void) socket; }
 struct MEMMAN64 memman64;
 static int pipe_alloc_fail64;
 uintptr_t memman64_alloc_4k(struct MEMMAN64 *man, size_t size)
