@@ -8,8 +8,12 @@ through QEMU's user network. Nothing leaves the host.
 from __future__ import annotations
 
 import argparse
+import heapq
+import random
+import select
 import socket
 import struct
+import subprocess
 import tempfile
 import threading
 import time
@@ -26,6 +30,9 @@ LOCAL_MODES = {
     "races": "close and shutdown under threads that wait",
     "loopback": "TCP on this machine: errors, half close, resets, ports",
     "datagrams": "UDP on this machine: whole datagrams, peers, limits",
+    "waits": "signals, close, shutdown, resets and exit under TCP and UDP waits",
+    "flood": "no sockets, no memory, and all of it back",
+    "churn": "300 short connections, three at a time",
 }
 SLOW_SECONDS = 1.5
 
@@ -91,6 +98,73 @@ class Peer:
             connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
 
 
+class PoorNetwork:
+    """Ethernet between the guest and another QEMU, whose user network leads to the host.
+
+    Once `poor`, it loses, repeats, delays and so reorders frames both ways.
+    """
+
+    def __init__(self, log: str) -> None:
+        self.poor = False
+        self.lost = 0
+        self.random = random.Random(64)
+        self.ends = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+        for end in self.ends:
+            end.bind(("127.0.0.1", 0))
+        # Theirs: bound here only to find numbers that are free.
+        spare = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+        for item in spare:
+            item.bind(("127.0.0.1", 0))
+        self.ports = [item.getsockname()[1] for item in spare]
+        for item in spare:
+            item.close()
+        with open(log, "w") as output:
+            self.other = subprocess.Popen(
+                ["qemu-system-x86_64", "-machine", "none", "-nodefaults", "-display", "none",
+                 "-netdev", "user,id=user", "-netdev", "dgram,id=wire," + self.address(1),
+                 "-netdev", "hubport,id=a,hubid=0,netdev=user",
+                 "-netdev", "hubport,id=b,hubid=0,netdev=wire"],
+                stdout=output, stderr=output)
+        threading.Thread(target=self._carry, daemon=True).start()
+
+    def address(self, index: int) -> str:
+        return (f"local.type=inet,local.host=127.0.0.1,local.port={self.ports[index]},"
+                "remote.type=inet,remote.host=127.0.0.1,"
+                f"remote.port={self.ends[index].getsockname()[1]}")
+
+    def _carry(self) -> None:
+        waiting: list[tuple[float, int, int, bytes]] = []
+        count = 0
+        while True:
+            now = time.monotonic()
+            while waiting and waiting[0][0] <= now:
+                _, _, index, frame = heapq.heappop(waiting)
+                try:
+                    self.ends[index].sendto(frame, ("127.0.0.1", self.ports[index]))
+                except OSError:
+                    pass  # The guest is not there yet, or no more.
+            timeout = max(0.0, waiting[0][0] - now) if waiting else None
+            for end in select.select(self.ends, [], [], timeout)[0]:
+                try:
+                    frame = end.recv(65536)
+                except OSError:
+                    continue
+                chance = self.random.random() if self.poor else 1.0
+                self.lost += chance < 0.04
+                for _ in range(0 if chance < 0.04 else 2 if chance < 0.06 else 1):
+                    count += 1
+                    delay = self.random.uniform(0.0, 0.03) if self.poor else 0.0
+                    heapq.heappush(waiting, (time.monotonic() + delay, count,
+                                             1 - self.ends.index(end), frame))
+
+    def __enter__(self) -> PoorNetwork:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.other.kill()
+        self.other.wait()
+
+
 def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -123,6 +197,13 @@ class SocketConsole(ProcessConsole):
         self.probe(f"outside{peer.port}")
         if peer.errors:
             raise AssertionError(f"host peer: {peer.errors}")
+
+    def through(self, network: PoorNetwork) -> None:
+        peer = Peer()
+        network.poor = True
+        self.probe(f"poor{peer.port}")
+        if peer.errors or not network.lost:
+            raise AssertionError(f"host peer: {peer.errors}, {network.lost} frames lost")
 
     def inside(self, port: int, count: int = 6) -> None:
         """Hosts connect to the guest, more at once than its queue holds."""
@@ -169,6 +250,13 @@ def run(ahci: bool, log: str) -> None:
             print("connections from the host, a full queue: PASS", flush=True)
             console.close_waiting()
             print("window close during accept and receive: PASS", flush=True)
+        with PoorNetwork(log + ".network") as network:
+            SocketConsole.network = [
+                "-netdev", "dgram,id=wire," + network.address(0),
+                "-device", f"{model},netdev=wire"]
+            with SocketConsole(str(image), ahci, log + ".poor") as console:
+                console.through(network)
+            print("a network that loses, repeats and reorders frames: PASS", flush=True)
 
 
 def main() -> None:

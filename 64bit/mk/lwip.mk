@@ -5,7 +5,7 @@
 # ---------------------------------------------------------------------------
 LWIP_DIR = third_party/lwip/src
 LWIP_NAMES = core/def core/inet_chksum core/init core/ip core/mem core/memp \
-	core/netif core/pbuf core/tcp core/tcp_in core/tcp_out core/timeouts core/udp \
+	core/netif core/pbuf core/stats core/tcp core/tcp_in core/tcp_out core/timeouts core/udp \
 	core/ipv4/dhcp core/ipv4/etharp core/ipv4/icmp core/ipv4/ip4 \
 	core/ipv4/ip4_addr core/ipv4/ip4_frag netif/ethernet
 LWIP_INCLUDES = -I$(SRC64_DIR)/netport -I$(SRC64_DIR)/mpport/libc \

@@ -16,11 +16,16 @@
 
 #include "lwip/ip.h"
 #include "lwip/pbuf.h"
+#include "lwip/stats.h"
 #include "lwip/tcp.h"
 #include "lwip/udp.h"
 
 #define DATAGRAM_MAX64 65507U
 #define PORTS_RESERVED64 1024U
+/* Streams leave this much of the heap to acknowledgements and to what loopback
+ * copies: without those nothing they sent would ever be freed.
+ */
+#define HEAP_RESERVE64 (MEM_SIZE / 4)
 #define OPTION64(option) (1U << (option))
 
 struct DATAGRAM64 {
@@ -49,6 +54,12 @@ static int error64(err_t error)
 static int stream64(const struct SOCKET64 *socket)
 {
 	return socket->type == UNIX64_SOCK_STREAM;
+}
+
+/* Room for another part of a stream. */
+static int heap_room64(void)
+{
+	return lwip_stats.mem.used < MEM_SIZE - HEAP_RESERVE64;
 }
 
 static int take_error64(struct SOCKET64 *socket)
@@ -473,25 +484,27 @@ static int ready64(struct SOCKET64 *socket, unsigned int flags, uint64_t start, 
 	return status != 0 ? status : 1;
 }
 
-/* Caller holds irq-save. The bytes that lwIP took, 0 after a wait. */
+/* Caller holds irq-save. The bytes that lwIP took, 0 after a wait. `partial`: some
+ * went before, so the next call reports the error.
+ */
 static int send_part64(struct SOCKET64 *socket, const uint8_t *buffer, size_t size,
-	unsigned int flags, uint64_t start)
+	unsigned int flags, uint64_t start, int partial)
 {
 	int status = ready64(socket, flags, start, socket->send_ticks);
 	struct tcp_pcb *pcb = socket->pcb;
 	uint16_t part;
 
 	if (status != 0) { return status < 0 ? status : 0; }
-	if (socket->error != 0) { return take_error64(socket); }
+	if (socket->error != 0) { return partial ? socket->error : take_error64(socket); }
 	if (pcb == NULL || socket->write_shut) {
-		if (!(flags & PIPE64_NOSIGNAL)) {
+		if (!partial && !(flags & PIPE64_NOSIGNAL)) {
 			signal64_send_thread(process64_current_thread(), UNIX64_SIGPIPE);
 		}
 		return -32;
 	}
 	part = tcp_sndbuf(pcb) < PIPE64_ATOMIC ? tcp_sndbuf(pcb) : PIPE64_ATOMIC;
 	if (part > size) { part = (uint16_t) size; }
-	if (part != 0 && tcp_write(pcb, buffer, part, TCP_WRITE_FLAG_COPY |
+	if (part != 0 && heap_room64() && tcp_write(pcb, buffer, part, TCP_WRITE_FLAG_COPY |
 		(part < size ? TCP_WRITE_FLAG_MORE : 0)) == ERR_OK) {
 		(void) tcp_output(pcb);
 		net64_settle();
@@ -550,7 +563,7 @@ int64_t inet64_send(struct UNIX_FILE64 *file, const void *buffer, size_t size,
 	while (done < size) {
 		uint64_t irq = platform_irq_save64();
 		int status = send_part64(file->socket, (const uint8_t *) buffer + done, size - done,
-			flags, start);
+			flags, start, done != 0);
 
 		platform_irq_restore64(irq);
 		if (status < 0) { return done != 0 ? (int64_t) done : status; }
@@ -692,7 +705,7 @@ int inet64_poll(const struct SOCKET64 *socket)
 	ended = !socket->in->open[PIPE64_WRITER] || !socket->in->open[PIPE64_READER];
 	broken = pcb == NULL || socket->write_shut;
 	return ready | (ended || socket->in->count != 0 ? UNIX64_POLLIN : 0) |
-		(broken || (tcp_sndbuf(pcb) >= PIPE64_ATOMIC &&
+		(broken || (heap_room64() && tcp_sndbuf(pcb) >= PIPE64_ATOMIC &&
 		tcp_sndqueuelen(pcb) < TCP_SND_QUEUELEN / 2) ? UNIX64_POLLOUT : 0) |
 		(ended && broken ? UNIX64_POLLHUP : 0);
 }

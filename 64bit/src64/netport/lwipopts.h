@@ -14,7 +14,17 @@
 #define LWIP_DHCP 1
 #define LWIP_ACD 0
 #define LWIP_DHCP_DOES_ACD_CHECK 0
-#define LWIP_STATS 0
+/* Only how much of the heap is in use. */
+#define LWIP_STATS 1
+#define LINK_STATS 0
+#define ETHARP_STATS 0
+#define IP_STATS 0
+#define IPFRAG_STATS 0
+#define ICMP_STATS 0
+#define UDP_STATS 0
+#define TCP_STATS 0
+#define MEMP_STATS 0
+#define SYS_STATS 0
 #define LWIP_NOASSERT 1
 
 /* 127.0.0.1, and an interface's own address. */
