@@ -92,13 +92,15 @@ $(TASK_STACK_DEBUG64_STAMP) : task-stack-debug64-force
 
 # -O2: 최적화를 끄면(gcc 기본값 -O0) sheet64.c의 픽셀 루프가 픽셀마다 곱셈을
 # 다시 하고 레지스터 할당도 없어 창 드래그가 눈에 띄게 느리다.
-X64_BASE_CFLAGS = -O2 -ffreestanding -mno-red-zone -fno-pic \
-	-fno-stack-protector -Wa,--noexecstack -I$(SRC64_DIR)/include
+# 함수·데이터마다 구역을 나눠야 --gc-sections가 안 쓰는 것을 커널에서 뺀다.
+X64_BASE_CFLAGS = -O2 -ffunction-sections -fdata-sections -ffreestanding \
+	-mno-red-zone -fno-pic -fno-stack-protector \
+	-Wa,--noexecstack -I$(SRC64_DIR)/include
 X64_CFLAGS = $(X64_BASE_CFLAGS) $(WARN64_CFLAGS) $(BOOT_TEST64_CFLAGS) \
 	$(TASK_STACK_DEBUG64_CFLAGS)
 X64_ASMFLAGS = -f elf64
 X64_BOOT_ASMFLAGS = -f bin
-X64_LDFLAGS = -nostdlib -T $(SRC64_DIR)/kernel/kernel64.ld
+X64_LDFLAGS = -nostdlib --gc-sections -T $(SRC64_DIR)/kernel/kernel64.ld
 
 APP64_BASE_CFLAGS = -ffreestanding -fno-pic -fno-pie -mno-red-zone \
 	-fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables \
