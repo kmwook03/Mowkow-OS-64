@@ -6,6 +6,7 @@
 #include <block64.h>
 #include <console64.h>
 #include <dsctbl64.h>
+#include <e1000_64.h>
 #include <fd64.h>
 #include <vfs64.h>
 #include <fifo64.h>
@@ -17,6 +18,7 @@
 #include <memory64.h>
 #include <mouse64.h>
 #include <mtask64.h>
+#include <net64.h>
 #include <timer64.h>
 
 #define KERNEL_EVENT_BUF_SIZE64 128
@@ -92,6 +94,12 @@ void kernel64_main(const struct BOOTINFO64 *boot_info)
 	status = vfs_devfs_mount64();
 	if (status != 0) {
 		x86_boot_log64("DEGRADED: devices not mounted on /dev, errno=");
+		x86_boot_log_uint64((uint64_t) -status);
+		x86_boot_log64("\r\n");
+	}
+	status = net64_init(e1000_64_probe());
+	if (status != 0) {
+		x86_boot_log64("DEGRADED: no network, errno=");
 		x86_boot_log_uint64((uint64_t) -status);
 		x86_boot_log64("\r\n");
 	}

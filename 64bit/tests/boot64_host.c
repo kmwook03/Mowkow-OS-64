@@ -11,6 +11,7 @@
 #include <bootinfo64.h>
 #include <console64.h>
 #include <dsctbl64.h>
+#include <e1000_64.h>
 #include <fd64.h>
 #include <fifo64.h>
 #include <graphic64.h>
@@ -22,6 +23,7 @@
 #include <memory64.h>
 #include <mouse64.h>
 #include <mtask64.h>
+#include <net64.h>
 #include <timer64.h>
 
 struct MEMMAN64 memman64;
@@ -50,7 +52,7 @@ enum BOOT_CASE64 {
 	GUI_FAIL64, FONT_MISSING64, FONT_SHORT64, BLOCK_MIN64,
 	BAD_FB_VRAM64, BAD_FB_WIDTH64, BAD_FB_HEIGHT64, BAD_FB_PITCH64,
 	BAD_FB_TYPE64, BAD_FB_NULL64, VFS_FAIL64, TMPFS_FAIL64, EXT2_FAIL64,
-	FAT_MOUNT_FAIL64, DEVFS_FAIL64
+	FAT_MOUNT_FAIL64, DEVFS_FAIL64, NET_FAIL64
 };
 
 /* Inject a failure only in the main event FIFO; other FIFO code is real. */
@@ -156,6 +158,13 @@ int vfs_devfs_mount64(void)
 	assert(phase64 == 5 && vfs_mounts64 == 3);
 	vfs_mounts64++;
 	return mode64 == DEVFS_FAIL64 ? -2 : 0;
+}
+/* Without a device, or with it but no memory, the boot goes on. */
+const struct NET_DEVICE64 *e1000_64_probe(void) { assert(phase64 == 5); return NULL; }
+int net64_init(const struct NET_DEVICE64 *device)
+{
+	assert(phase64 == 5 && vfs_mounts64 == 4 && device == NULL);
+	return mode64 == NET_FAIL64 ? -12 : 0;
 }
 uint32_t fd64_file_count(void) { assert(phase64 >= 5); return file_count64; }
 int fd64_open(struct FDHANDLE64 *file, const char *name)
@@ -366,6 +375,8 @@ static void run_case64(int mode)
 			(mode == EXT2_FAIL64));
 		assert((strstr(serial64, "DEGRADED: FAT not mounted on /boot, errno=2\r\n") != NULL) ==
 			(mode == FAT_MOUNT_FAIL64));
+		assert((strstr(serial64, "DEGRADED: no network, errno=12\r\n") != NULL) ==
+			(mode == NET_FAIL64));
 		assert((strstr(serial64, "DEGRADED: devices not mounted on /dev, errno=2\r\n") != NULL) ==
 			(mode == DEVFS_FAIL64));
 		break;
@@ -383,7 +394,7 @@ int main(int argc, char **argv)
 {
 	(void) argv;
 	trace64 = argc > 1;
-	for (int mode = NORMAL64; mode <= DEVFS_FAIL64; mode++) { run_case64(mode); }
+	for (int mode = NORMAL64; mode <= NET_FAIL64; mode++) { run_case64(mode); }
 	puts("Boot order, fatal/degraded diagnostics, font ownership, IRQ routing and test gate: PASS");
 	return 0;
 }

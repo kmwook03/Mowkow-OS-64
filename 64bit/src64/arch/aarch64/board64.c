@@ -14,6 +14,7 @@
 #include <gui64.h>
 #include <hangul64.h>
 #include <memory64.h>
+#include <net64.h>
 #include <sheet64.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -247,6 +248,13 @@ void aarch64_high_main(void)
 	status = vfs_devfs_mount64();
 	if (status != 0) {
 		arch64_dbg_puts("M4a: devices not mounted on /dev, status=");
+		aarch64_boot_log_hex64((uint32_t) status);
+		arch64_dbg_puts("\n");
+	}
+	/* No driver for this board's Ethernet yet: only loopback. */
+	status = net64_init(NULL);
+	if (status != 0) {
+		arch64_dbg_puts("M4a: no network, status=");
 		aarch64_boot_log_hex64((uint32_t) status);
 		arch64_dbg_puts("\n");
 	}

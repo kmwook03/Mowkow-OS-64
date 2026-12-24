@@ -77,7 +77,7 @@ A64_OBJS = $(patsubst $(A64_ARCH_DIR)/%.S,$(A64_BUILD_DIR)/%.o,\
 	$(filter $(SRC64_DIR)/kernel/%.c,$(A64_SRCS))) \
 	$(patsubst $(SRC64_DIR)/drivers/%.c,$(A64_BUILD_DIR)/drivers/%.o,\
 	$(filter $(SRC64_DIR)/drivers/%.c,$(A64_SRCS))) \
-	$(A64_MPY_LINK_OBJS)
+	$(A64_MPY_LINK_OBJS) $(A64_LWIP_OBJS)
 
 $(A64_BUILD_DIR)/%.o : $(A64_ARCH_DIR)/%.S
 	@$(MKDIR) $(dir $@)

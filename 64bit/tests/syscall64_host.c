@@ -7,6 +7,7 @@
 #include <memory64.h>
 #include <mtask64.h>
 #include <pipe64.h>
+#include <net64.h>
 #include <process64.h>
 #include <process_file64.h>
 #include <stdio.h>
@@ -161,6 +162,7 @@ int64_t process64_wait_user64(int64_t pid, void *status, uint64_t options)
 	(void) pid; (void) status; (void) options; return -38;
 }
 void process64_wake_tick64(void) { }
+void net64_tick(void) { }
 struct MEMMAN64 memman64;
 static int pipe_alloc_fail64;
 uintptr_t memman64_alloc_4k(struct MEMMAN64 *man, size_t size)

@@ -34,6 +34,7 @@ X64_PLATFORM_C_SRCS = \
 	$(SRC64_DIR)/arch/x86_64/power64.c \
 	$(SRC64_DIR)/drivers/ahci64.c \
 	$(SRC64_DIR)/drivers/ata64.c \
+	$(SRC64_DIR)/drivers/e1000_64.c \
 	$(SRC64_DIR)/drivers/int64.c \
 	$(SRC64_DIR)/drivers/keyboard64.c \
 	$(SRC64_DIR)/drivers/mouse64.c \
@@ -47,7 +48,8 @@ KERNEL64_ASM_SRCS = $(wildcard $(SRC64_DIR)/kernel/*.asm)
 KERNEL64_C_OBJS = $(patsubst $(SRC64_DIR)/%.c, $(BUILD64_DIR)/%.o, $(KERNEL64_C_SRCS))
 KERNEL64_ASM_OBJS = $(patsubst $(SRC64_DIR)/kernel/%.asm, $(BUILD64_DIR)/kernel/%.o, $(KERNEL64_ASM_SRCS))
 
-KERNEL64_OBJS = $(KERNEL64_ASM_OBJS) $(KERNEL64_C_OBJS) $(MPY_OBJS) $(MPY_PORT_OBJS) $(MPY_SHARED_OBJS)
+KERNEL64_OBJS = $(KERNEL64_ASM_OBJS) $(KERNEL64_C_OBJS) $(MPY_OBJS) $(MPY_PORT_OBJS) $(MPY_SHARED_OBJS) \
+	$(LWIP_OBJS)
 
 KERNEL64_ELF = $(BUILD64_DIR)/kernel/kernel64.elf
 KERNEL64_BIN = $(BUILD64_DIR)/kernel/kernel64.bin

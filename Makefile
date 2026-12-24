@@ -20,6 +20,7 @@ include common/mk/config.mk
 include 32bit/mk/x86.mk
 include 64bit/mk/common64.mk
 include 64bit/mk/micropython.mk
+include 64bit/mk/lwip.mk
 include 64bit/mk/x86_64.mk
 include 64bit/mk/aarch64.mk
 include 64bit/mk/nano64.mk
