@@ -14,9 +14,14 @@ LWIP_OBJS = $(LWIP_NAMES:%=$(BUILD64_DIR)/lwip/%.o)
 A64_LWIP_OBJS = $(LWIP_NAMES:%=$(BUILD64_DIR)/aarch64/lwip/%.o)
 
 # First-party files that include lwIP headers.
-LWIP_USERS = net64
+LWIP_USERS = net64 socket_inet64
 $(LWIP_USERS:%=$(BUILD64_DIR)/kernel/%.o) : X64_CFLAGS += $(LWIP_INCLUDES)
 $(LWIP_USERS:%=$(BUILD64_DIR)/aarch64/kernel/%.o) : A64_CFLAGS += $(LWIP_INCLUDES)
+
+# Reached through system headers, which -MMD leaves out.
+$(LWIP_OBJS) $(A64_LWIP_OBJS) $(LWIP_USERS:%=$(BUILD64_DIR)/kernel/%.o) \
+	$(LWIP_USERS:%=$(BUILD64_DIR)/aarch64/kernel/%.o) : \
+	$(SRC64_DIR)/netport/lwipopts.h $(SRC64_DIR)/netport/arch/cc.h
 
 $(BUILD64_DIR)/lwip/%.o : $(LWIP_DIR)/%.c
 	@$(MKDIR) $(dir $@)

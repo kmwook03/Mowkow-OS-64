@@ -295,6 +295,12 @@
 #define UNIX64_SO_LISTENING 4
 #define UNIX64_SO_RECEIVE_TIMEOUT 5  /* milliseconds, 0 for none; then EAGAIN */
 #define UNIX64_SO_SEND_TIMEOUT 6
+#define UNIX64_SO_REUSE_ADDRESS 7    /* from here on INET only; 0 or 1 */
+#define UNIX64_SO_KEEP_ALIVE 8
+#define UNIX64_SO_BROADCAST 9
+#define UNIX64_SO_NO_DELAY 10        /* streams only */
+#define UNIX64_SO_RECEIVE_BUFFER 11  /* bytes; a write is accepted and changes nothing */
+#define UNIX64_SO_SEND_BUFFER 12
 #define UNIX64_PROT_READ 1
 #define UNIX64_PROT_WRITE 2
 #define UNIX64_PROT_EXEC 4
