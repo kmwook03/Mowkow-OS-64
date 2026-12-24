@@ -139,6 +139,10 @@ $(MPY_OBJS_DIR)/%.o : $(MPY_PY_DIR)/%.c $(SRC64_DIR)/mpport/mpconfigport.h | $(M
 	@$(MKDIR) $(dir $@)
 	$(X64_CC) $(MPY_VENDOR_CFLAGS) $(X64_DEPFLAGS) -c $< -o $@
 
+# The compiler proper runs once per script or REPL line: small, not fast.
+$(addprefix $(MPY_OBJS_DIR)/,lexer.o parse.o scope.o compile.o emitcommon.o emitbc.o) : \
+	MPY_VENDOR_CFLAGS += -Os
+
 $(MPY_OBJS_DIR)/mpport/%.o : $(SRC64_DIR)/mpport/%.c $(SRC64_DIR)/mpport/mpconfigport.h | $(MPY_GENHDRS)
 	@$(MKDIR) $(dir $@)
 	$(X64_CC) $(MPY_PORT_CFLAGS) $(X64_DEPFLAGS) -c $< -o $@
