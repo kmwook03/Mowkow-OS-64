@@ -78,6 +78,10 @@ int fd64_stat_checked(struct FDHANDLE64 *fh, const char *name,
 #define FD64_OPEN_EXCL 8U
 /* VFS only: opens to run, so execute permission replaces reading. */
 #define FD64_OPEN_EXEC64 16U
+/* VFS only, tmpfs alone: with CREATE and EXCL makes a socket file, else lets one
+ * be opened, which is otherwise ENXIO.
+ */
+#define FD64_OPEN_SOCKET64 32U
 /* VFS only: permission bits of a file CREATE makes, umask applied. */
 #define FD64_OPEN_MODE64(mode) ((unsigned int) (mode) << 16)
 int fd64_open_checked(struct FDHANDLE64 *fh, const char *name, unsigned int flags);

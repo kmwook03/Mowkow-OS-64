@@ -95,6 +95,7 @@
 #define UNIX64_S_IFCHR 0020000
 #define UNIX64_S_IFDIR 0040000
 #define UNIX64_S_IFREG 0100000
+#define UNIX64_S_IFSOCK 0140000
 #define UNIX64_S_ISUID 04000
 #define UNIX64_S_ISGID 02000
 #define UNIX64_S_ISVTX 01000
@@ -241,6 +242,59 @@
 #define UNIX64_ACCESS_WRITE 2
 #define UNIX64_ACCESS_EXEC 1
 #define UNIX64_ACCESS_EFFECTIVE 0x200
+/* Sockets. Reading and writing one are RECEIVE and SEND without flags; a wrong
+ * descriptor is ENOTSOCK. Local addresses are paths of socket files in /tmp,
+ * ENOTSUP elsewhere; BIND makes the file, unlink removes it, and CONNECT needs
+ * write permission. A socket never bound has a local address without a path.
+ */
+/* UNIX64_AF_*, UNIX64_SOCK_* with its flags, protocol or 0 -> fd */
+#define UNIX64_SYS_SOCKET 0x145
+/* as SOCKET, int32_t fds[2] -> 0; UNIX64_AF_LOCAL only */
+#define UNIX64_SYS_SOCKETPAIR 0x146
+/* fd, const struct UNIX_ADDRESS64 * -> 0 */
+#define UNIX64_SYS_BIND 0x147
+/* fd, connections to keep until ACCEPT, at most 16 -> 0 */
+#define UNIX64_SYS_LISTEN 0x148
+/* fd, struct UNIX_ADDRESS64 *peer or 0, UNIX64_SOCK_* flags -> fd */
+#define UNIX64_SYS_ACCEPT 0x149
+/* as BIND. ECONNREFUSED without a listener. It waits while a local listener
+ * has no room (EAGAIN if NONBLOCK).
+ */
+#define UNIX64_SYS_CONNECT 0x14a
+/* fd, UNIX64_SHUT_* -> 0 */
+#define UNIX64_SYS_SHUTDOWN 0x14b
+/* fd, struct UNIX_MESSAGE64 *, UNIX64_MSG_* -> signed byte count. RECEIVE sets
+ * the address and flags of the record.
+ */
+#define UNIX64_SYS_SEND 0x14c
+#define UNIX64_SYS_RECEIVE 0x14d
+/* fd, struct UNIX_ADDRESS64 *, 0 for its own or 1 for the peer's -> 0 */
+#define UNIX64_SYS_SOCKET_NAME 0x14e
+/* fd, UNIX64_SO_*, int64_t *value, 0 to read or 1 to write -> 0. ENOPROTOOPT for
+ * an option that the socket does not have.
+ */
+#define UNIX64_SYS_SOCKET_OPTION 0x14f
+#define UNIX64_ADDRESS_PATH 108
+#define UNIX64_AF_LOCAL 1
+#define UNIX64_AF_INET 2
+#define UNIX64_SOCK_STREAM 1
+#define UNIX64_SOCK_DATAGRAM 2
+#define UNIX64_SOCK_CLOEXEC 0x100
+#define UNIX64_SOCK_NONBLOCK 0x200
+#define UNIX64_SHUT_READ 0
+#define UNIX64_SHUT_WRITE 1
+#define UNIX64_SHUT_BOTH 2
+#define UNIX64_MSG_PEEK 1
+#define UNIX64_MSG_DONTWAIT 2
+#define UNIX64_MSG_WAITALL 4
+#define UNIX64_MSG_NOSIGNAL 8    /* EPIPE without SIGPIPE */
+#define UNIX64_MSG_TRUNCATED 16  /* out: the rest of a datagram is lost */
+#define UNIX64_SO_ERROR 1        /* reading clears it */
+#define UNIX64_SO_TYPE 2         /* these three can only be read */
+#define UNIX64_SO_DOMAIN 3
+#define UNIX64_SO_LISTENING 4
+#define UNIX64_SO_RECEIVE_TIMEOUT 5  /* milliseconds, 0 for none; then EAGAIN */
+#define UNIX64_SO_SEND_TIMEOUT 6
 #define UNIX64_PROT_READ 1
 #define UNIX64_PROT_WRITE 2
 #define UNIX64_PROT_EXEC 4
@@ -285,7 +339,9 @@
 #define UNIX64_SIG_SETMASK 2
 #define UNIX64_SA_NOCLDSTOP 0x1U
 #define UNIX64_SA_NOCLDWAIT 0x2U
-/* Reissue an interrupted READ, WRITE or WAITPID; others report EINTR. */
+/* Reissue an interrupted READ, WRITE, WAITPID, ACCEPT, CONNECT, SEND or RECEIVE;
+ * others report EINTR.
+ */
 #define UNIX64_SA_RESTART 0x10000000U
 #define UNIX64_SA_NODEFER 0x40000000U
 #define UNIX64_SA_RESETHAND 0x80000000U
@@ -433,6 +489,24 @@ struct UNIX_POLL64 {
 	int16_t events, results;
 };
 
+/* Port and address have network byte order; the path ends with a NUL. */
+struct UNIX_ADDRESS64 {
+	uint16_t family;
+	uint16_t port;
+	uint32_t address;
+	char path[UNIX64_ADDRESS_PATH];
+	uint32_t reserved;
+};
+
+struct UNIX_MESSAGE64 {
+	uint64_t buffer;
+	uint64_t size;
+	/* Family 0 for none. */
+	struct UNIX_ADDRESS64 address;
+	uint32_t flags;
+	uint32_t reserved;
+};
+
 struct UNIX_WINSIZE64 {
 	uint16_t rows;
 	uint16_t columns;
@@ -491,6 +565,8 @@ struct UNIX_STAT64 {
 UNIX64_ASSERT(sizeof(void *) == 8 && sizeof(long) == 8, "UNIX v1 requires LP64");
 UNIX64_ASSERT(sizeof(struct UNIX_TIMESPEC64) == 16, "timespec wire size");
 UNIX64_ASSERT(offsetof(struct UNIX_TIMESPEC64, nanoseconds) == 8, "timespec ns");
+UNIX64_ASSERT(sizeof(struct UNIX_ADDRESS64) == 120, "socket address wire size");
+UNIX64_ASSERT(sizeof(struct UNIX_MESSAGE64) == 144, "message wire size");
 UNIX64_ASSERT(sizeof(struct UNIX_STAT64) == 128, "stat wire size");
 UNIX64_ASSERT(offsetof(struct UNIX_STAT64, device) == 0, "stat device");
 UNIX64_ASSERT(offsetof(struct UNIX_STAT64, inode) == 8, "stat inode");
