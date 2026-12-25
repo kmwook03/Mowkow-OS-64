@@ -3,6 +3,9 @@
 
 int cat_main(int argc, char **argv);
 int wc_main(int argc, char **argv);
+int mkdir_main(int argc, char **argv);
+int rm_main(int argc, char **argv);
+int ln_main(int argc, char **argv);
 int head_main(int argc, char **argv);
 int tail_main(int argc, char **argv);
 
@@ -16,6 +19,9 @@ struct applet64 {
 static const struct applet64 commands[] = {
 	{ "cat", "읽기", "[-u] [파일...]", cat_main },
 	{ "wc", "세기", "[-lwmcL] [파일...]", wc_main },
+	{ "mkdir", "새폴더", "[-p] [-m 권한] 폴더...", mkdir_main },
+	{ "rm", "삭제", "[-fiRr] 파일...", rm_main },
+	{ "ln", "연결", "[-vT] 원본 [대상]", ln_main },
 	{ "head", "앞줄", "[-qv] [-n 줄수 | -c 바이트수] [파일...]", head_main },
 	{ "tail", "뒷줄", "[-f] [-n 줄수 | -c 바이트수] [파일...]", tail_main },
 };

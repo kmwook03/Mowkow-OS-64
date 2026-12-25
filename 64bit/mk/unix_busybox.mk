@@ -7,7 +7,7 @@ BUSYBOX64_ARCHIVE = $(UNIX64_ARCHIVES)/busybox-1.37.0.tar.bz2
 unix64-busybox-prepare : $(BUSYBOX64_STAGE)/.prepared
 
 $(BUSYBOX64_STAGE)/.prepared : $(BUSYBOX64_DIR)/busybox.config \
-	$(BUSYBOX64_DIR)/0001-mlibc.patch $(BUSYBOX64_DIR)/0002-korean.patch $(BUSYBOX64_DIR)/0003-streams.patch \
+	$(BUSYBOX64_DIR)/series $(addprefix $(BUSYBOX64_DIR)/,$(file <$(BUSYBOX64_DIR)/series)) \
 	64bit/tools/prepare_busybox64.py 64bit/tools/unix_libc_probe64.py \
 	$(if $(UNIX64_ARCHIVES),$(BUSYBOX64_ARCHIVE))
 	@test -n "$(UNIX64_ARCHIVES)" || { echo 'Set UNIX64_ARCHIVES'; exit 1; }
@@ -16,11 +16,14 @@ $(BUSYBOX64_STAGE)/.prepared : $(BUSYBOX64_DIR)/busybox.config \
 
 # Only link the libbb helpers used by the selected commands. The upstream
 # target makefiles also compile Linux-specific helpers unconditionally.
-BUSYBOX64_APPLETS = coreutils/head coreutils/tail coreutils/cat coreutils/wc
+BUSYBOX64_APPLETS = coreutils/head coreutils/tail coreutils/cat coreutils/wc \
+	coreutils/mkdir coreutils/rm coreutils/ln
 BUSYBOX64_LIB = bb_cat common_bufsiz copyfd default_error_retval fclose_nonstdin \
 	fflush_stdout_and_exit full_write get_line_from_file getopt32 llist messages \
 	perror_msg perror_nomsg_and_die read safe_strncpy safe_write verror_msg \
-	wfopen wfopen_input xatonum xfunc_die xfuncs_printf
+	wfopen wfopen_input xatonum xfunc_die xfuncs_printf \
+	ask_confirmation concat_path_file concat_subpath_file get_last_path_component \
+	isdirectory last_char_is make_directory parse_mode remove_file
 BUSYBOX64_SOURCES = $(BUSYBOX64_APPLETS) $(addprefix libbb/,$(BUSYBOX64_LIB))
 
 .PHONY : unix64-busybox-force
@@ -82,7 +85,8 @@ $(eval $(call BUSYBOX64_RULES,aarch64,$(A64_CC),$(UNIX64_A64_LIBC_SYSROOT),-mno-
 unix64-busybox : unix64-busybox-x86_64 $(if $(UNIX64_A64_LIBC_SYSROOT),unix64-busybox-aarch64)
 
 ifeq ($(UNIX64_BUSYBOX),1)
-BUSYBOX64_FILES = $(addprefix $(ROOTFS64)/bin/,head 앞줄 tail 뒷줄 cat 읽기 wc 세기)
+BUSYBOX64_FILES = $(addprefix $(ROOTFS64)/bin/,head 앞줄 tail 뒷줄 cat 읽기 wc 세기 \
+	mkdir 새폴더 rm 삭제 ln 연결)
 $(ROOTFS64)/bin/head : $(UNIX64_BUILD)/x86_64/bin/busybox.elf
 	install -D -m 0755 $< $@
 # mke2fs preserves hard links, so every command gets a real path at the
