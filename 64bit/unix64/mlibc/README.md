@@ -31,7 +31,7 @@ PYTHONDONTWRITEBYTECODE=1 make test64-unix-libc-ahci \
 이 선택적 외부 libc 빌드를 자동 실행하지 않는다. libc probe도 disposable image에만
 설치한다. AArch64 probe는 cross-link만 검사하며 Pi 5 실행 결과를 뜻하지 않는다.
 
-열한 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
+열두 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
 오류 판정을 고친다. `0001-bare-metal-fast-types.patch`는 `__mowkow__`에서
 bare-metal GCC의 fast integer types와 libc 정의를 맞춘다.
 `0002-path-truncate.patch`는 6.3.1에서 abort하던 `truncate()`를 weak
@@ -48,15 +48,21 @@ tmpfs에 둔다. `0008-users.patch`는 NGROUPS_MAX를 커널의 16으로 맞춘�
 조회의 작은 버퍼(ERANGE), 없는 이름, 잘못되거나 긴 줄, 메모리 누수와 `initgroups()`를 고친다.
 `0011-sockets.patch`는 DNS 응답 해석을 다시 써서 길이·압축 이름·질문을 검사하고 시간 제한과
 재전송을 둔다. 옵션 오류의 errno, 여러 서비스일 때의 `getaddrinfo()` 목록, 역방향 질의,
-`/etc/hosts`·`/etc/services`의 별칭, `getnameinfo()`의 서비스와 `inet_pton()`의 판정도 고친다. 버전·패치를 임의로
+`/etc/hosts`·`/etc/services`의 별칭, `getnameinfo()`의 서비스와 `inet_pton()`의 판정도 고친다.
+`0012-directories.patch`는 디렉터리 스트림의 오류를 errno로 전하고, closedir·scandir의
+자원 누수를 고친다. readdir는 한 번에 한 항목을 읽고 EOF에서 errno를 보존한다.
+버전·패치를 임의로
 갱신하거나 최신 mlibc sysdeps 인터페이스를 이 6.3.1 포트에 섞지 않는다.
 
 지원 범위는 단일 실행 흐름의 startup/exit, TLS/errno, allocation, console stdio,
 ext2 `/`, FAT `/boot`, tmpfs `/tmp`, 장치 `/dev`(null·tty·console·ptmx·pts/N) 경로(`/`, `.`, `..` 해석) file 읽기·쓰기(O_CREAT·O_EXCL·O_TRUNC·O_APPEND),
 ext2의 mkdir·rmdir·unlink·rename·link·remove(`unlinkat`은 AT_FDCWD만), fork/exec(VFS 경로, 디렉터리는 EACCES)/wait, 공유 OFD offset, pipe·pipe2, stdio·FAT FD의
-fcntl(F_DUPFD·F_DUPFD_CLOEXEC·F_GETFD·F_SETFD·F_GETFL·F_SETFL)·dup·dup2, chdir·getcwd·fchdir(항상 ENOTDIR/EBADF), FAT 파일 pread·pwrite·ftruncate·truncate·fsync·fdatasync·stat·fstat와 sync, PID, private futex와
+fcntl(F_DUPFD·F_DUPFD_CLOEXEC·F_GETFD·F_SETFD·F_GETFL·F_SETFL)·dup·dup2, chdir·getcwd·fchdir(디렉터리는 ENOTSUP, 그 외 ENOTDIR/EBADF), FAT 파일 pread·pwrite·ftruncate·truncate·fsync·fdatasync·stat·fstat와 sync, PID, private futex와
 monotonic clock이다. syscall 실패는 positive errno와 성공 out parameter라는
 mlibc 계약으로 변환한다.
+디렉터리는 O_RDONLY | O_DIRECTORY로 연다. opendir·fdopendir·dirfd·readdir·readdir_r·
+closedir·rewinddir·seekdir·telldir·scandir를 제공한다. 읽는 중 변경된 항목의 순서는
+보장하지 않는다. FAT는 루트만 읽는다.
 sigaction·signal·sigprocmask·sigpending·sigsuspend·kill·raise와 setpgid·getpgid·
 setsid·getsid, waitpid의 WUNTRACED·WCONTINUED를 제공한다. SA_SIGINFO와
 SA_ONSTACK은 ENOTSUP이며 `longjmp`로 handler를 벗어날 수 있다.

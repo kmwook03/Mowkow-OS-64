@@ -1,4 +1,5 @@
 /* mlibc 6.3.1 adapter. No Linux gate and no legacy CRT dependencies. */
+#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
 #include <mlibc/all-sysdeps.hpp>
@@ -624,7 +625,8 @@ int sys_open(const char *path, int flags, mode_t mode, int *fd)
 {
 	/* Opening never takes a terminal, and there are no symbolic links. */
 	flags &= ~(O_NOCTTY | O_NOFOLLOW);
-	if (flags & ~(O_CLOEXEC | O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND)) {
+	if (flags & ~(O_CLOEXEC | O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND |
+		O_DIRECTORY)) {
 		return ENOTSUP;
 	}
 	int access = flags & O_ACCMODE;
@@ -632,6 +634,7 @@ int sys_open(const char *path, int flags, mode_t mode, int *fd)
 	uint64_t wire = (access == O_WRONLY ? UNIX64_OPEN_WRONLY : 0) |
 		(access == O_RDWR ? UNIX64_OPEN_RDWR : 0) |
 		((flags & O_CLOEXEC) ? UNIX64_OPEN_CLOEXEC : 0) |
+		((flags & O_DIRECTORY) ? UNIX64_OPEN_DIRECTORY : 0) |
 		((flags & O_CREAT) ? UNIX64_OPEN_CREAT | UNIX64_OPEN_MODE : 0) |
 		((flags & O_TRUNC) ? UNIX64_OPEN_TRUNC : 0) |
 		((flags & O_APPEND) ? UNIX64_OPEN_APPEND : 0) |
@@ -640,6 +643,39 @@ int sys_open(const char *path, int flags, mode_t mode, int *fd)
 	int error = unix64_result_errno(result);
 	if (!error) { *fd = (int) result; }
 	return error;
+}
+
+int sys_open_dir(const char *path, int *handle)
+{
+	int64_t result = call(UNIX64_SYS_OPEN, (uintptr_t) path,
+		UNIX64_OPEN_CLOEXEC | UNIX64_OPEN_DIRECTORY);
+	int error = unix64_result_errno(result);
+
+	if (!error) { *handle = (int) result; }
+	return error;
+}
+
+int sys_read_entries(int handle, void *buffer, size_t max_size, size_t *bytes_read)
+{
+	UNIX_DIRENT64 wire;
+	struct dirent entry = {};
+
+	if (max_size < sizeof(entry)) { return EINVAL; }
+	int64_t result = call(UNIX64_SYS_READDIR, handle, (uintptr_t) &wire);
+	if (result < 0) { return unix64_result_errno(result); }
+	if (result == 0) {
+		*bytes_read = 0;
+		return 0;
+	}
+	static_assert(sizeof(entry.d_name) >= sizeof(wire.name));
+	entry.d_ino = wire.inode;
+	entry.d_off = wire.next;
+	entry.d_type = IFTODT(wire.type);
+	entry.d_reclen = sizeof(entry);
+	memcpy(entry.d_name, wire.name, sizeof(wire.name));
+	memcpy(buffer, &entry, sizeof(entry));
+	*bytes_read = sizeof(entry);
+	return 0;
 }
 
 /* dup3 flags are unsupported; the Linux option that passes them is disabled. */
@@ -1266,14 +1302,12 @@ int sys_chdir(const char *path)
 	return unix64_result_errno(call(UNIX64_SYS_CHDIR, (uintptr_t) path));
 }
 
-/* mlibc aborts on a missing sysdep. Opening a directory is EISDIR, so no
- * fd names one yet: a valid fd is ENOTDIR, FSTAT supplies EBADF.
- */
+/* The kernel still needs a canonical path to change directory. */
 int sys_fchdir(int fd)
 {
 	UNIX_STAT64 wire = {};
 	int error = unix64_result_errno(call(UNIX64_SYS_FSTAT, fd, (uintptr_t) &wire));
-	return error ? error : ENOTDIR;
+	return error ? error : S_ISDIR(wire.mode) ? ENOTSUP : ENOTDIR;
 }
 
 /* The kernel returns the length; libc only wants success. */
