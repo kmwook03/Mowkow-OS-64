@@ -23,14 +23,14 @@ ACCOUNTS = {
 
 
 class ShellConsole(ProcessConsole):
-    cwd = "/home"
+    cwd = "~"
 
     def enter(self) -> None:
         before = len(self.text())
         self.type("sh")
         self._send(["ret"])
-        self.wait_seen(before, "/home $ ", 20)
-        self.cwd = "/home"
+        self.wait_seen(before, "~ $ ", 20)
+        self.cwd = "~"
         # The terminal keeps the console's language.
 
     def ready(self, before: int, what: str) -> str:
@@ -87,29 +87,34 @@ class ShellConsole(ProcessConsole):
 
     def korean(self) -> None:
         """Type the names through the IME, including direct exec and a child shell."""
-        self.expect("새폴더 자료 ; 이동 자료 ; 위치", "/home/자료\n", "/home/자료")
+        self.expect("새폴더 자료 ; 이동 자료 ; 위치", "/home/자료\n", "~/자료")
         self.expect("출력 내용 > 글 ; 출력 숨김 > .파일 ; 목록", "글\n")
         self.expect("/bin/목록 -a .", ".\n..\n글\n.파일\n")
         self.expect("ls 글 ; 목록 | 세기", "글\n1 1 4\n")
         self.expect("sh -c '읽기 글 | 세기 ; 종료 5' ; 출력 $?", "1 1 7\n5\n")
         self.expect("목록 없음 ; 출력 $?", "목록: 없음: 그런 파일이나 디렉터리가 없습니다\n1\n")
-        self.expect("삭제 글 .파일 ; 이동 .. ; 폴더삭제 자료", "", "/home")
+        self.expect("삭제 글 .파일 ; 이동 .. ; 폴더삭제 자료", "", "~")
         self.expect("대기 0 ; 작업 ; 출력 완료", "완료\n")
         self.expect("앞으로 ; 뒤로", "sh: 그런 작업이 없습니다.\n" * 2)
         self.expect("도움말 | 세기 > /dev/null ; 출력 $?", "0\n")
 
     def directories(self) -> None:
+        self.expect("출력 ~ ~/글 a~ ~user", "/home /home/글 a~ ~user\n")
+        self.expect(r"""echo '~' "~/글" \~ ''~""", "~ ~/글 ~ ~\n")
+        self.expect("mkdir /home2 ; cd /home2", "", "/home2")
+        self.expect("echo 한글 > ~/글 ; cat < ~/글 ; 읽기 ~/글", "한글\n한글\n")
+        self.expect("이동 ~ ; 위치 ; 삭제 글 ; 폴더삭제 /home2", "/home\n", "~")
         self.expect("mkdir 새폴더 ; cd none", "cd: none: 그런 파일이나 디렉터리가 없습니다\n")
-        self.cwd = "/home/새폴더"
-        self.expect("cd 새폴더", "")
+        self.cwd = "~/새폴더"
+        self.expect("cd ~/새폴더", "")
         self.expect("echo 안녕 > 글.txt ; cat /home/새폴더/글.txt", "안녕\n")
-        self.cwd = "/home"
+        self.cwd = "~"
         self.expect("cd ..", "")
         self.expect("rm 새폴더/글.txt && rmdir 새폴더 ; cat 새폴더/글.txt 2>/dev/null ; echo $?", "1\n")
         self.cwd = "/tmp"
         self.expect("cd /tmp", "")
         self.expect("cat /home/n > copy && wc copy", "2 2 4\n")
-        self.cwd = "/home"
+        self.cwd = "~"
         self.expect("cd", "")
 
     def interrupts(self) -> None:
@@ -225,12 +230,14 @@ class ShellConsole(ProcessConsole):
             raise AssertionError(f"passwd {name}: {output!r}")
 
     def log_in(self, name: str, password: str, home: str) -> None:
-        self.cwd = home
+        self.cwd = "~"
         before = self.answer(self.begin_login(), "사용자: ", name)
         before = self.answer(before, "비밀번호: ", password)
         output = self.ready(before, f"login of {name}")
         if output != "\n머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n":
             raise AssertionError(f"login of {name}: {output!r}")
+
+        self.expect("출력 ~ ; 위치", f"{home}\n{home}\n")
 
     def begin_login(self) -> int:
         before = len(self.text())
@@ -249,9 +256,9 @@ class ShellConsole(ProcessConsole):
         self.set_password("b", "banana", "banana", "비밀번호를 바꿨습니다.")
         self.expect("passwd c", "passwd: 그런 사용자가 없습니다\n")
         self.expect("echo root > rootfile", "")
-        self.expect("사용자전환 b", "머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n", "/home/b")
+        self.expect("사용자전환 b", "머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n", "~")
         self.expect("사용자정보", "uid=1002(b) gid=1002(b) groups=1002(b),2000(team)\n")
-        self.expect("exit", "", "/home")
+        self.expect("exit", "", "~")
         self.leave()
 
         # Not root, whose account is still locked, nor a with b's or the old password.

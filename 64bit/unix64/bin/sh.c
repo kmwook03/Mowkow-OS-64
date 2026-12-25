@@ -35,6 +35,8 @@ struct job {
 static struct stage stages[STAGES];
 static struct job jobs[JOBS];
 static char **environment;
+static const char *home;
+static size_t home_size;
 static int interactive, last_status;
 static volatile int interrupted;
 static int64_t shell_group;
@@ -63,6 +65,7 @@ static int split(const char **line, struct token *tokens)
 	static char text[4 * LINE_SIZE];
 	const char *in = *line;
 	char *out = text;
+	char *const limit = text + sizeof(text);
 	int count = 0, ended = 0;
 
 	while (!ended) {
@@ -93,19 +96,37 @@ static int split(const char **line, struct token *tokens)
 			ended = is_one_of(token->type, ";&AO");
 			continue;
 		}
+		/* Expand only at the start of a raw word, before removing quotes.
+		 * The bytes from HOME are literal even if they contain operators.
+		 */
+		if (home && *in == '~' && (!in[1] || is_one_of(in[1], "/ \t|&;<>"))) {
+			size_t size = home_size == 1 && in[1] == '/' ? 0 : home_size;
+
+			if (size >= (size_t) (limit - out)) { return syntax("확장한 줄이 너무 깁니다"); }
+			memcpy(out, home, size);
+			out += size;
+			in++;
+		}
 		while (*in != '\0' && (quote != '\0' || !is_one_of(*in, " \t|&;<>"))) {
 			if (quote != '\0' ? *in == quote : is_one_of(*in, "'\"")) {
 				quote = quote != '\0' ? '\0' : *in;
 				in++;
 			} else if (*in == '$' && in[1] == '?' && quote != '\'') {
-				out += decimal(out, (uint64_t) last_status);
+				char digits[21];
+				size_t size = decimal(digits, (uint64_t) last_status);
+
+				if (size >= (size_t) (limit - out)) { return syntax("확장한 줄이 너무 깁니다"); }
+				memcpy(out, digits, size);
+				out += size;
 				in += 2;
 			} else {
 				if (*in == '\\' && quote != '\'' && in[1] != '\0') { in++; }
+				if (out == limit) { return syntax("확장한 줄이 너무 깁니다"); }
 				*out++ = *in++;
 			}
 		}
 		if (quote != '\0') { return syntax("따옴표가 닫히지 않았습니다"); }
+		if (out == limit) { return syntax("확장한 줄이 너무 깁니다"); }
 		*out++ = '\0';
 	}
 	*line = in;
@@ -290,28 +311,45 @@ static int resume(const char *text, int in_front)
 	return last_status;
 }
 
+static void find_home(void)
+{
+	for (char **entry = environment; *entry != NULL; entry++) {
+		const char *at = *entry, *name = "HOME=";
+
+		while (*name != '\0' && *at == *name) { at++; name++; }
+		if (*name != '\0') { continue; }
+		if (*at == '/') {
+			home = at;
+			home_size = length(home);
+			while (home_size > 1 && home[home_size - 1] == '/') { home_size--; }
+		}
+		break;
+	}
+}
+
 static int change_directory(const char *command, const char *path)
 {
 	int64_t error;
 
-	for (char **entry = environment; path == NULL && *entry != NULL; entry++) {
-		const char *at = *entry, *name = "HOME=";
-
-		while (*name != '\0' && *at == *name) { at++; name++; }
-		if (*name == '\0') { path = at; }
-	}
-	if (path == NULL) { path = "/"; }
+	if (path == NULL) { path = home != NULL ? home : "/"; }
 	error = call(UNIX64_SYS_CHDIR, ADDRESS(path), 0, 0, 0);
 	if (error != 0) { complain(command, path, error); }
 	return error != 0;
 }
 
-static int64_t put_directory(void)
+static int64_t put_directory(int prompt)
 {
 	static char path[4096];
 	int64_t error = call(UNIX64_SYS_GETCWD, ADDRESS(path), sizeof(path), 0, 0);
+	size_t i = 0;
 
-	return error < 0 ? error : put(1, path);
+	if (error < 0) { return error; }
+	if (!prompt || !home) { return put(1, path); }
+	while (i < home_size && path[i] == home[i]) { i++; }
+	if (i != home_size || (i > 1 && path[i] && path[i] != '/')) { return put(1, path); }
+	error = put(1, "~");
+	if (error != 0 || !path[i]) { return error; }
+	return put(1, home_size == 1 ? path : path + i);
 }
 
 /* Leaving, a stopped job would never be heard of again. A forked stage has only
@@ -346,7 +384,7 @@ static int builtin(char **argv)
 		return 0;
 	}
 	if (named_as(argv[0], "pwd", "위치")) {
-		error = put_directory();
+		error = put_directory(0);
 		if (error == 0) { error = put(1, "\n"); }
 	} else if (named_as(argv[0], "echo", "출력")) {
 		int newline = argv[1] == NULL || !equal(argv[1], "-n");
@@ -415,6 +453,10 @@ static void __attribute__((noreturn)) run_stage(struct stage *stage, int64_t gro
 	if (status >= 0) { quit(status); }
 	/* NOTE: PATH is fixed until there are variables to change it. */
 	if (!is_one_of('/', program)) {
+		if (length(program) >= sizeof(path) - 5) {
+			complain("sh", program, -7);
+			quit(126);
+		}
 		memcpy(path + 5, program, length(program) + 1);
 		program = path;
 	}
@@ -570,6 +612,7 @@ int main(int argc, char **argv, char **envp)
 	static char line[LINE_SIZE];
 
 	environment = envp;
+	find_home();
 	if (argc == 3 && equal(argv[1], "-c")) {
 		if (length(argv[2]) >= LINE_SIZE) { return syntax("줄이 너무 깁니다") != 0; }
 		run_line(argv[2]);
@@ -598,7 +641,7 @@ int main(int argc, char **argv, char **envp)
 	for (;;) {
 		collect();
 		if (interactive) {
-			(void) put_directory();
+			(void) put_directory(1);
 			(void) put(1, " $ ");
 		}
 		if (!read_line(line)) { break; }
