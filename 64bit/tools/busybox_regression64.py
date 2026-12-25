@@ -12,6 +12,18 @@ from shutdown_regression64 import ShutdownConsole
 
 
 class BusyBoxConsole(ShellConsole, ShutdownConsole):
+    def paths(self) -> None:
+        self.expect("새폴더 -p -m 700 자료/안 ; 출력 $?", "0\n")
+        self.expect("mkdir -p 자료/안 && 출력 원본 > 자료/안/글", "")
+        self.expect("연결 자료/안/글 이름 ; 출력 추가 >> 이름 ; 읽기 자료/안/글", "원본\n추가\n")
+        self.expect("ln -sf 이름 자료/안/글 ; 출력 $?", "ln: 심볼릭 링크는 지원하지 않습니다\n1\n")
+        self.expect("삭제 이름 ; 읽기 자료/안/글", "원본\n추가\n")
+        self.expect("ln 자료/안/글 자료 && rm 자료/안/글 ; cat 자료/글", "원본\n추가\n")
+        self.expect("rm -r 자료 ; 출력 $? ; rm -f 없음 ; 출력 $?", "0\n0\n")
+        self.expect("mkdir -m 888 폴더 ; 출력 $?", "mkdir: 잘못된 권한 '888'\n1\n")
+        self.expect("삭제 -r . ; 출력 $?", "삭제: . 또는 .. 폴더는 삭제할 수 없습니다\n1\n")
+        print("BusyBox mkdir/ln/rm: nested directories, hard links and failed options: PASS")
+
     def streams(self) -> None:
         self.expect("echo 하나 둘 | cat | 읽기 | 세기", "1 2 11\n")
         self.expect("출력 한글 > 문서 ; 읽기 문서", "한글\n")
@@ -51,6 +63,7 @@ def main() -> None:
         shutil.copyfile(args.image, image)
         with BusyBoxConsole(str(image), args.ahci, args.log) as console:
             console.enter()
+            console.paths()
             console.streams()
             console.lines()
             console.leave()
