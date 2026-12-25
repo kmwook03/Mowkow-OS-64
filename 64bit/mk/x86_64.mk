@@ -56,7 +56,11 @@ LOADER64_BIN = $(BUILD64_DIR)/boot/loader64.bin
 ifneq ($(filter test64-unix-nano test64-unix-nano-ahci,$(MAKECMDGOALS)),)
 UNIX64_NANO ?= 1
 endif
-IMG64_FILE = $(IMG64_DIR)/mowkow64$(if $(filter 1,$(UNIX64_NANO)),-nano).img
+ifneq ($(filter test64-busybox test64-busybox-ahci,$(MAKECMDGOALS)),)
+UNIX64_BUSYBOX ?= 1
+endif
+UNIX64_IMAGE_SUFFIX = $(if $(filter 1,$(UNIX64_NANO)),-nano)$(if $(filter 1,$(UNIX64_BUSYBOX)),-busybox)
+IMG64_FILE = $(IMG64_DIR)/mowkow64$(UNIX64_IMAGE_SUFFIX).img
 
 # -- 앱 찾기 (app64/ 아래 디렉터리 하나가 앱 하나, 공용 런타임 crt는 뺀다) --
 # -- 이미지에 넣을 파이썬 소스 (py64/ 바로 아래, 이름이 곧 파일 이름) --

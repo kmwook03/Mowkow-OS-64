@@ -20,3 +20,32 @@ SELinux, PAM, utmp, lastlog, Linux reflink는 사용하지 않는다.
 설정이 바뀌거나 생성한 명령 표가 위 목록과 다르면 실패한다. 결과는
 `build64/busybox-upstream`에 둔다. 이 단계만으로는 OS용 ELF를 만들거나
 이미지에 명령을 설치하지 않는다. 원본과 생성물은 커밋하지 않는다.
+
+## 정적 링크와 실행
+
+[mlibc 빌드](../mlibc/README.md)를 마친 뒤 저장소 루트에서 실행한다.
+`UNIX64_A64_LIBC_SYSROOT`를 생략하면 x86_64만 빌드한다.
+
+```sh
+export UNIX64_ARCHIVES=/tmp/mowkow-archives
+export UNIX64_LIBC_SYSROOT=/tmp/mowkow-mlibc-x86/sysroot
+export UNIX64_A64_LIBC_SYSROOT=/tmp/mowkow-mlibc-a64/sysroot
+make unix64-busybox
+make test64-busybox
+make test64-busybox-ahci
+make run64 UNIX64_BUSYBOX=1
+```
+
+`UNIX64_BUSYBOX=1`은 별도 이미지 `img64/mowkow64-busybox.img`를 만든다.
+`UNIX64_NANO=1`도 지정하면 이름은 `mowkow64-nano-busybox.img`가 된다.
+기본 이미지와 저장 내용은 공유하지 않는다. 부팅 후 `sh`에서 사용할 수 있다.
+
+- `head` 또는 `앞줄`은 파일이나 표준 입력의 처음 부분을 출력한다.
+- `tail` 또는 `뒷줄`은 끝부분을 출력한다.
+- 두 명령 모두 `-n`은 줄 수, `-c`는 바이트 수를 받는다.
+  예를 들어 `읽기 글 | 앞줄 -n 2 | 뒷줄 -n 1`은 두 번째 줄을 출력한다.
+
+현재 이식한 명령만 대상 ELF에 링크한다. `main.c`가 호출 이름으로 명령을 고르며
+각 이름은 ext2의 `/bin`에 둔 하드 링크다. `0001`은 mlibc 헤더와 스레드별 errno에
+맞추고 큰 개수와 복사 오류를 검사한다. `0002`는 사용자 진단을 한글로 바꾼다.
+BusyBox의 GPLv2 라이선스와 저작권 정보는 원본의 LICENSE와 각 소스에 있다.

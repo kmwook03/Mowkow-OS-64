@@ -1,0 +1,33 @@
+--- a/include/platform.h
++++ b/include/platform.h
+@@ -427 +427 @@
+-#define HAVE_MNTENT_H 1
++
+@@ -429 +429 @@
+-#define HAVE_SYS_STATFS_H 1
++
+--- a/include/libbb.h
++++ b/include/libbb.h
+@@ -49 +49 @@
+-#if !defined(major) || defined(__GLIBC__)
++#if !defined(__mowkow__) && (!defined(major) || defined(__GLIBC__))
+@@ -386 +386 @@
+-#if defined(errno)
++#if defined(errno) && !defined(__mowkow__)
+--- a/coreutils/head.c
++++ b/coreutils/head.c
+@@ -239 +239 @@
+-			bb_error_msg("count is too big: %lu", count);
++			bb_error_msg_and_die("개수가 너무 큽니다: %lu", count);
+--- a/coreutils/tail.c
++++ b/coreutils/tail.c
+@@ -110 +110,4 @@
+-	return xatou_sfx(p, bkm_suffixes);
++	unsigned count = xatou_sfx(p, bkm_suffixes);
++	if (count > INT_MAX - BUFSIZ)
++		bb_error_msg_and_die("개수가 너무 큽니다: %u", count);
++	return count;
+@@ -238 +241,2 @@
+-					bb_copyfd_size(fd, STDOUT_FILENO, count);
++					if (bb_copyfd_size(fd, STDOUT_FILENO, count) < 0)
++						G.exitcode = EXIT_FAILURE;
