@@ -907,6 +907,17 @@ int fd64_truncate_checked(struct FDHANDLE64 *fh, int64_t size)
 	return status;
 }
 
+int fd64_readdir_checked(uint32_t start, struct FDINFO64 *info, struct FDPOS64 *at,
+	char *name, uint32_t *next)
+{
+	int status;
+
+	if (mutex64_lock(&fd64_mutex) != 0) { return -5; }
+	status = fd64_initialized ? fd64_dir_scan_checked(NULL, info, at, start, name, next) : -5;
+	mutex64_unlock(&fd64_mutex);
+	return status == -2 ? 0 : status == 0 ? 1 : status;
+}
+
 /* Checked metadata and mutation share the same filesystem transaction. */
 static int fd64_lookup_checked(struct FDHANDLE64 *fh, const char *name)
 {

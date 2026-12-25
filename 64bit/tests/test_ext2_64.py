@@ -216,7 +216,7 @@ class Ext2Test(unittest.TestCase):
 
     def test_corrupt_records_and_pointers_fail_bounded(self) -> None:
         root = self.block_of("bmap <2> 0", r"(\d+)") * 4096
-        for span in (0, 3, 4, 6, 10, 4100):
+        for span in (0, 3, 4, 6, 10, 4092, 4100):
             with self.subTest(span=span):
                 self.run_case("lookup=-5", [(root + 4, struct.pack("<H", span))])
         # "." claims a 9-byte name in its 12-byte record.

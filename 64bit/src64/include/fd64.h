@@ -82,6 +82,8 @@ int fd64_stat_checked(struct FDHANDLE64 *fh, const char *name,
  * be opened, which is otherwise ENXIO.
  */
 #define FD64_OPEN_SOCKET64 32U
+/* VFS only: follow the final mount and open a directory for reading. */
+#define FD64_OPEN_DIRECTORY64 64U
 /* VFS only: permission bits of a file CREATE makes, umask applied. */
 #define FD64_OPEN_MODE64(mode) ((unsigned int) (mode) << 16)
 int fd64_open_checked(struct FDHANDLE64 *fh, const char *name, unsigned int flags);
@@ -90,6 +92,11 @@ int fd64_open_checked(struct FDHANDLE64 *fh, const char *name, unsigned int flag
  * *fh is written only on success.
  */
 int fd64_lookup_entry_checked(struct FDHANDLE64 *fh, const char *name);
+/* One root entry at or after slot start, with its next slot. name must have
+ * FD64_NAME_MAX bytes. Returns 1, 0 at end, or negative errno.
+ */
+int fd64_readdir_checked(uint32_t start, struct FDINFO64 *info, struct FDPOS64 *at,
+	char *name, uint32_t *next);
 int64_t fd64_read_checked(struct FDHANDLE64 *fh, void *dst, size_t size);
 /* Reload, then seek a copy and commit it only on success. Returns the offset,
  * -EINVAL for a negative position or bad whence, -ENOTSUP beyond EOF, or -EIO.

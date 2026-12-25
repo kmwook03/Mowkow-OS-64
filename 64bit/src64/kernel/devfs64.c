@@ -13,6 +13,8 @@ struct DEVFS_FILE64 {
 	const char *name;
 };
 
+static int devfs_readdir64(struct VFS_NODE64 *dir, uint64_t pos,
+	struct UNIX_DIRENT64 *entry);
 static int devfs_lookup64(struct VFS_NODE64 *dir, const char *name,
 	struct VFS_NODE64 **out);
 static int devfs_stat64(struct VFS_NODE64 *node, struct FILE_INFO64 *info);
@@ -22,6 +24,7 @@ static int devfs_attr64(struct VFS_NODE64 *node, struct VFS_ATTR64 *attr);
 static int devfs_change_attr64(struct VFS_NODE64 *node, uint32_t mode, uint32_t uid,
 	uint32_t gid);
 static const struct VFS_NODE_OPS64 devfs_ops64 = {
+	.readdir = devfs_readdir64,
 	.lookup = devfs_lookup64,
 	.stat = devfs_stat64,
 	.open = devfs_open64,
@@ -62,6 +65,35 @@ static struct DEVFS_FILE64 devfs_files64[] = {
 #define DEVFS_PTS_IDENTITY64 (VFS_TTY_IDENTITY64 + 16)
 /* A name exists only while its terminal does. */
 static struct VFS_NODE64 devfs_pts64[TTY64_MAX];
+
+static int devfs_readdir64(struct VFS_NODE64 *dir, uint64_t pos,
+	struct UNIX_DIRENT64 *entry)
+{
+	struct VFS_NODE64 *node;
+
+	if (dir == DEVFS_PTS64) {
+		_Static_assert(TTY64_MAX <= 100, "two decimal digits for a terminal number");
+		for (; pos < TTY64_MAX; pos++) {
+			struct TTY64 *tty = tty64_pseudo((uint32_t) pos);
+
+			if (tty == NULL) { continue; }
+			tty64_put(tty);
+			break;
+		}
+		if (pos >= TTY64_MAX) { return 0; }
+		if (pos >= 10) { entry->name[0] = (char) ('0' + pos / 10); }
+		entry->name[pos >= 10] = (char) ('0' + pos % 10);
+		node = &devfs_pts64[pos];
+	} else {
+		if (pos >= sizeof(devfs_files64) / sizeof(devfs_files64[0])) { return 0; }
+		node = &devfs_files64[pos].node;
+		if (str_copy64(entry->name, sizeof(entry->name), devfs_files64[pos].name)) { return -5; }
+	}
+	entry->inode = node->identity;
+	entry->type = node->type == VFS_NODE_DIR64 ? UNIX64_S_IFDIR : UNIX64_S_IFCHR;
+	entry->next = (int64_t) pos + 1;
+	return 1;
+}
 
 /* Only the decimal form that names one terminal. */
 static int devfs_lookup_pts64(const char *name, struct VFS_NODE64 **out)

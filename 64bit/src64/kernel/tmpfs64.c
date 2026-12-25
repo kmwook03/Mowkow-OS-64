@@ -29,6 +29,8 @@ struct TMPFS_FILE64 {
 	size_t capacity;
 };
 
+static int tmpfs_readdir64(struct VFS_NODE64 *dir, uint64_t pos,
+	struct UNIX_DIRENT64 *entry);
 static int tmpfs_lookup64(struct VFS_NODE64 *dir, const char *name,
 	struct VFS_NODE64 **out);
 static int tmpfs_stat64(struct VFS_NODE64 *node, struct FILE_INFO64 *info);
@@ -40,6 +42,7 @@ static int tmpfs_change_attr64(struct VFS_NODE64 *node, uint32_t mode, uint32_t 
 	uint32_t gid);
 static void tmpfs_release64(struct VFS_NODE64 *node);
 static const struct VFS_NODE_OPS64 tmpfs_ops64 = {
+	.readdir = tmpfs_readdir64,
 	.lookup = tmpfs_lookup64,
 	.stat = tmpfs_stat64,
 	.open = tmpfs_open64,
@@ -89,6 +92,27 @@ static struct VFS_ATTR64 tmpfs_root_attr64 = {
 };
 
 /* Caller holds the mutex. */
+static int tmpfs_readdir64(struct VFS_NODE64 *dir, uint64_t pos,
+	struct UNIX_DIRENT64 *entry)
+{
+	int status = 0;
+
+	(void) dir;
+	if (mutex64_lock(&tmpfs_mutex64) != 0) { return -5; }
+	for (; pos < TMPFS_FILES64; pos++) {
+		struct TMPFS_FILE64 *file = &tmpfs_files64[pos];
+
+		if (!file->used || file->name[0] == '\0') { continue; }
+		entry->inode = file->node.identity;
+		entry->type = file->attr.mode & UNIX64_S_IFMT;
+		entry->next = (int64_t) pos + 1;
+		status = str_copy64(entry->name, sizeof(entry->name), file->name) == 0 ? 1 : -5;
+		break;
+	}
+	(void) mutex64_unlock(&tmpfs_mutex64);
+	return status;
+}
+
 static struct VFS_ATTR64 *attr64(struct VFS_NODE64 *node)
 {
 	return node == &tmpfs_root64 ? &tmpfs_root_attr64 : &((struct TMPFS_FILE64 *) node)->attr;

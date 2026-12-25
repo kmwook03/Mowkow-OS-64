@@ -274,6 +274,10 @@
  * an option that the socket does not have.
  */
 #define UNIX64_SYS_SOCKET_OPTION 0x14f
+/* fd, struct UNIX_DIRENT64 * -> 1 entry, 0 at end, or negative errno.
+ * Only successful delivery advances the open file's shared position.
+ */
+#define UNIX64_SYS_READDIR 0x150
 #define UNIX64_ADDRESS_PATH 108
 #define UNIX64_AF_LOCAL 1
 #define UNIX64_AF_INET 2
@@ -392,6 +396,8 @@
 #define UNIX64_OPEN_APPEND 32
 #define UNIX64_OPEN_EXCL 64
 #define UNIX64_OPEN_MODE 256
+/* Require a directory, read-only. Plain OPEN still refuses directories. */
+#define UNIX64_OPEN_DIRECTORY 512
 #define UNIX64_TTY_GETATTR 1     /* struct UNIX_TERMIOS64 * */
 /* struct UNIX_TERMIOS64 *, when: TCSANOW, TCSADRAIN, TCSAFLUSH. Bits that are
  * not supported are dropped and read back as 0.
@@ -546,6 +552,14 @@ struct UNIX_ITIMER64 {
 	struct UNIX_TIMESPEC64 value;
 };
 
+struct UNIX_DIRENT64 {
+	uint64_t inode;
+	int64_t next;
+	uint32_t type; /* UNIX64_S_IF* */
+	uint32_t reserved;
+	char name[256];
+};
+
 struct UNIX_STAT64 {
 	uint64_t device;
 	uint64_t inode;
@@ -573,6 +587,8 @@ UNIX64_ASSERT(sizeof(struct UNIX_TIMESPEC64) == 16, "timespec wire size");
 UNIX64_ASSERT(offsetof(struct UNIX_TIMESPEC64, nanoseconds) == 8, "timespec ns");
 UNIX64_ASSERT(sizeof(struct UNIX_ADDRESS64) == 120, "socket address wire size");
 UNIX64_ASSERT(sizeof(struct UNIX_MESSAGE64) == 144, "message wire size");
+UNIX64_ASSERT(sizeof(struct UNIX_DIRENT64) == 280, "directory entry wire size");
+UNIX64_ASSERT(offsetof(struct UNIX_DIRENT64, name) == 24, "directory entry name");
 UNIX64_ASSERT(sizeof(struct UNIX_STAT64) == 128, "stat wire size");
 UNIX64_ASSERT(offsetof(struct UNIX_STAT64, device) == 0, "stat device");
 UNIX64_ASSERT(offsetof(struct UNIX_STAT64, inode) == 8, "stat inode");

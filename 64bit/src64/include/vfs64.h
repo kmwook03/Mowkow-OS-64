@@ -73,6 +73,7 @@ struct VFS_ATTR64 {
 	int64_t changed;
 };
 
+struct UNIX_DIRENT64;
 struct VFS_NODE64;
 struct VFS_MOUNT64;
 struct UNIX_FILE64;
@@ -110,6 +111,10 @@ struct UNIX_FILE64;
  * change_attr applies vfs_attr_change64(); missing is ENOTSUP.
  */
 struct VFS_NODE_OPS64 {
+	/* Skip dots. Return 1 with name, type, inode and the next backend
+	 * position, 0 for EOF, or errno. Positions can come from seek.
+	 */
+	int (*readdir)(struct VFS_NODE64 *dir, uint64_t pos, struct UNIX_DIRENT64 *entry);
 	int (*lookup)(struct VFS_NODE64 *dir, const char *name, struct VFS_NODE64 **out);
 	int (*stat)(struct VFS_NODE64 *node, struct FILE_INFO64 *info);
 	void (*release)(struct VFS_NODE64 *node);
@@ -232,13 +237,15 @@ int vfs_change_attr64(struct VFS_NODE64 *node, uint32_t mode, uint32_t uid, uint
  * neither.
  */
 int vfs_chdir64(struct VFS_NODE64 **cwd, char *cwd_path, const char *text);
-/* UNIX OPEN: resolve `text` like the process-path helpers and let the parent
+/* FD64_OPEN_DIRECTORY64 follows the final mount, checks read permission and
+ * holds the directory node in a seekable OFD. Otherwise resolve `text` like
+ * the process-path helpers and let the parent
  * directory's open callback fill the reserved OFD. A name that does not end
  * in a plain component opens a directory: EISDIR (EEXIST with EXCL), and a
  * missing one with CREATE is EISDIR.
  * NOTE: the last name goes to the parent's open, not through lookup, so a
  * mount covering it is not entered; mounts cover only directories, which
- * every open refuses the same way.
+ * ordinary file opens refuse the same way.
  */
 int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char *text,
 	unsigned int flags);

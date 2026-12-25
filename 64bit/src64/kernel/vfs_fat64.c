@@ -16,12 +16,15 @@ struct FAT_NODE64 {
 	struct FDHANDLE64 handle;
 };
 
+static int fat_readdir64(struct VFS_NODE64 *dir, uint64_t pos,
+	struct UNIX_DIRENT64 *entry);
 static int fat_lookup64(struct VFS_NODE64 *dir, const char *name,
 	struct VFS_NODE64 **out);
 static int fat_stat64(struct VFS_NODE64 *node, struct FILE_INFO64 *info);
 static int fat_open64(struct VFS_NODE64 *dir, const char *name, unsigned int flags,
 	struct UNIX_FILE64 *file);
 static const struct VFS_NODE_OPS64 fat_ops64 = {
+	.readdir = fat_readdir64,
 	.lookup = fat_lookup64,
 	.stat = fat_stat64,
 	.open = fat_open64,
@@ -42,6 +45,24 @@ static struct FAT_NODE64 fat_root64 = {
 		.ops = &fat_ops64,
 	},
 };
+
+static int fat_readdir64(struct VFS_NODE64 *dir, uint64_t pos,
+	struct UNIX_DIRENT64 *entry)
+{
+	struct FDPOS64 at;
+	struct FDINFO64 info;
+	uint32_t next;
+	int status;
+
+	if (dir->identity != FAT_ROOT_IDENTITY64) { return -95; }
+	if (pos > UINT32_MAX) { return 0; }
+	status = fd64_readdir_checked((uint32_t) pos, &info, &at, entry->name, &next);
+	if (status <= 0) { return status; }
+	entry->inode = ((uint64_t) at.cluster << 32) | at.offset;
+	entry->type = info.type & 0x10 ? UNIX64_S_IFDIR : UNIX64_S_IFREG;
+	entry->next = next;
+	return 1;
+}
 
 static int fat_lookup64(struct VFS_NODE64 *dir, const char *name,
 	struct VFS_NODE64 **out)
