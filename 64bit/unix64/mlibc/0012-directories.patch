@@ -1,0 +1,125 @@
+--- a/options/posix/generic/dirent.cpp
++++ b/options/posix/generic/dirent.cpp
+@@ -21,3 +21,3 @@
+-	// TODO: Deallocate the dir structure.
+-	close(dir->__handle);
+-	return 0;
++	int fd = dir->__handle;
++	free(dir);
++	return close(fd);
+@@ -43,4 +43,3 @@
+-	auto dir = frg::construct<__mlibc_dir_struct>(getAllocator());
+-	__ensure(dir);
+-	dir->__ent_next = 0;
+-	dir->__ent_limit = 0;
++	auto dir = static_cast<DIR *>(calloc(1, sizeof(DIR)));
++	if(!dir)
++		return nullptr;
+@@ -48 +47,4 @@
+-	fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
++	if(flags < 0 || fcntl(fd, F_SETFD, flags | FD_CLOEXEC) < 0) {
++		free(dir);
++		return nullptr;
++	}
+@@ -53,5 +54,0 @@
+-	auto dir = frg::construct<__mlibc_dir_struct>(getAllocator());
+-	__ensure(dir);
+-	dir->__ent_next = 0;
+-	dir->__ent_limit = 0;
+-
+@@ -58,0 +56,3 @@
++	auto dir = static_cast<DIR *>(calloc(1, sizeof(DIR)));
++	if(!dir)
++		return nullptr;
+@@ -59,0 +60 @@
++		free(dir);
+@@ -61 +61,0 @@
+-		frg::destruct(getAllocator(), dir);
+@@ -63,2 +62,0 @@
+-	}else{
+-		return dir;
+@@ -65,0 +64 @@
++	return dir;
+@@ -69,8 +68,7 @@
+-	__ensure(dir->__ent_next <= dir->__ent_limit);
+-	if(dir->__ent_next == dir->__ent_limit) {
+-		MLIBC_CHECK_OR_ENOSYS(mlibc::sys_read_entries, nullptr);
+-		if(int e = mlibc::sys_read_entries(dir->__handle, dir->__ent_buffer, 2048, &dir->__ent_limit); e)
+-			__ensure(!"mlibc::sys_read_entries() failed");
+-		dir->__ent_next = 0;
+-		if(!dir->__ent_limit)
+-			return nullptr;
++	// The Mowkow hook supplies exactly one complete entry or EOF.
++	MLIBC_CHECK_OR_ENOSYS(mlibc::sys_read_entries, nullptr);
++	size_t bytes;
++	if(int e = mlibc::sys_read_entries(dir->__handle, &dir->__current,
++			sizeof(dir->__current), &bytes); e) {
++		errno = e;
++		return nullptr;
+@@ -78,6 +76 @@
+-
+-	auto entp = reinterpret_cast<struct dirent *>(dir->__ent_buffer + dir->__ent_next);
+-	// We only copy as many bytes as we need to avoid buffer-overflows.
+-	memcpy(&dir->__current, entp, offsetof(struct dirent, d_name) + strlen(entp->d_name) + 1);
+-	dir->__ent_next += entp->d_reclen;
+-	return &dir->__current;
++	return bytes ? &dir->__current : nullptr;
+@@ -89,22 +82,9 @@
+-	if(!mlibc::sys_read_entries) {
+-		MLIBC_MISSING_SYSDEP();
+-		return ENOSYS;
+-	}
+-
+-	__ensure(dir->__ent_next <= dir->__ent_limit);
+-	if(dir->__ent_next == dir->__ent_limit) {
+-		if(int e = mlibc::sys_read_entries(dir->__handle, dir->__ent_buffer, 2048, &dir->__ent_limit); e)
+-			__ensure(!"mlibc::sys_read_entries() failed");
+-		dir->__ent_next = 0;
+-		if(!dir->__ent_limit) {
+-			*result = nullptr;
+-			return 0;
+-		}
+-	}
+-
+-	auto entp = reinterpret_cast<struct dirent *>(dir->__ent_buffer + dir->__ent_next);
+-	// We only copy as many bytes as we need to avoid buffer-overflows.
+-	memcpy(entry, entp, offsetof(struct dirent, d_name) + strlen(entp->d_name) + 1);
+-	dir->__ent_next += entp->d_reclen;
+-	*result = entry;
+-	return 0;
++	int saved = errno;
++	errno = 0;
++	auto current = readdir(dir);
++	int error = errno;
++	errno = saved;
++	if(current)
++		*entry = *current;
++	*result = current ? entry : nullptr;
++	return error;
+@@ -114,2 +94 @@
+-	lseek(dir->__handle, 0, SEEK_SET);
+-	dir->__ent_next = 0;
++	seekdir(dir, 0);
+@@ -132 +111 @@
+-	while((dir_ent = readdir(dir)) && !errno) {
++	while((errno = 0, dir_ent = readdir(dir))) {
+@@ -156 +135,4 @@
+-	if(errno) {
++	int error = errno;
++	if(closedir(dir) && !error)
++		error = errno;
++	if(error) {
+@@ -160,0 +143 @@
++		errno = error;
+@@ -173,3 +156,2 @@
+-void seekdir(DIR *, long) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++void seekdir(DIR *dir, long position) {
++	lseek(dir->__handle, position, SEEK_SET);
+@@ -177,3 +159,2 @@
+-long telldir(DIR *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++long telldir(DIR *dir) {
++	return lseek(dir->__handle, 0, SEEK_CUR);
