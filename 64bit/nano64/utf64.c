@@ -1,7 +1,13 @@
 #include <stdint.h>
 #include <utf864.h>
 
+#ifdef NANO_UNIX64
+#include <errno.h>
+#else
 #include "include/nano_errno64.h"
+#define errno nano_errno64
+#define EILSEQ NANO_EILSEQ64
+#endif
 #include "include/nano_utf64.h"
 
 int nano_mbtowc64(uint32_t *wide, const char *text, size_t available)
@@ -11,7 +17,7 @@ int nano_mbtowc64(uint32_t *wide, const char *text, size_t available)
 
 	if (text == NULL) { return 0; }
 	if (utf8_decode64(text, available, &scalar, &consumed) != 0) {
-		nano_errno64 = NANO_EILSEQ64;
+		errno = EILSEQ;
 		return -1;
 	}
 	if (wide != NULL) { *wide = scalar; }
@@ -25,7 +31,7 @@ int nano_wctomb64(char *text, uint32_t wide)
 	if (text == NULL) { return 0; }
 	count = unicode_to_utf864(wide, text, 4);
 	if (count == 0) {
-		nano_errno64 = NANO_EILSEQ64;
+		errno = EILSEQ;
 		return -1;
 	}
 	return count;

@@ -53,7 +53,10 @@ KERNEL64_BIN = $(BUILD64_DIR)/kernel/kernel64.bin
 MBR64_BIN = $(BUILD64_DIR)/boot/mbr64.bin
 BOOT64_BIN = $(BUILD64_DIR)/boot/boot64.bin
 LOADER64_BIN = $(BUILD64_DIR)/boot/loader64.bin
-IMG64_FILE = $(IMG64_DIR)/mowkow64.img
+ifneq ($(filter test64-unix-nano test64-unix-nano-ahci,$(MAKECMDGOALS)),)
+UNIX64_NANO ?= 1
+endif
+IMG64_FILE = $(IMG64_DIR)/mowkow64$(if $(filter 1,$(UNIX64_NANO)),-nano).img
 
 # -- 앱 찾기 (app64/ 아래 디렉터리 하나가 앱 하나, 공용 런타임 crt는 뺀다) --
 # -- 이미지에 넣을 파이썬 소스 (py64/ 바로 아래, 이름이 곧 파일 이름) --
