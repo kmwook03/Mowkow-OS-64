@@ -5,11 +5,11 @@ import _compat
 import _eval
 from _data import mkbuiltin
 
-# 4단계: fd64를 타는 import. 여기까지 왔으면 _eval이 _data/_parse/_error를 끌어왔다.
+# 4단계: 사용자 파일에서 import. 여기까지 왔으면 _eval이 _data/_parse/_error를 끌어왔다.
 assert _eval.mkenv is not None
 
 # 5단계: mowio
-text = mowio.readfile("hello.mk")
+text = mowio.readfile("/boot/hello.mk" if __file__.startswith("/boot/") else "hello.mk")
 assert len(text) > 0 and len(text) < len(text.encode())     # 한글이 있으니 글자 < 바이트
 assert mowio.argv() is None                                 # py로 돌릴 때는 인자가 없다
 assert mowio.ticks() >= 0

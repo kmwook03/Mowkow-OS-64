@@ -6,8 +6,7 @@
 남는 것은 load_file과 eval_print_loop은 업스트림에서 그대로 가져왔다.
 (파일 이름을 os.path.basename 대신 받은 경로 그대로 쓰는 것만 다르다)
 
-콘솔의 `머꼬` 명령: import -> main() 호출.
-library_kor.scm으로 만든 바탕 환경이 import 캐시에 남아 부팅 뒤 한 번만 만들어진다.
+실행 파일과 같은 디렉터리에서 기본 라이브러리를 찾는다.
 """
 
 import mowio
@@ -36,7 +35,7 @@ _BUILTINS = (
     ("읽기", builtin_read), ("쓰기", builtin_write), ("_모", builtin_gensym),
 )
 
-_base = None        # 부팅 뒤 한 번만 만든다
+_base = None        # 프로세스마다 한 번만 만든다
 
 
 def load_file(env, path) -> None:
@@ -104,5 +103,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    LIBRARY = "/lib/mowkow/library_kor.scm"
+    LIBRARY = __file__[:-len("mowkow.py")] + LIBRARY
     main()

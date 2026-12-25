@@ -11,7 +11,7 @@ struct SHEET64;
 /* 콘솔 인스턴스. 내부 구조는 kernel/console_internal64.h에만 둔다. */
 struct CONSOLE64;
 
-/* 부팅 콘솔. 컴포지터가 없을 때(LFB 직접 그리기)와 MicroPython처럼
+/* 부팅 콘솔. 컴포지터가 없을 때(LFB 직접 그리기)와
    인스턴스를 모르는 호출자를 위한 것이다. */
 struct CONSOLE64 *console64_active(void);
 

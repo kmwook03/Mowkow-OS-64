@@ -1,17 +1,17 @@
-# The user VM has its own modules and configuration. Keep its generated
-# headers and compiled objects separate from the kernel and from each other.
+# Each architecture generates its own qstr, module and GC root tables.
 UPY64 = $(UNIX64_DIR)/python
 UPY64_PORT = $(UPY64)/main.c $(UPY64)/files.c
 UPY64_QSTR = $(filter-out $(MPY_PY_DIR)/nlr%.c,$(MPY_CORE_SRCS)) $(UPY64_PORT)
 UPY64_SHARED = $(MPY_DIR)/shared/runtime/interrupt_char.c $(MPY_DIR)/shared/runtime/gchelper_generic.c
-UPY64_LOCAL = $(UPY64_PORT) $(UNIX64_DIR)/bin/lib.c $(SRC64_DIR)/lib/kstring64.c
-UPY64_CONFIG = $(UPY64)/mpconfigport.h $(UPY64)/mphalport.h \
-	$(SRC64_DIR)/mpport/mpconfigport.h 64bit/mk/unix_python.mk
+UPY64_LOCAL = $(UPY64_PORT) $(SRC64_DIR)/mpport/mpport_headers64.c \
+	$(UNIX64_DIR)/bin/lib.c $(SRC64_DIR)/lib/kstring64.c
+UPY64_CONFIG = $(SRC64_DIR)/mpport/mpconfigport.h $(SRC64_DIR)/mpport/mphalport.h \
+	64bit/mk/unix_python.mk 64bit/mk/micropython.mk
 
 # $(1) architecture, $(2) compiler, $(3) target options, $(4) math implementation.
 define UPY64_RULES
 UPY64_$(1) = $(UNIX64_BUILD)/$(1)/python
-UPY64_$(1)_INC = -I$(UPY64) -I$(UNIX64_DIR)/bin -I$$(UNIX64_$(1)_INCLUDE) \
+UPY64_$(1)_INC = -I$(SRC64_DIR)/mpport -I$(UNIX64_DIR)/bin -I$$(UNIX64_$(1)_INCLUDE) \
 	-I$(SRC64_DIR)/mpport/libc -idirafter $(SRC64_DIR)/include -I$$(UPY64_$(1))
 UPY64_$(1)_FLAGS = -Os -ffreestanding -fno-pic -fno-pie -fno-stack-protector \
 	-fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -DNDEBUG -DUNIX64_KSTRING \
@@ -70,3 +70,9 @@ unix64-bin : $(foreach a,x86_64 aarch64,$(UNIX64_BUILD)/$(a)/bin/python.elf)
 $(ROOTFS64)/bin/python $(ROOTFS64)/bin/파이썬 : $(UNIX64_BUILD)/x86_64/bin/python.elf
 	install -D -m 0755 $< $@
 $(IMG64_FILE) : $(ROOTFS64)/bin/python $(ROOTFS64)/bin/파이썬
+
+mpy-qstr : $(UPY64_x86_64_GEN)
+
+aarch64-mpy-foundation : $(UNIX64_BUILD)/aarch64/bin/python.elf
+	@$(A64_NM) $< | grep -q ' T nlr_push$$'
+	@$(A64_NM) $< | grep -q ' T nlr_jump$$'

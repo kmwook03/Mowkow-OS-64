@@ -20,9 +20,8 @@ REQUIRED_WARNINGS = {
 
 
 def make_policy() -> dict[str, list[str]]:
-    names = ("WARN64_CFLAGS", "MPY_PORT_CFLAGS", "A64_MPY_PORT_CFLAGS",
-             "MPY_VENDOR_CFLAGS", "A64_MPY_VENDOR_CFLAGS", "MPY_PORT_SRCS",
-             "A64_MPY_PORT_SRCS", "MPY_PORT_OBJS", "A64_MPY_PORT_OBJS")
+    names = ("WARN64_CFLAGS", "UNIX64_BUILD", "KERNEL64_OBJS", "A64_OBJS", "UPY64_x86_64_PORT",
+             "UPY64_aarch64_PORT", "UPY64_x86_64_CORE", "UPY64_aarch64_CORE")
     source = "include Makefile\n"
     source += "\n".join(f"$(info AUDIT64_{name}=$({name}))" for name in names)
     source += "\n.PHONY: audit64-policy\naudit64-policy:\n\t@:\n"
@@ -40,33 +39,28 @@ class MpportPolicy64Test(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.policy = make_policy()
 
-    def test_warning_lanes_and_source_coverage(self) -> None:
-        for name in ("MPY_PORT_CFLAGS", "A64_MPY_PORT_CFLAGS"):
-            with self.subTest(name=name):
-                flags = self.policy[name]
-                self.assertTrue(REQUIRED_WARNINGS <= set(flags))
-                self.assertFalse(any(flag.startswith("-Wno-") for flag in flags))
-                for index, flag in enumerate(flags[:-1]):
-                    if flag == "-isystem":
-                        self.assertNotIn("src64", flags[index + 1])
-        for name in ("MPY_VENDOR_CFLAGS", "A64_MPY_VENDOR_CFLAGS"):
-            self.assertNotIn("-Werror", self.policy[name])
-            self.assertNotIn("-Wstrict-prototypes", self.policy[name])
-        sources = {str(path.relative_to(ROOT)) for path in PORT.rglob("*.c")}
-        self.assertEqual(sources, set(self.policy["MPY_PORT_SRCS"]))
-        self.assertEqual(sources - {"64bit/src64/mpport/libc/math.c"},
-                         set(self.policy["A64_MPY_PORT_SRCS"]))
-        for source_name, object_name in (("MPY_PORT_SRCS", "MPY_PORT_OBJS"),
-                                         ("A64_MPY_PORT_SRCS", "A64_MPY_PORT_OBJS")):
-            self.assertEqual(len(self.policy[source_name]), len(self.policy[object_name]))
-            self.assertTrue(any(path.endswith("/mpport_headers64.o")
-                                for path in self.policy[object_name]))
+    def test_user_port_coverage(self) -> None:
+        sources = {str(path.relative_to(ROOT)) for directory in
+                   (PORT, ROOT / "64bit/unix64/python") for path in directory.rglob("*.c")}
+        for arch, unused in (("x86_64", "math_aarch64.c"), ("aarch64", "math.c")):
+            objects = self.policy[f"UPY64_{arch}_PORT"]
+            prefix = f"{self.policy['UNIX64_BUILD'][0]}/{arch}/python/"
+            expected = sources - {f"64bit/src64/mpport/libc/{unused}"}
+            for source in expected:
+                self.assertIn(prefix + source[:-2] + ".o", objects)
+            self.assertNotIn(prefix + "64bit/src64/mpport/libc/" + unused[:-2] + ".o", objects)
+        for name in ("KERNEL64_OBJS", "A64_OBJS"):
+            self.assertTrue(self.policy[name])
+            for obj in self.policy[name]:
+                self.assertFalse(any(part in obj for part in
+                                     ("micropython", "/upy/", "mpport/", "/python/")), obj)
 
     def test_recipes_use_the_port_and_vendor_flags(self) -> None:
-        targets = self.policy["MPY_PORT_OBJS"] + self.policy["A64_MPY_PORT_OBJS"]
-        targets += ["build64/upy/obj.o", "build64/aarch64-upy/obj.o",
-                    "build64/upy/shared/runtime/pyexec.o",
-                    "build64/aarch64-upy/shared/runtime/pyexec.o"]
+        targets = []
+        for arch in ("x86_64", "aarch64"):
+            targets.extend(self.policy[f"UPY64_{arch}_PORT"])
+            targets.extend(path for path in self.policy[f"UPY64_{arch}_CORE"]
+                           if path.endswith(("/py/obj.o", "/runtime/gchelper_generic.o")))
         result = subprocess.run(
             ["make", "--no-print-directory", "-n", "-B", *targets],
             text=True, capture_output=True, check=True, cwd=ROOT, timeout=30,
@@ -80,8 +74,11 @@ class MpportPolicy64Test(unittest.TestCase):
             if output not in targets:
                 continue
             source = tokens[tokens.index("-c") + 1]
-            if source.startswith("64bit/src64/mpport/"):
+            if source.startswith("64bit/"):
                 self.assertTrue(REQUIRED_WARNINGS <= set(tokens), line)
+                for index, token in enumerate(tokens[:-1]):
+                    if token == "-isystem":
+                        self.assertTrue(tokens[index + 1].startswith("third_party/"))
                 self.assertFalse(any(flag.startswith("-Wno-") for flag in tokens), line)
             else:
                 self.assertTrue(source.startswith("third_party/micropython/"), line)

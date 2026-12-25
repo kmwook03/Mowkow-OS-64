@@ -32,12 +32,11 @@ Pi 5의 실제 EL0/EL1 격리 검증은 아직 수행하지 않았습니다.
 | 앱 형식 | 교재 `.hrb` (Hari 시그니처) | 정적 ELF64 (`ET_EXEC`, `PT_LOAD`) |
 | 저장 장치 | 플로피 FAT12, 전체 이미지를 RAM에 상주 | FAT32/VFAT, 캐시를 거친 블록 I/O |
 | 태스크 | TSS 하드웨어 전환 | 공용 run queue와 플랫폼별 소프트웨어 문맥 전환 |
-| 스크립트 | C로 다시 쓴 머꼬 | 커널에 링크된 MicroPython v1.28 위에서 파이썬 머꼬 실행 |
+| 스크립트 | C로 다시 쓴 머꼬 | 사용자 MicroPython v1.28 위에서 파이썬 머꼬 실행 |
 
 64bit 트리는 사용자 영역, 시스템 콜 인터페이스, 공용 커널, HAL로 계층을
-나눕니다. ELF64 앱은 사용자 모드에서 시스템 콜로 커널에 진입하지만,
-MicroPython은 커널에 링크되어 Python과 머꼬 스크립트를 커널 모드에서
-실행합니다.
+나눕니다. MicroPython도 정적 ELF64 앱입니다. 파이썬과 머꼬는 사용자 모드에서
+실행하며 UNIX v1 시스템 콜로 파일과 터미널에 접근합니다.
 
 ```mermaid
 flowchart TB
@@ -45,6 +44,7 @@ flowchart TB
         direction LR
         elfApps["정적 ELF64 앱: Ring 3 또는 EL0"]
         userCrt["CRT · libc shim · syscall 스텁"]
+        mpRuntime["MicroPython · mowio.py"]
         scriptFiles["Python · 머꼬 스크립트 파일: 인터프리터 입력"]
     end
 
@@ -62,7 +62,6 @@ flowchart TB
             syscallHandler["공용 syscall_handler64"]
             process["프로세스 관리"]
             elfLoader["ELF64 로더"]
-            mpRuntime["커널 내장 MicroPython · mpport · mowio"]
         end
 
         subgraph kernelServices ["공용 커널 서비스"]
@@ -94,7 +93,7 @@ flowchart TB
     userCrt -->|"ABI 준수"| syscallAbi
     syscallAbi -->|"특권 전환"| trapEntry
     trapEntry -->|"프레임 변환과 전달"| syscallHandler
-    scriptFiles -->|"커널 인터프리터의 입력"| mpRuntime
+    scriptFiles -->|"스크립트 입력"| mpRuntime
     syscallHandler -->|"현재 프로세스"| process
     syscallHandler -->|"TTY"| console
     syscallHandler -->|"파일 I/O"| filesystem
@@ -102,8 +101,7 @@ flowchart TB
     process -->|"주소 공간 할당"| memory
     process -->|"현재 태스크 연결"| scheduler
     elfLoader -->|"실행 파일 읽기"| filesystem
-    mpRuntime -->|"콘솔 입출력"| console
-    mpRuntime -->|"파일 접근"| filesystem
+    mpRuntime -->|"UNIX v1"| syscallAbi
     console -->|"화면 출력"| gui
     console -->|"키 이벤트 수신"| eventQueue
     eventQueue -->|"대기 태스크 깨우기"| scheduler
@@ -119,9 +117,7 @@ flowchart TB
 ```
 
 화살표는 상위 계층이 하위 계층을 호출하거나 의존하는 방향을 나타냅니다.
-스크립트 파일은 사용자 영역에서 제공되지만 독립 프로세스가 아닙니다. 커널에
-내장된 MicroPython이 직접 해석하므로 ELF64 앱과 달리 syscall ABI를 거치지
-않습니다. 커널 안에서도 메모리 관리, 태스크 스케줄링, 이벤트 큐와
+커널 안에서 메모리 관리, 태스크 스케줄링, 이벤트 큐와
 FAT32·캐시·블록 전송은 각각 독립된 책임과 인터페이스를 가집니다. HAL에서는
 `include/arch/platform64.h`와 각 아키텍처의 `platform64.c`가 IRQ 상태 저장·복원,
 halt, 태스크 문맥 전환과 프레임버퍼 가시성 처리를 연결합니다. 타이머와 입력
@@ -138,7 +134,7 @@ halt, 태스크 문맥 전환과 프레임버퍼 가시성 처리를 연결합�
 | GUI·그리기 | `kernel/gui64.c`의 `GUI_CONTEXT64`가 창·버퍼 소유권 관리. `lib/draw64.c`와 `kernel/framebuffer64.c`가 경계 검사와 출력 형식 담당 |
 | FAT32 | `kernel/fd64.c`는 공개 파일 API·mount·동기화, `fd64_fat.c`는 FAT·클러스터, `fd64_dir.c`는 VFAT 이름·디렉터리 순회. 내부 계약은 `fd64_internal.h` |
 | 앱 실행 | `kernel/elf64_loader.c`가 이미지 검증·적재, `process64.c`가 스택·힙·파일·종료 수명, `syscall64.c`가 dispatcher와 연산별 helper 담당 |
-| MicroPython | `mpport/mpport_main.c`가 단일 VM 세션 수명, `mpport_file64.c`가 파일 소스·reader 소유권, `modmowio.c`가 커널 I/O 모듈 담당 |
+| MicroPython | `unix64/python/main.c`가 VM과 REPL을, `files.c`가 파일과 소스 읽기를 담당 |
 
 ## 메모리와 태스크
 
@@ -278,50 +274,21 @@ sleep하지 않습니다. 락 순서는 GUI/lifecycle → sheet/FIFO/task/memory
 
 ## 머꼬 인터프리터
 
-64bit 머꼬 OS는 원본 파이썬 소스를 커널에 링크된 MicroPython에서 실행합니다.
+UNIX 셸에서 `머꼬 [파일]`이나 `mowkow [파일]`을 실행하면
+`/bin/python`이 `/lib/mowkow/mowkow.py`를 읽습니다. 기본 라이브러리는
+스크립트와 같은 디렉터리에서, 사용자가 지정한 상대 경로는 현재 디렉터리에서
+찾습니다. 기존 콘솔의 `py` 실행 파일은 FAT 경로를 붙이고 사용자 VM으로
+전환합니다. Pi 5 부트 디렉터리에는 실행기와 사용자 VM을 함께 둡니다.
 
-```
-콘솔: 머꼬 [파일]
-  └ mpport_run_mowkow()          "import mowkow; mowkow.main()"을 컴파일
-      └ mowkow.py                진입점 (업스트림 main.py 대신)
-          ├ base_env()           내장 함수 + library_kor.scm, 부팅마다 한 번
-          └ mkenv(base_env())    세션마다 새 틀
-              └ _parse/_eval/_data/_error    업스트림 소스 (1093줄)
-                  └ _compat.py   MicroPython에 없는 CPython 동작만 되살림
-                      └ mowio    커널로 나가는 창구 (C, modmowio.c)
-```
+`64bit/py64/머꼬/upstream/`은 동작 비교용입니다. 실행 사본은
+`64bit/py64/머꼬/`에 있고 `_compat.py`가 CPython과의 차이를 보완합니다.
+`unix64/python/mowio.py`가 입력, 파일, 인수, 시간을 연결합니다.
+한글 조합과 줄 편집은 UNIX 터미널이 담당합니다.
 
-업스트림([woogyun/mowkow](https://github.com/woogyun/mowkow), 커밋 `1dae112`)은 `64bit/py64/머꼬/upstream/`에 그대로 두고, 실제 실행되는 사본은 `64bit/py64/머꼬/`에 두었습니다.
-둘의 차이는 의존성 계층뿐이며 파서와 계산기는 건드리지 않았습니다.
-
-네 파일에서 바뀐 줄은 38줄이며, `diff -r 64bit/py64/머꼬/upstream 64bit/py64/머꼬`로 확인할 수 있습니다.
-
-`mowio`는 표준 라이브러리 대신 커널을 부르는 코드입니다.
-
-| `mowio` | 대신하는 것 | 이유 |
-|-|-|-|
-| `readline(프롬프트)` | `input()` | MicroPython의 입력은 바이트 단위라 3바이트 음절을 백스페이스로 깨뜨립니다. 콘솔의 명령 줄 인터페이스를 그대로 호출하여 실시간 조합도 적용합니다. |
-| `readfile(경로)` | `io.open()` | POSIX 파일이 없습니다. `fd64`로 읽고 UTF-8을 검사합니다. |
-| `argv()` | `sys.argv` | 문자열 파싱만을 위해 sys 라이브러리를 가져오기에는 비용이 너무 큽니다. |
-| `ticks()` | `time` | 시작 시간 측정에만 씁니다. |
-
-`_compat.py`에는 업스트림 소스가 쓰는 것 중 MicroPython에 없는 것을 채우는 shim 코드 여섯 개가 있습니다.
-
-머꼬를 쓰려면 먼저 `library_kor.scm` 252줄을 계산해서 기본 함수들(`머리`, `거꾸로`, `맵` 등)을 환경에 채워 넣어야 합니다. 이 준비에 1.4초가 걸립니다.
-
-명령이 끝날 때마다 MicroPython을 정리하면 `머꼬`를 부를 때마다 준비 시간 1.4초가 걸리므로 정리(`mp_deinit()`)하지 않고 해석기를 부팅 내내 켜 둡니다. 준비된 환경이 파이썬 모듈 안에 그대로 남아 있기 때문에, 첫 `머꼬` 실행에만 1.4초가 걸리고 두 번째 실행부터는 곧바로 실행됩니다.
-
-세션마다 그 환경 위에 새 환경을 하나 덮어쓰기 때문에 앞 세션에서 만든 정의는 다음 세션에 보이지 않지만, 라이브러리는 다시 계산하지 않고 물려받습니다.
-
-Python REPL, 파일 실행, 머꼬 진입은 `mpport_main.c`의 공용 세션 경로를
-사용합니다. IRQ-save claim으로 단일 VM을 점유하고, NLR 예외 처리 구간에서
-초기화·실행·오류 보고를 마친 뒤 공통 cleanup에서 REPL·인수 상태와 점유를
-해제합니다. 첫 초기화 실패는 VM·GC 상태를 되돌리며, 성공한 VM은 유지합니다.
-
-파일 소스와 lexer reader의 수명은 `mpport_file64.c`에서 관리합니다.
-정확한 크기를 읽지 못하면 소스를 해제하고 EIO 예외를 발생시키며, lexer 생성
-중 예외나 `mowio.readfile()`의 문자열 복사 실패도 NLR cleanup으로 정리합니다.
-MicroPython vendor 소스는 그대로 두고 포트·shim에서 처리합니다.
+실행마다 독립된 4 MiB GC 힙을 할당하고 머꼬는 `library_kor.scm`을 읽어
+기본 환경을 만듭니다. 한 REPL 안에서는 같은 환경을 사용합니다. 종료 시
+프로세스와 함께 VM이 사라집니다. 소스는 열린 일반 파일의 크기만큼 읽은 뒤
+파일을 닫고 lexer에 넘깁니다. 읽기가 부족하면 EIO를 보고합니다.
 
 ## 빌드와 검증
 
@@ -332,7 +299,8 @@ Makefile                   기본 목표, help/info, style·host·QEMU 검사 �
 common/mk/config.mk        디렉터리, 도구, 컴파일 옵션 (공통)
 32bit/mk/x86.mk            32bit 빌드 규칙
 64bit/mk/common64.mk       두 64bit 아키텍처의 공용 소스·CRT 목록, 앱 자동 발견
-64bit/mk/micropython.mk    MicroPython 빌드 규칙
+64bit/mk/micropython.mk    MicroPython 소스 목록
+64bit/mk/unix_python.mk    아키텍처별 사용자 VM 빌드 규칙
 64bit/mk/x86_64.mk         x86_64 커널·앱·FAT32 이미지 빌드 규칙
 64bit/mk/aarch64.mk        Pi 5 커널·앱·부트 staging 빌드 규칙
 ```
@@ -384,7 +352,7 @@ NASM `%if`, C `_Static_assert`, linker `ASSERT`로도 검사합니다.
 │   │   ├── common64.mk         # 공용 소스·CRT 목록과 앱 자동 발견
 │   │   ├── x86_64.mk           # x86_64 커널·앱·FAT32 이미지 빌드
 │   │   ├── aarch64.mk          # Pi 5 커널·앱·부트 staging 빌드
-│   │   └── micropython.mk      # 아키텍처별 MicroPython 생성물과 링크 규칙
+│   │   └── micropython.mk      # MicroPython 소스 목록
 │   ├── 📂board/pi5
 │   │   ├── config.txt          # Pi 5 펌웨어 부팅 설정
 │   │   └── README.md           # bring-up 단계, panic code, 실기 검증 기록
@@ -431,6 +399,5 @@ NASM `%if`, C `_Static_assert`, linker `ASSERT`로도 검사합니다.
 | 고정 사용자 메모리 한도 | `process64.c` | 이미지 VA 4MiB, 힙 1MiB, 스택 64KiB와 양쪽 guard. demand paging·swap 없음 |
 | `SYS_FREE`가 실제로 반환하지 않음 | `syscall64.c` | 힙은 bump 할당. 범위 검증만 수행 |
 | 캐시가 직접 매핑 | `cache64.c` | 충돌 시 즉시 축출. FAT은 낮은 LBA, 데이터는 높은 LBA라 실제 충돌은 드묾 |
-| MicroPython 단일 인스턴스 | `mpport/` | GC 힙과 상태가 전역 하나. 콘솔마다 파이썬이나 머꼬를 돌릴 수 없고, 두 번째 요청은 거절됨 |
 | 자동 검사 범위 제한 | 양쪽 트리 | 64비트는 `make test64-host`와 IDE/AHCI의 머꼬·ktest/mtest/wtest 회귀 검사가 있습니다. 모든 앱·장치나 Pi 5 실행을 포괄하지는 않습니다. 32비트는 수동 검사입니다. |
 | 머꼬가 느림 | `64bit/py64/` | 파이썬으로 쓴 트리 워커를 바이트코드 VM 위에서 돌림. 대화형으로는 괜찮지만 긴 스크립트는 눈에 띄게 느려짐 |

@@ -33,6 +33,9 @@ A64_BOOT_STAGE_SPECS = config.txt=$(A64_PI5_CONFIG) \
 	MTEST.ELF=$(A64_APP_BUILD_DIR)/mtest.elf \
 	WTEST.ELF=$(A64_APP_BUILD_DIR)/wtest.elf \
 	나노.ELF=$(A64_APP_BUILD_DIR)/나노.elf \
+	PY.ELF=$(A64_APP_BUILD_DIR)/py.elf \
+	PYTHON.ELF=$(BUILD64_DIR)/unix64/aarch64/bin/python.elf \
+	mowio.py=64bit/unix64/python/mowio.py \
 	smoke.py=$(PY64_DIR)/smoke.py float_smoke.py=$(PY64_DIR)/float_smoke.py \
 	mowkow.py=$(PY64_DIR)/머꼬/mowkow.py _compat.py=$(PY64_DIR)/머꼬/_compat.py \
 	_data.py=$(PY64_DIR)/머꼬/_data.py _error.py=$(PY64_DIR)/머꼬/_error.py \
@@ -77,7 +80,7 @@ A64_OBJS = $(patsubst $(A64_ARCH_DIR)/%.S,$(A64_BUILD_DIR)/%.o,\
 	$(filter $(SRC64_DIR)/kernel/%.c,$(A64_SRCS))) \
 	$(patsubst $(SRC64_DIR)/drivers/%.c,$(A64_BUILD_DIR)/drivers/%.o,\
 	$(filter $(SRC64_DIR)/drivers/%.c,$(A64_SRCS))) \
-	$(A64_MPY_LINK_OBJS) $(A64_LWIP_OBJS)
+	$(A64_LWIP_OBJS)
 
 $(A64_BUILD_DIR)/%.o : $(A64_ARCH_DIR)/%.S
 	@$(MKDIR) $(dir $@)
@@ -149,7 +152,7 @@ aarch64 : aarch64-stage
 
 clean-a64 :
 	$(DEL) $(A64_BUILD_DIR) $(A64_APP_BUILD_DIR) \
-		$(A64_MPY_GEN_DIR) $(A64_MPY_OBJS_DIR) $(A64_BOOT_DIR) \
+		$(A64_BOOT_DIR) \
 		$(A64_BOOT_DIR).tmp
 
 -include $(A64_OBJS:.o=.d)
