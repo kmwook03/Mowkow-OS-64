@@ -31,7 +31,7 @@ PYTHONDONTWRITEBYTECODE=1 make test64-unix-libc-ahci \
 이 선택적 외부 libc 빌드를 자동 실행하지 않는다. libc probe도 disposable image에만
 설치한다. AArch64 probe는 cross-link만 검사하며 Pi 5 실행 결과를 뜻하지 않는다.
 
-열두 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
+패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
 오류 판정을 고친다. `0001-bare-metal-fast-types.patch`는 `__mowkow__`에서
 bare-metal GCC의 fast integer types와 libc 정의를 맞춘다.
 `0002-path-truncate.patch`는 6.3.1에서 abort하던 `truncate()`를 weak
@@ -51,6 +51,7 @@ tmpfs에 둔다. `0008-users.patch`는 NGROUPS_MAX를 커널의 16으로 맞춘�
 `/etc/hosts`·`/etc/services`의 별칭, `getnameinfo()`의 서비스와 `inet_pton()`의 판정도 고친다.
 `0012-directories.patch`는 디렉터리 스트림의 오류를 errno로 전하고, closedir·scandir의
 자원 누수를 고친다. readdir는 한 번에 한 항목을 읽고 EOF에서 errno를 보존한다.
+`0013-korean-diagnostics.patch`는 strerror·strsignal·gai_strerror의 진단과 알 수 없는 값의 안내를 한글로 제공한다.
 버전·패치를 임의로
 갱신하거나 최신 mlibc sysdeps 인터페이스를 이 6.3.1 포트에 섞지 않는다.
 

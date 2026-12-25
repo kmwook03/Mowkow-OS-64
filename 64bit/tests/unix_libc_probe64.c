@@ -5,6 +5,7 @@
 #include <grp.h>
 #include <limits.h>
 #include <mowkow/syscall64.h>
+#include <netdb.h>
 #include <setjmp.h>
 #include <poll.h>
 #include <pty.h>
@@ -1182,6 +1183,14 @@ int main(int argc, char **argv)
 	REQUIRE(read(0, buffer, sizeof(buffer)) > 0);
 	REQUIRE(errno == (identifier == 1 ? EDOM : ERANGE));
 	REQUIRE(initialized == (unsigned int) identifier && zeroed == (unsigned int) pid);
+	REQUIRE(strcmp(strerror(EIO), "입출력 오류입니다") == 0);
+	REQUIRE(strcmp(strerror(EACCES), "접근 권한이 없습니다") == 0);
+	REQUIRE(strcmp(strerror(-1), "알 수 없는 오류입니다") == 0);
+	REQUIRE(strcmp(strsignal(SIGWINCH), "창 크기 변경") == 0);
+	REQUIRE(strcmp(strsignal(-1), "알 수 없는 신호") == 0);
+	REQUIRE(strcmp(gai_strerror(EAI_NONAME), "알 수 없는 이름 또는 서비스입니다") == 0);
+	REQUIRE(strcmp(gai_strerror(-1), "알 수 없는 이름 확인 오류입니다") == 0);
+	REQUIRE(errno == (identifier == 1 ? EDOM : ERANGE));
 	REQUIRE(puts("libc: STDIO PASS") >= 0);
 	printf("libc %d: PASS\n", identifier);
 	return 37;
