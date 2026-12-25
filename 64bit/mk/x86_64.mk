@@ -175,4 +175,4 @@ clean64 :
 	$(DEL) $(BUILD64_DIR) $(IMG64_DIR)
 
 # -MMD가 만든 헤더 의존성 파일. 없으면 그냥 넘어간다.
--include $(shell find $(BUILD64_DIR) -name '*.d' 2>/dev/null)
+-include $(shell find $(BUILD64_DIR) -type f -name '[!.]*.d' 2>/dev/null)
