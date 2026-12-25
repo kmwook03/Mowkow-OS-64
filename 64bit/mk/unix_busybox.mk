@@ -7,7 +7,7 @@ BUSYBOX64_ARCHIVE = $(UNIX64_ARCHIVES)/busybox-1.37.0.tar.bz2
 unix64-busybox-prepare : $(BUSYBOX64_STAGE)/.prepared
 
 $(BUSYBOX64_STAGE)/.prepared : $(BUSYBOX64_DIR)/busybox.config \
-	$(BUSYBOX64_DIR)/0001-mlibc.patch $(BUSYBOX64_DIR)/0002-korean.patch \
+	$(BUSYBOX64_DIR)/0001-mlibc.patch $(BUSYBOX64_DIR)/0002-korean.patch $(BUSYBOX64_DIR)/0003-streams.patch \
 	64bit/tools/prepare_busybox64.py 64bit/tools/unix_libc_probe64.py \
 	$(if $(UNIX64_ARCHIVES),$(BUSYBOX64_ARCHIVE))
 	@test -n "$(UNIX64_ARCHIVES)" || { echo 'Set UNIX64_ARCHIVES'; exit 1; }
@@ -16,8 +16,8 @@ $(BUSYBOX64_STAGE)/.prepared : $(BUSYBOX64_DIR)/busybox.config \
 
 # Only link the libbb helpers used by the selected commands. The upstream
 # target makefiles also compile Linux-specific helpers unconditionally.
-BUSYBOX64_APPLETS = coreutils/head coreutils/tail
-BUSYBOX64_LIB = common_bufsiz copyfd default_error_retval fclose_nonstdin \
+BUSYBOX64_APPLETS = coreutils/head coreutils/tail coreutils/cat coreutils/wc
+BUSYBOX64_LIB = bb_cat common_bufsiz copyfd default_error_retval fclose_nonstdin \
 	fflush_stdout_and_exit full_write get_line_from_file getopt32 llist messages \
 	perror_msg perror_nomsg_and_die read safe_strncpy safe_write verror_msg \
 	wfopen wfopen_input xatonum xfunc_die xfuncs_printf
@@ -31,10 +31,11 @@ define BUSYBOX64_RULES
 BB64_$(1) = $(UNIX64_BUILD)/$(1)/busybox
 BB64_$(1)_FLAGS = -D__mowkow__ -D_GNU_SOURCE -DBB_VER='"1.37.0"' -Os -ffreestanding \
 	-fno-stack-protector -fno-pie -fno-pic -ffunction-sections -fdata-sections $(4) \
+	-I$(BUSYBOX64_DIR) -idirafter $(SRC64_DIR)/include \
 	-MMD -MP -nostdinc -isystem $(BUSYBOX64_STAGE)/include -include autoconf.h \
 	-isystem $(3)/usr/include -isystem $$$$($(2) -print-file-name=include)
 BB64_$(1)_CORE = $$(addprefix $$(BB64_$(1))/,$$(addsuffix .o,$$(BUSYBOX64_SOURCES)))
-BB64_$(1)_OBJS = $$(BB64_$(1))/main.o $$(BB64_$(1)_CORE)
+BB64_$(1)_OBJS = $$(BB64_$(1))/main.o $$(BB64_$(1))/utf864.o $$(BB64_$(1)_CORE)
 
 .PHONY : unix64-busybox-$(1)
 unix64-busybox-$(1) : $(UNIX64_BUILD)/$(1)/bin/busybox.elf
@@ -52,8 +53,10 @@ $$(BB64_$(1))/.sysroot : unix64-busybox-force
 $$(BB64_$(1)_OBJS) : $(BUSYBOX64_STAGE)/.prepared 64bit/mk/unix_busybox.mk \
 	$$(BB64_$(1))/.sysroot $(3)/usr/lib/libc.a
 
+$$(BB64_$(1))/utf864.o : $(SRC64_DIR)/lib/utf864.c
 $$(BB64_$(1))/main.o : $(BUSYBOX64_DIR)/main.c
-	$(2) $$(BB64_$(1)_FLAGS) $$(WARN64_CFLAGS) -c $$< -o $$@
+$$(BB64_$(1))/main.o $$(BB64_$(1))/utf864.o :
+	$(2) $$(BB64_$(1)_FLAGS) $$(WARN64_CFLAGS) -c $$(filter %.c,$$^) -o $$@
 
 $$(BB64_$(1)_CORE) : $$(BB64_$(1))/%.o :
 	@$$(MKDIR) $$(dir $$@)
@@ -79,7 +82,7 @@ $(eval $(call BUSYBOX64_RULES,aarch64,$(A64_CC),$(UNIX64_A64_LIBC_SYSROOT),-mno-
 unix64-busybox : unix64-busybox-x86_64 $(if $(UNIX64_A64_LIBC_SYSROOT),unix64-busybox-aarch64)
 
 ifeq ($(UNIX64_BUSYBOX),1)
-BUSYBOX64_FILES = $(addprefix $(ROOTFS64)/bin/,head 앞줄 tail 뒷줄)
+BUSYBOX64_FILES = $(addprefix $(ROOTFS64)/bin/,head 앞줄 tail 뒷줄 cat 읽기 wc 세기)
 $(ROOTFS64)/bin/head : $(UNIX64_BUILD)/x86_64/bin/busybox.elf
 	install -D -m 0755 $< $@
 # mke2fs preserves hard links, so every command gets a real path at the

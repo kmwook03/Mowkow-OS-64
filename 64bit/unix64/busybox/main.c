@@ -1,6 +1,8 @@
 /* Single-process entry for the selected BusyBox applets. */
 #include "libbb.h"
 
+int cat_main(int argc, char **argv);
+int wc_main(int argc, char **argv);
 int head_main(int argc, char **argv);
 int tail_main(int argc, char **argv);
 
@@ -12,6 +14,8 @@ struct applet64 {
 };
 
 static const struct applet64 commands[] = {
+	{ "cat", "읽기", "[-u] [파일...]", cat_main },
+	{ "wc", "세기", "[-lwmcL] [파일...]", wc_main },
 	{ "head", "앞줄", "[-qv] [-n 줄수 | -c 바이트수] [파일...]", head_main },
 	{ "tail", "뒷줄", "[-f] [-n 줄수 | -c 바이트수] [파일...]", tail_main },
 };
