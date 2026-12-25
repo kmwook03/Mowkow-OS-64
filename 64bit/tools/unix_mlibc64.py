@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import shutil
 
-from unix_libc_probe64 import INPUTS, run, unpack
+from unix_libc_probe64 import run, unpack
 
 ROOT = Path(__file__).resolve().parents[2]
 PORT = ROOT / "64bit/unix64/mlibc"
@@ -20,7 +20,7 @@ def build(archives: Path, work: Path, architecture: str, jobs: int, sdk: Path) -
         if not (sdk / required).is_file():
             raise FileNotFoundError(f"build unix64-sdk first: {sdk / required}")
     work.mkdir(parents=True, exist_ok=False)
-    manifest = json.loads((INPUTS / "sources.json").read_text())
+    manifest = json.loads((PORT / "sources.json").read_text())
     source = work / "source"
     unpack(archives / "mlibc.tar.gz", source, manifest["mlibc"]["sha256"])
     for name, details in manifest.items():
@@ -61,9 +61,8 @@ def build(archives: Path, work: Path, architecture: str, jobs: int, sdk: Path) -
     env = dict(os.environ, LC_ALL="C")
     for tool in (f"{prefix}-gcc", f"{prefix}-g++", "meson", "ninja"):
         run([tool, "--version"], work, env)
-    run(["patch", "--batch", "--fuzz=0", "-p1", "-d", str(source), "-i",
-         str(INPUTS / "0001-puts-newline-result.patch")], work, env)
-    for patch in ("0001-bare-metal-fast-types.patch", "0002-path-truncate.patch",
+    for patch in ("0000-puts-newline-result.patch",
+                  "0001-bare-metal-fast-types.patch", "0002-path-truncate.patch",
                   "0003-nanosleep-remaining.patch", "0004-pty.patch", "0005-threads.patch",
                   "0006-cancellation.patch",
                   "0007-shared-memory.patch",

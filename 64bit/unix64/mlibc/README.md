@@ -2,8 +2,11 @@
 
 고정 mlibc 6.3.1의 Mowkow 정적 링크 adapter다. Linux sysdeps와 legacy CRT를
 사용하지 않는다. 소스 archive와 SHA256은
-[`sources.json`](../../experiments/unix_p0/sources.json)을 따른다.
-다운로드 방법은 [P0 실험](../../experiments/unix_p0/README.md)에 있다.
+[`sources.json`](sources.json)을 따른다. 각 항목의 URL에서 내려받아
+`UNIX64_ARCHIVES`에 항목 이름과 `.tar.gz`를 붙여 저장한다.
+파일 이름은 `mlibc.tar.gz`, `freestnd-c-hdrs.tar.gz`, `freestnd-cxx-hdrs.tar.gz`,
+`frigg.tar.gz`이다. 빌드 도구가 압축을 풀기 전에 해시를 검사한다.
+`0000` 패치는 `puts`가 마지막 줄바꿈 쓰기 결과를 잘못 판정하는 문제를 고친다.
 
 Meson, Ninja, Python 3.12+, `x86_64-elf-{gcc,g++,ar,strip}` 및
 `aarch64-none-elf-{gcc,g++,ar,strip}`가 PATH에 있어야 한다. 외부 도구·원본은

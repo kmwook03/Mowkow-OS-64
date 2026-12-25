@@ -1,0 +1,5 @@
+--- a/options/ansi/generic/stdio.cpp
++++ b/options/ansi/generic/stdio.cpp
+@@ -1173 +1173 @@
+-	if (!file->write("\n", 1, &unused)) {
++	if (file->write("\n", 1, &unused) || unused != 1) {

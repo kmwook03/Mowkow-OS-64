@@ -1,0 +1,22 @@
+{
+  "mlibc": {
+    "revision": "2444b0997c91c327b9989f25e4b8bd2c053d3194",
+    "url": "https://codeload.github.com/managarm/mlibc/tar.gz/2444b0997c91c327b9989f25e4b8bd2c053d3194",
+    "sha256": "6aebc3a86628efb7a1ba228069899af3801789dbdd2d6b2b570ef9d588efadfa"
+  },
+  "freestnd-c-hdrs": {
+    "revision": "d33711241b46ecb8f2ad33927fcefdcb3ac0162e",
+    "url": "https://codeload.github.com/osdev0/freestnd-c-hdrs/tar.gz/d33711241b46ecb8f2ad33927fcefdcb3ac0162e",
+    "sha256": "d3f0c1e0720dec9da97175eebdc51ac4b9bdd776b5687b2a1ccd97f6e861498e"
+  },
+  "freestnd-cxx-hdrs": {
+    "revision": "a6b351e0ab3e74e5789b01fa1447e4cd62373da7",
+    "url": "https://codeload.github.com/osdev0/freestnd-cxx-hdrs/tar.gz/a6b351e0ab3e74e5789b01fa1447e4cd62373da7",
+    "sha256": "dc4a44daef5d50a6f9aea0cb7bd2164c208f159d273c51f3ff8334b5bd65ef95"
+  },
+  "frigg": {
+    "revision": "98220ab8f3ac6b1f146c360598a334f7f1fc06e1",
+    "url": "https://codeload.github.com/managarm/frigg/tar.gz/98220ab8f3ac6b1f146c360598a334f7f1fc06e1",
+    "sha256": "64489a20410ec77d8cbcbfc103f03399677712780392c6d58ea7f9ca9d729248"
+  }
+}
