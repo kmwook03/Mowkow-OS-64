@@ -1,0 +1,87 @@
+--- a/coreutils/cat.c
++++ b/coreutils/cat.c
+@@ -176 +176 @@
+-	getopt32(argv, IF_FEATURE_CATV("^")
++	getopt32(argv, IF_FEATURE_CATV("^") "+"
+--- a/libbb/xfuncs_printf.c
++++ b/libbb/xfuncs_printf.c
+@@ -167 +167 @@
+-		bb_perror_msg("'%s' 열기 실패", pathname);
++		bb_simple_perror_msg(pathname);
+--- a/coreutils/wc.c
++++ b/coreutils/wc.c
+@@ -57 +57 @@
+-#include "unicode.h"
++#include "input64.h"
+@@ -112 +112 @@
+-	const char *start_fmt = " %9"COUNT_FMT + 1;
++	const char *start_fmt = "%"COUNT_FMT;
+@@ -121 +121 @@
+-	init_unicode();
++	bool aggregate;
+@@ -125 +125,2 @@
+-	if (print_type == 0) {
++	aggregate = (print_type == 0);
++	if (aggregate) {
+@@ -134,4 +135,2 @@
+-	if (!argv[1]) { /* zero or one filename? */
+-		if (!((print_type-1) & print_type)) /* exactly one option? */
+-			start_fmt = "%"COUNT_FMT;
+-	}
++	if (aggregate || !argv[1])
++		fname_fmt = "\n";
+@@ -148 +147,2 @@
+-		unsigned linepos;
++		COUNT_T linepos;
++		struct wc_input64 input = {0};
+@@ -166 +166,2 @@
+-			c = getc(fp);
++			size_t bytes;
++			c = wc_scalar64(&input, fp, &bytes);
+@@ -175,10 +176,5 @@
+-			/* Cater for -c and -m */
+-			++counts[WC_BYTES];
+-			if (unicode_status != UNICODE_ON /* every byte is a new char */
+-			 || (c & 0xc0) != 0x80 /* it isn't a 2nd+ byte of a Unicode char */
+-			) {
+-				++counts[WC_UNICHARS];
+-			}
+-
+-			if (isprint_asciionly(c)) { /* FIXME: not unicode-aware */
+-				++linepos;
++			counts[WC_BYTES] += bytes;
++			++counts[WC_UNICHARS];
++
++			if (isprint_asciionly(c) || c >= 0x80) {
++				linepos += 1 + utf8_wide64(c);
+@@ -235 +231 @@
+-			if (print_type & (1 << u)) {
++			if ((!aggregate || pcounts == totals) && (print_type & (1 << u))) {
+@@ -237,3 +233,4 @@
+-				s = " %9"COUNT_FMT; /* Ok... restore the leading space. */
+-			}
+-			totals[u] += pcounts[u];
++				s = " %"COUNT_FMT; /* Ok... restore the leading space. */
++			}
++			if (pcounts != totals)
++				totals[u] += pcounts[u];
+@@ -241,10 +238,9 @@
+-		printf(fname_fmt, arg);
+-	}
+-
+-	/* If more than one file was processed, we want the totals.  To save some
+-	 * space, we set the pcounts ptr to the totals array.  This has the side
+-	 * effect of trashing the totals array after outputting it, but that's
+-	 * irrelavent since we no longer need it. */
+-	if (num_files > 1) {
+-		num_files = 0;  /* Make sure we don't get here again. */
+-		arg = "total";
++		if (!aggregate || pcounts == totals)
++			printf(fname_fmt, arg);
++	}
++
++	/* Mowkow scripts expect one unpadded total with no filenames
++	 * when no count options were given. */
++	if (num_files > 1 || (aggregate && pcounts != totals)) {
++		num_files = 0;
++		arg = "합계";

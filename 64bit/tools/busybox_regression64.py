@@ -12,6 +12,18 @@ from shutdown_regression64 import ShutdownConsole
 
 
 class BusyBoxConsole(ShellConsole, ShutdownConsole):
+    def streams(self) -> None:
+        self.expect("echo 하나 둘 | cat | 읽기 | 세기", "1 2 11\n")
+        self.expect("출력 한글 > 문서 ; 읽기 문서", "한글\n")
+        self.expect("세기 문서", "1 1 7\n")
+        self.expect("wc 문서 문서", "2 2 14\n")
+        self.expect("wc -lwmcL 문서", "1 1 3 7 4\n")
+        self.expect("읽기 문서 | head -c 2 | wc -mcL", "2 2 2\n")
+        self.expect("cat none && echo no ; echo $?", "cat: none: 그런 파일이나 디렉터리가 없습니다\n1\n")
+        self.expect("cat none 2>&1 | wc", "1 6 60\n")
+        self.expect("cat 문서 -x", "한글\ncat: -x: 그런 파일이나 디렉터리가 없습니다\n")
+        print("BusyBox cat/wc: Hangul words, display cells, incomplete UTF-8 and errors: PASS")
+
     def lines(self) -> None:
         self.expect("출력 하나 > 글 ; 출력 둘 >> 글 ; 출력 셋 >> 글", "")
         self.expect("head -n 2 글", "하나\n둘\n")
@@ -39,6 +51,7 @@ def main() -> None:
         shutil.copyfile(args.image, image)
         with BusyBoxConsole(str(image), args.ahci, args.log) as console:
             console.enter()
+            console.streams()
             console.lines()
             console.leave()
             console.shutdown("shutdown")

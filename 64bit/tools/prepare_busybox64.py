@@ -45,7 +45,7 @@ def prepare(archive: Path, output: Path) -> None:
     with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
         source = Path(temporary) / "source"
         unpack(archive, source, SHA256)
-        for patch in ("0001-mlibc.patch", "0002-korean.patch"):
+        for patch in ("0001-mlibc.patch", "0002-korean.patch", "0003-streams.patch"):
             subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i", str(PORT / patch)],
                            cwd=source, check=True, timeout=30)
         configure(source)
