@@ -67,6 +67,58 @@ static int each_path(char **argv, uint64_t operation)
 	return status;
 }
 
+/* One name per line, in the order of the directory. */
+static int64_t list_path(const char *path, int all)
+{
+	struct UNIX_DIRENT64 entry;
+	int64_t fd = call(UNIX64_SYS_OPEN, ADDRESS(path), UNIX64_OPEN_DIRECTORY, 0, 0);
+	int64_t status;
+
+	if (fd == -20) {
+		struct UNIX_STAT64 info;
+
+		status = call(UNIX64_SYS_STAT, ADDRESS(path), ADDRESS(&info), 0, 0);
+		if (status == 0) { status = put(1, path); }
+		return status == 0 ? put(1, "\n") : status;
+	}
+	if (fd < 0) { return fd; }
+	for (;;) {
+		status = call(UNIX64_SYS_READDIR, (uint64_t) fd, ADDRESS(&entry), 0, 0);
+		if (status == -4) { continue; }
+		if (status <= 0) { break; }
+		if (!all && entry.name[0] == '.') { continue; }
+		status = put(1, entry.name);
+		if (status == 0) { status = put(1, "\n"); }
+		if (status != 0) { break; }
+	}
+	(void) call(UNIX64_SYS_CLOSE, (uint64_t) fd, 0, 0, 0);
+	return status;
+}
+
+static int list(char **argv)
+{
+	int all = 0, status = 0, i = 1;
+
+	for (; argv[i] && argv[i][0] == '-' && argv[i][1]; i++) {
+		if (equal(argv[i], "--")) { i++; break; }
+		if (equal(argv[i], "-a")) { all = 1; }
+		else if (!equal(argv[i], "-1")) {
+			(void) put(2, "사용법: 목록(ls) [-a] [-1] [--] [경로 ...]\n");
+			return 2;
+		}
+	}
+	do {
+		const char *path = argv[i] ? argv[i] : ".";
+		int64_t error = list_path(path, all);
+
+		if (error != 0) {
+			complain(argv[0], path, error);
+			status = 1;
+		}
+	} while (argv[i] && argv[++i]);
+	return status;
+}
+
 int main(int argc, char **argv, char **envp)
 {
 	const char *name = argc > 0 ? argv[0] : "";
@@ -77,11 +129,12 @@ int main(int argc, char **argv, char **envp)
 	for (const char *at = name; *at != '\0'; at++) {
 		if (*at == '/') { name = at + 1; }
 	}
-	if (equal(name, "cat")) { return each(argv, copy_out); }
-	if (equal(name, "mkdir")) { return each_path(argv, UNIX64_SYS_MKDIR); }
-	if (equal(name, "rmdir")) { return each_path(argv, UNIX64_SYS_RMDIR); }
-	if (equal(name, "rm")) { return each_path(argv, UNIX64_SYS_UNLINK); }
-	if (equal(name, "wc")) {
+	if (named_as(name, "ls", "목록")) { return list(argv); }
+	if (named_as(name, "cat", "읽기")) { return each(argv, copy_out); }
+	if (named_as(name, "mkdir", "새폴더")) { return each_path(argv, UNIX64_SYS_MKDIR); }
+	if (named_as(name, "rmdir", "폴더삭제")) { return each_path(argv, UNIX64_SYS_RMDIR); }
+	if (named_as(name, "rm", "삭제")) { return each_path(argv, UNIX64_SYS_UNLINK); }
+	if (named_as(name, "wc", "세기")) {
 		size_t size = 0;
 
 		status = each(argv, count_in);
@@ -91,7 +144,7 @@ int main(int argc, char **argv, char **envp)
 		}
 		return put_bytes(1, text, size) != 0 ? 1 : status;
 	}
-	if (equal(name, "sleep") && argc == 2 && number(argv[1]) >= 0) {
+	if (named_as(name, "sleep", "대기") && argc == 2 && number(argv[1]) >= 0) {
 		return call(UNIX64_SYS_POLL, 0, 0, (uint64_t) number(argv[1]) * 1000, 0) != 0;
 	}
 	(void) put(2, name);
