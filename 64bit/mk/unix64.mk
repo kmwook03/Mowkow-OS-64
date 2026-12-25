@@ -124,6 +124,7 @@ test64-unix-libc-ahci : $(IMG64_FILE) unix64-sdk
 		$(if $(UNIX_LIBC_LOG64),--log "$(UNIX_LIBC_LOG64)")
 include 64bit/mk/unix_python.mk
 include 64bit/mk/unix_nano.mk
+include 64bit/mk/unix_busybox.mk
 
 MOWKOW64_LIB = $(ROOTFS64)/lib/mowkow
 MOWKOW64_MODULES = $(addprefix $(MOWKOW64_LIB)/,_compat.py _data.py _error.py _eval.py \
