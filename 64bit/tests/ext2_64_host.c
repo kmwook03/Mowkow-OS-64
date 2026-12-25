@@ -609,6 +609,9 @@ static int owners64(void)
 	/* Without search permission nothing below is seen, and no cwd is there. */
 	CHECK64(try64("/mnt/closed/in", READ64) == -13 && try64("/mnt/closed/..", READ64) == -13);
 	CHECK64(vfs_stat_path64(NULL, "/mnt/closed", &info, NULL) == 0);
+	CHECK64(open64(&file, "/mnt/closed", FD64_OPEN_DIRECTORY64) == -13);
+	CHECK64(open64(&file, "/mnt/open", FD64_OPEN_DIRECTORY64) == 0);
+	vfs_node_put64(file.node);
 	CHECK64(vfs_chdir64(&cwd, cwd_path, "/mnt/closed") == -13 && cwd == NULL);
 	CHECK64(vfs_chdir64(&cwd, cwd_path, "/mnt/open") == 0);
 	vfs_node_put64(cwd);

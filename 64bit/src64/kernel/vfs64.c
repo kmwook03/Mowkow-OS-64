@@ -375,14 +375,89 @@ int vfs_chdir64(struct VFS_NODE64 **cwd, char *cwd_path, const char *text)
 	return status;
 }
 
+static int directory_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info)
+{
+	return file->node->ops->stat(file->node, info);
+}
+
+static int64_t directory_seek64(struct UNIX_FILE64 *file, int64_t offset, int whence)
+{
+	if (whence == 1 && offset == 0) { return file->offset; }
+	if (whence != 0 || offset < 0) { return -22; }
+	file->offset = offset;
+	return offset;
+}
+
+/* Positions 0 and 1 are "." and "..", including across mount roots. */
+static int directory_next64(struct UNIX_FILE64 *file, struct UNIX_DIRENT64 *entry)
+{
+	struct VFS_NODE64 *dir = file->node;
+	struct VFS_NODE64 *parent;
+	struct VFS_PATH64 path;
+	int status;
+
+	if (file->offset < 2) {
+		entry->type = UNIX64_S_IFDIR;
+		entry->next = file->offset + 1;
+		if (file->offset == 0) {
+			entry->inode = dir->identity;
+			memcpy(entry->name, ".", 2);
+		} else {
+			status = parent64(vfs_mounts64[0]->root, dir, &parent);
+			if (status != 0) { return status; }
+			entry->inode = parent->identity;
+			vfs_node_put64(parent);
+			memcpy(entry->name, "..", 3);
+		}
+		return 1;
+	}
+	status = dir->ops->readdir(dir, (uint64_t) file->offset - 2, entry);
+	if (status <= 0) { return status; }
+	if (entry->next > INT64_MAX - 2 || entry->next <= file->offset - 2 ||
+		strchr(entry->name, '/') != NULL) { return -5; }
+	status = vfs_path_begin64(&path, entry->name);
+	if (status != 0) { return status; }
+	entry->next += 2;
+	return 1;
+}
+
+static const struct PROCESS_FILE_OPS64 directory_ops64 = {
+	.stat = directory_stat64,
+	.seek = directory_seek64,
+	.readdir = directory_next64,
+};
+
+static int open_directory64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char *text)
+{
+	struct VFS_NODE64 *dir;
+	struct VFS_ATTR64 attr;
+	int status = walk_path64(cwd, text, &dir);
+
+	if (status != 0) { return status; }
+	if (dir->type != VFS_NODE_DIR64) { status = -20; }
+	else if (dir->ops->readdir == NULL) { status = -95; }
+	else if ((status = vfs_attr64(dir, &attr)) == 0) {
+		status = vfs_permit64(&attr, VFS_READ64);
+	}
+	if (status != 0) {
+		vfs_node_put64(dir);
+		return status;
+	}
+	file->node = dir;
+	file->ops = &directory_ops64;
+	return 0;
+}
+
 int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char *text,
 	unsigned int flags)
 {
-	struct VFS_NODE64 *root = vfs_root64();
+	struct VFS_NODE64 *root;
 	struct VFS_NODE64 *node;
 	char name[VFS_NAME_MAX64 + 1];
 	int status;
 
+	if (flags & FD64_OPEN_DIRECTORY64) { return open_directory64(cwd, file, text); }
+	root = vfs_root64();
 	if (root == NULL) { return -5; }
 	if (cwd == NULL) { cwd = root; }
 	status = vfs_walk_parent64(root, cwd, text, &node, name);

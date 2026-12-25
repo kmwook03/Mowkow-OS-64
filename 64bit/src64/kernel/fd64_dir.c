@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <utf864.h>
+#include <string_copy64.h>
 
 struct FDDIR_GROW64 {
 	uint32_t parent;
@@ -415,8 +416,8 @@ int fd64_dir_find(const char *name, struct FDINFO64 *out,
 /* A separate checked iterator preserves the legacy boolean scan API. A bounded
  * chain cursor distinguishes EOC from cache/FAT failures and detects cycles.
  */
-int fd64_dir_find_checked(const char *name, struct FDINFO64 *out,
-	struct FDPOS64 *at)
+int fd64_dir_scan_checked(const char *name, struct FDINFO64 *out,
+	struct FDPOS64 *at, uint32_t start, char *text, uint32_t *resume)
 {
 	struct LFN64_STATE lfn;
 	struct FDCHAIN64 chain;
@@ -428,7 +429,8 @@ int fd64_dir_find_checked(const char *name, struct FDINFO64 *out,
 	uint32_t next;
 	int status;
 
-	if (!name_bytes_valid(name)) { return -22; }
+	if (name != NULL && !name_bytes_valid(name)) { return -22; }
+	if (start >= DIR_SCAN_LIMIT) { return -5; }
 	if (fd64_chain_validate(fd64_root_cluster, 1) != 0 ||
 		fd64_chain_init(&chain, fd64_root_cluster) != 0) { return -5; }
 	fd64_dir_first(&pos);
@@ -445,7 +447,13 @@ int fd64_dir_find_checked(const char *name, struct FDINFO64 *out,
 				short_name_text(&entry, found, sizeof(found));
 			}
 			short_name_text(&entry, alias, sizeof(alias));
-			if (name_eq_ci(found, name) || name_eq_ci(alias, name)) {
+			if (name == NULL ? guard >= start :
+				name_eq_ci(found, name) || name_eq_ci(alias, name)) {
+				if (name == NULL) {
+					if (!name_bytes_valid(found)) { return -84; }
+					if (str_copy64(text, FD64_NAME_MAX, found)) { return -36; }
+					*resume = guard + 1;
+				}
 				*out = entry;
 				*at = pos;
 				return 0;
@@ -464,6 +472,12 @@ int fd64_dir_find_checked(const char *name, struct FDINFO64 *out,
 		}
 	}
 	return -5;
+}
+
+int fd64_dir_find_checked(const char *name, struct FDINFO64 *out, struct FDPOS64 *at)
+{
+	if (name == NULL) { return -22; }
+	return fd64_dir_scan_checked(name, out, at, 0, NULL, NULL);
 }
 
 int fd64_dir_write(struct FDHANDLE64 *fh)
