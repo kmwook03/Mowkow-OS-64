@@ -68,16 +68,16 @@ static void expect_event64(struct CONSOLE64 *con, unsigned int kind,
 }
 
 enum ACTION64 {
-	RAW_ON64, RAW_OFF64, REPL_ON64, REPL_OFF64, LETTER64,
+	RAW_ON64, RAW_OFF64, LETTER64,
 	CTRL_C64, CTRL_D64, ENTER64, BACKSPACE64, ACTION_COUNT64
 };
 
 /* Independent observable model: mode precedence, output and reset boundaries. */
 struct MODEL64 {
-	int raw, repl;
-	char line[4], repl_bytes[4];
+	int raw;
+	char line[4];
 	uint64_t events[4];
-	size_t length, repl_count, event_count;
+	size_t length, event_count;
 	int commands;
 };
 
@@ -93,12 +93,6 @@ static void transition64(struct CONSOLE64 *con, struct MODEL64 *model, enum ACTI
 		model->event_count = 0;
 		console64_set_raw(model->raw);
 		return;
-	case REPL_ON64:
-	case REPL_OFF64:
-		model->repl = action == REPL_ON64;
-		model->repl_count = 0;
-		console64_repl_set_active(model->repl);
-		return;
 	case LETTER64: key64(con, 0x1e); payload = 'a'; break;
 	case CTRL_C64: control64(con, 0x2e); payload = 3; mods = TTY_MOD_CTRL; break;
 	case CTRL_D64: control64(con, 0x20); payload = 4; mods = TTY_MOD_CTRL; break;
@@ -109,8 +103,6 @@ static void transition64(struct CONSOLE64 *con, struct MODEL64 *model, enum ACTI
 	if (model->raw) {
 		model->events[model->event_count++] = payload |
 			((uint64_t) TTY_KIND_CHAR << 32) | ((uint64_t) mods << 40);
-	} else if (model->repl) {
-		model->repl_bytes[model->repl_count++] = payload == '\n' ? '\r' : (char) payload;
 	} else if (action == ENTER64) {
 		model->commands += model->length != 0;
 		model->length = 0;
@@ -124,14 +116,12 @@ static void transition64(struct CONSOLE64 *con, struct MODEL64 *model, enum ACTI
 
 static void model_check64(struct CONSOLE64 *con, const struct MODEL64 *model)
 {
-	assert(con->raw_mode == model->raw && con->repl_active == model->repl);
+	assert(con->raw_mode == model->raw);
 	assert(con->input_len == model->length);
 	assert(memcmp(con->input_line, model->line, model->length) == 0);
-	assert(commands64 == model->commands && con->line_capture == 0);
+	assert(commands64 == model->commands);
 	assert(con->raw_queue_tail == model->event_count && con->raw_queue_head == 0);
-	assert(con->repl_queue_tail == model->repl_count && con->repl_queue_head == 0);
 	assert(memcmp(con->raw_queue, model->events, model->event_count * sizeof(uint64_t)) == 0);
-	assert(memcmp(con->repl_queue, model->repl_bytes, model->repl_count) == 0);
 	assert(fifo64_status(&con->keys) == 0 && !keyboard64_ctrl());
 }
 
@@ -140,7 +130,7 @@ static void mode_sequences64(void)
 	struct CONSOLE64 *con = console64_active();
 
 	con->lang_hangul = 0;
-	/* All 729 three-action sequences, checking every prefix against the model. */
+	/* All 343 three-action sequences, checking every prefix against the model. */
 	for (int sequence = 0; sequence < ACTION_COUNT64 * ACTION_COUNT64 * ACTION_COUNT64;
 		sequence++) {
 		struct MODEL64 model = { 0 };
@@ -148,7 +138,6 @@ static void mode_sequences64(void)
 
 		current64 = con->task;
 		console64_set_raw(0);
-		console64_repl_set_active(0);
 		con->input_len = 0;
 		commands64 = 0;
 		for (int step = 0; step < 3; step++) {
@@ -160,42 +149,16 @@ static void mode_sequences64(void)
 		}
 	}
 	console64_set_raw(0);
-	console64_repl_set_active(0);
 	con->input_len = 0;
-	puts("Console state: 729 mode/input sequences and 2187 prefixes: PASS");
+	puts("Console state: 343 mode/input sequences and 1029 prefixes: PASS");
 }
 
-static void capture64(void)
+static void raw_control64(void)
 {
 	struct CONSOLE64 *con = console64_active();
-	char line[8];
-	static const uint16_t keys[] = { 0x13, 0x25, 0x1d, 0x2e };
 
 	current64 = con->task;
-	console64_repl_set_active(1);
 	con->lang_hangul = 1;
-	for (int ending = 0; ending < 3; ending++) {
-		memset(line, 0xa5, sizeof(line));
-		for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
-			uint16_t key = i == 3 ? (ending == 0 ? 0x1c : ending == 1 ? 0x2e : 0x20) :
-				keys[i];
-			assert(console64_post_input_key(con, key) == 0);
-		}
-		assert(console64_post_input_key(con, 0x9d) == 0);
-		int64_t result = console64_read_line(line, 3);
-		assert(result == (ending == 0 ? 3 : ending == 1 ? -1 : -2));
-		assert(con->line_capture == 0 && con->input_len == 0 && con->composing.state == 0);
-		assert(con->repl_queue_head == con->repl_queue_tail);
-		if (ending == 0) { assert(memcmp(line, "가", 3) == 0); }
-		else { assert((unsigned char) line[0] == 0xa5); }
-		for (size_t i = 3; i < sizeof(line); i++) { assert((unsigned char) line[i] == 0xa5); }
-		consume64(con); /* release after readline returned */
-		assert(!keyboard64_ctrl());
-	}
-	control64(con, 0x2e);
-	control64(con, 0x20);
-	assert(console64_repl_getchar() == 3 && console64_repl_getchar() == 4);
-	console64_repl_set_active(0);
 	console64_set_raw(1);
 	key64(con, 0x13);
 	key64(con, 0x25);
@@ -209,7 +172,7 @@ static void capture64(void)
 	key64(con, 0x13);
 	console64_set_raw(0);
 	assert(con->composing.state == 0 && con->raw_queue_head == con->raw_queue_tail);
-	puts("Console state: readline/REPL/raw Ctrl-C/D and IME cleanup: PASS");
+	puts("Console state: raw Ctrl-C/D and IME cleanup: PASS");
 }
 
 static void resize_before_wait64(void)
@@ -525,11 +488,11 @@ static void mouse_visibility64(void)
 	puts("GUI mouse: hidden in fullscreen, restored in windows, click/F11/close focus: PASS");
 }
 
-static void status_during_capture64(void)
+static void status_during_read64(void)
 {
 	struct CONSOLE64 *con = console_self64();
 
-	assert(con->line_capture && con->lang_hangul == 1);
+	assert(con->caret_wanted && con->lang_hangul == 1);
 	expect_status64(1);
 	assert(console64_post_input_key(con, 0x1c) == 0);
 }
@@ -569,8 +532,8 @@ static void status_indicator64(void)
 	assert(console64_post_input_key(con, 0x2a) == 0);
 	assert(console64_post_input_key(con, 0x39) == 0);
 	assert(console64_post_input_key(con, 0xaa) == 0);
-	on_sleep64 = status_during_capture64;
-	assert(console64_read_line(line, sizeof(line)) == 0);
+	on_sleep64 = status_during_read64;
+	assert(console64_read_con(con, line, sizeof(line)) == 1 && line[0] == '\n');
 	on_sleep64 = NULL;
 	assert(irq64 == 0);
 	other = console64_create();
@@ -623,7 +586,7 @@ static void status_indicator64(void)
 	current64 = con->task;
 	console_prompt64(con);
 	console64_set_hangul_font(hangul_font64);
-	puts("GUI input mode: golden glyphs, cooked/raw/readline, owners, footer/mouse/F11: PASS");
+	puts("GUI input mode: golden glyphs, cooked/raw, owners, footer/mouse/F11: PASS");
 }
 
 static void small_status64(void)
@@ -674,20 +637,13 @@ static void input_mode64(void)
 	for (size_t i = 0; i < sizeof(switches) / sizeof(switches[0]); i++) {
 		assert(console64_post_input_key(con, switches[i]) == 0);
 	}
-	assert(console64_read_line(line, sizeof(line)) == 0);
+	assert(console64_read_con(con, line, sizeof(line)) == 1 && line[0] == '\n');
 	assert(console64_input_mode_con(con) == 4 && !con->caret_wanted && !con->caret_drawn);
 	for (size_t i = 0; i < sizeof(switches) / sizeof(switches[0]); i++) {
 		assert(console64_post_input_key(con, switches[i]) == 0);
 	}
 	assert(console64_read_con(con, line, sizeof(line)) == 1 && line[0] == '\n');
 	assert(console64_input_mode_con(con) == 7 && !con->caret_wanted);
-	console64_repl_set_active(1);
-	for (size_t i = 0; i < sizeof(switches) / sizeof(switches[0]); i++) {
-		assert(console64_post_input_key(con, switches[i]) == 0);
-	}
-	assert(console64_repl_getchar() == '\r');
-	assert(console64_input_mode_con(con) == 8 && !con->caret_wanted);
-	console64_repl_set_active(0);
 	assert(console64_input_mode_con(NULL) == -22);
 	other->close_ready = 1;
 	assert(console64_input_mode_con(other) == -22);
@@ -695,16 +651,16 @@ static void input_mode64(void)
 	select64(con);
 	current64 = con->task;
 	console_prompt64(con);
-	puts("Console input mode: per-owner cooked/raw/readline/REPL, generation wrap: PASS");
+	puts("Console input mode: per-owner cooked/raw, generation wrap: PASS");
 }
 
-static void close_during_capture64(void)
+static void close_during_read64(void)
 {
 	struct CONSOLE64 *con = console_self64();
 	struct TASK64 *owner = current64;
 	size_t resources = live64;
 
-	assert(con->line_capture && !con->close_ready);
+	assert(con->caret_wanted && !con->close_ready);
 	console64_request_close(con);
 	current64 = &tasks64[0];
 	console64_reap_closed();
@@ -713,14 +669,14 @@ static void close_during_capture64(void)
 	/* Close alone must release the read; no synthetic Ctrl-C is needed. */
 }
 
-static void capture_close64(struct CONSOLE64 *con)
+static void read_close64(struct CONSOLE64 *con)
 {
 	char line[8];
 
 	current64 = con->task;
-	on_sleep64 = close_during_capture64;
-	assert(console64_read_line(line, sizeof(line)) == -1);
-	assert(con->close_requested && !con->close_ready && !con->line_capture);
+	on_sleep64 = close_during_read64;
+	assert(console64_read_con(con, line, sizeof(line)) == 0);
+	assert(con->close_requested && !con->close_ready && !con->caret_wanted);
 	on_sleep64 = NULL;
 	consume64(con); /* release the physical Ctrl before this task parks */
 	assert(console64_post_input_key(con, 0x1e) == 0);
@@ -833,13 +789,13 @@ static void focus_close64(void)
 	assert(first->slot_state == CONSOLE64_FREE && gui64_focused_console() == second);
 	struct CONSOLE64 *reused = console64_create();
 	assert(reused == first && fifo64_status(&reused->keys) == 0);
-	assert(!reused->raw_mode && !reused->repl_active && !reused->close_requested);
+	assert(!reused->raw_mode && !reused->close_requested);
 	select64(second);
 	second->close_ready = 1;
 	console64_reap_closed();
 	assert(second->slot_state == CONSOLE64_FREE && gui64_focused_console() != second);
 	assert(gui64_focused_console() != NULL);
-	capture_close64(third);
+	read_close64(third);
 	assert(gui64_focused_console() != third);
 	/* Close the primary raw console while another console owns focus. */
 	select64(reused);
@@ -924,7 +880,7 @@ int main(void)
 	console64_set_hangul_font(hangul_font64);
 	mouse_visibility64();
 	mode_sequences64();
-	capture64();
+	raw_control64();
 	resize_waits64();
 	raw_shortcuts64();
 	caret_pixels64();
