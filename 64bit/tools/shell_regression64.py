@@ -85,6 +85,19 @@ class ShellConsole(ProcessConsole):
         self.expect("echo \"a", "sh: 따옴표가 닫히지 않았습니다\n")
         self.expect("sh -c 'exit 7' ; echo $?", "7\n")
 
+    def korean(self) -> None:
+        """Type the names through the IME, including direct exec and a child shell."""
+        self.expect("새폴더 자료 ; 이동 자료 ; 위치", "/home/자료\n", "/home/자료")
+        self.expect("출력 내용 > 글 ; 출력 숨김 > .파일 ; 목록", "글\n")
+        self.expect("/bin/목록 -a .", ".\n..\n글\n.파일\n")
+        self.expect("ls 글 ; 목록 | 세기", "글\n1 1 4\n")
+        self.expect("sh -c '읽기 글 | 세기 ; 종료 5' ; 출력 $?", "1 1 7\n5\n")
+        self.expect("목록 없음 ; 출력 $?", "목록: 없음: 그런 파일이나 디렉터리가 없습니다\n1\n")
+        self.expect("삭제 글 .파일 ; 이동 .. ; 폴더삭제 자료", "", "/home")
+        self.expect("대기 0 ; 작업 ; 출력 완료", "완료\n")
+        self.expect("앞으로 ; 뒤로", "sh: 그런 작업이 없습니다.\n" * 2)
+        self.expect("도움말 | 세기 > /dev/null ; 출력 $?", "0\n")
+
     def directories(self) -> None:
         self.expect("mkdir 새폴더 ; cd none", "cd: none: 그런 파일이나 디렉터리가 없습니다\n")
         self.cwd = "/home/새폴더"
@@ -236,8 +249,8 @@ class ShellConsole(ProcessConsole):
         self.set_password("b", "banana", "banana", "비밀번호를 바꿨습니다.")
         self.expect("passwd c", "passwd: 그런 사용자가 없습니다\n")
         self.expect("echo root > rootfile", "")
-        self.expect("su b", "머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n", "/home/b")
-        self.expect("id", "uid=1002(b) gid=1002(b) groups=1002(b),2000(team)\n")
+        self.expect("사용자전환 b", "머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n", "/home/b")
+        self.expect("사용자정보", "uid=1002(b) gid=1002(b) groups=1002(b),2000(team)\n")
         self.expect("exit", "", "/home")
         self.leave()
 
@@ -257,7 +270,7 @@ class ShellConsole(ProcessConsole):
         self.expect("cat /etc/shadow", f"cat: /etc/shadow: {denied}\n")
         self.expect("echo x > /etc/passwd", f"sh: /etc/passwd: {denied}\n")
         self.expect("rm /home/rootfile", f"rm: /home/rootfile: {denied}\n")
-        for command in ("su", "su b", "login", "passwd a"):
+        for command in ("su", "su b", "login", "passwd a", "로그인", "비밀번호 a"):
             self.expect(command, f"{command.split()[0]}: root만 할 수 있습니다. "
                         "exit로 나가 다시 로그인하십시오\n")
         self.leave()
@@ -290,7 +303,7 @@ class ShellConsole(ProcessConsole):
 
 
 PARTS = {
-    "commands": (ShellConsole.commands, ShellConsole.directories),
+    "commands": (ShellConsole.commands, ShellConsole.korean, ShellConsole.directories),
     "jobs": (ShellConsole.interrupts, ShellConsole.hasty, ShellConsole.recovery),
     "windows": (ShellConsole.pseudoterminal, ShellConsole.leave, ShellConsole.crashes,
                 ShellConsole.windows),

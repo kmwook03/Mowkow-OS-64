@@ -16,6 +16,11 @@ void *memset(void *output, int value, size_t size);
 void *memcpy(void *output, const void *input, size_t size);
 size_t length(const char *text);
 int equal(const char *a, const char *b);
+static inline int named_as(const char *name, const char *english, const char *korean)
+{
+	return equal(name, english) || equal(name, korean);
+}
+
 /* All of it: 0 or the error. */
 int64_t put_bytes(int fd, const void *bytes, size_t size);
 int64_t put(int fd, const char *text);

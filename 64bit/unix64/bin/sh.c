@@ -290,7 +290,7 @@ static int resume(const char *text, int in_front)
 	return last_status;
 }
 
-static int change_directory(const char *path)
+static int change_directory(const char *command, const char *path)
 {
 	int64_t error;
 
@@ -302,7 +302,7 @@ static int change_directory(const char *path)
 	}
 	if (path == NULL) { path = "/"; }
 	error = call(UNIX64_SYS_CHDIR, ADDRESS(path), 0, 0, 0);
-	if (error != 0) { complain("cd", path, error); }
+	if (error != 0) { complain(command, path, error); }
 	return error != 0;
 }
 
@@ -332,23 +332,23 @@ static int builtin(char **argv)
 {
 	int64_t error = 0, status;
 
-	if (equal(argv[0], "cd")) { return change_directory(argv[1]); }
-	if (equal(argv[0], "exit")) {
+	if (named_as(argv[0], "cd", "이동")) { return change_directory(argv[0], argv[1]); }
+	if (named_as(argv[0], "exit", "종료")) {
 		status = argv[1] != NULL ? number(argv[1]) : last_status;
 		leave(status < 0 ? 2 : (int) (status & 0xff));
 	}
-	if (equal(argv[0], "fg")) { return interactive ? resume(argv[1], 1) : 1; }
-	if (equal(argv[0], "bg")) { return interactive ? resume(argv[1], 0) : 1; }
-	if (equal(argv[0], "jobs")) {
+	if (named_as(argv[0], "fg", "앞으로")) { return interactive ? resume(argv[1], 1) : 1; }
+	if (named_as(argv[0], "bg", "뒤로")) { return interactive ? resume(argv[1], 0) : 1; }
+	if (named_as(argv[0], "jobs", "작업")) {
 		for (struct job *job = jobs; job < jobs + JOBS; job++) {
 			if (job->count != 0) { show(job, job->stopped ? "멈춤" : "실행 중"); }
 		}
 		return 0;
 	}
-	if (equal(argv[0], "pwd")) {
+	if (named_as(argv[0], "pwd", "위치")) {
 		error = put_directory();
 		if (error == 0) { error = put(1, "\n"); }
-	} else if (equal(argv[0], "echo")) {
+	} else if (named_as(argv[0], "echo", "출력")) {
 		int newline = argv[1] == NULL || !equal(argv[1], "-n");
 
 		for (int i = newline ? 1 : 2; argv[i] != NULL && error == 0; i++) {
@@ -356,9 +356,12 @@ static int builtin(char **argv)
 			if (error == 0 && argv[i + 1] != NULL) { error = put(1, " "); }
 		}
 		if (error == 0 && newline) { error = put(1, "\n"); }
-	} else if (equal(argv[0], "help")) {
-		error = put(1, "내장: cd pwd echo jobs fg bg exit help\n"
-			"도구: cat wc sleep mkdir rmdir rm\n"
+	} else if (named_as(argv[0], "help", "도움말")) {
+		error = put(1, "내장: 이동(cd) 위치(pwd) 출력(echo) 작업(jobs)\n"
+			"      앞으로(fg) 뒤로(bg) 종료(exit) 도움말(help)\n"
+			"도구: 목록(ls) 읽기(cat) 세기(wc) 대기(sleep)\n"
+			"      새폴더(mkdir) 폴더삭제(rmdir) 삭제(rm)\n"
+			"계정: 로그인(login) 사용자전환(su) 비밀번호(passwd) 사용자정보(id)\n"
 			"문법: a | b  a > 파일  a >> 파일  a < 파일  2>&1  a && b  a || b  a ; b  a &\n"
 			"키: Ctrl-C 중단  Ctrl-Z 멈춤  Ctrl-D 끝\n");
 	} else { return -1; }
