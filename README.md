@@ -96,6 +96,19 @@ QEMU 회귀와 Pi 5 실기 검증은 별도입니다.
 `Ctrl+W`로 검색, `Ctrl+\`로 바꾸기, `Alt+U`/`Alt+E`로 실행 취소/재실행합니다.
 한/영 전환은 기존 키를 사용하며 열기와 저장은 64KiB까지 지원합니다.
 
+### UNIX 셸에서 nano 실행
+
+[mlibc 빌드 안내](64bit/unix64/mlibc/README.md)에 따라 만든 sysroot를 지정하면
+별도 이미지 `img64/mowkow64-nano.img`에 `/bin/nano`와 `/bin/나노`를 설치합니다.
+기본 이미지와 저장 내용은 공유하지 않습니다. 부팅 후 `>`에서 `sh`를 실행하고
+`~ $`에서 `나노 글`을 입력하세요. `Ctrl+S`로 저장하고 `Ctrl+X`로 돌아옵니다.
+저장 중 쓰기나 동기화에 실패하면 수정 표시가 남습니다. 디스크에는 파일 일부만
+남을 수 있으므로 편집기를 닫기 전에 다른 파일로 저장하세요.
+
+```sh
+make run64 UNIX64_NANO=1 UNIX64_LIBC_SYSROOT=/tmp/mowkow-mlibc-x86/sysroot
+```
+
 ### CLI-GUI 전환
 
 ```bash

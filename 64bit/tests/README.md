@@ -56,6 +56,16 @@ The production close wrapper observes retained ownership; fixture assignments
 alone are not counted as checks. `make nano64-apps` builds standalone cross ELF
 files and is included in `check64`; the existing image/staging editor is kept.
 
+The UNIX editor has separate [mlibc prerequisites](../unix64/mlibc/README.md).
+With `UNIX64_LIBC_SYSROOT` set, `make test64-unix-nano` and
+`make test64-unix-nano-ahci` build the optional image and boot disposable
+copies. They check redirected input, Hangul edits, F12 resize, persistent
+ext2 bytes, a failed flush, the unsaved prompt and shell recovery. Set
+`UNIX_NANO_LOG64` to choose a serial log prefix. `make unix64-nano` also
+cross-links the AArch64 ELF when given `UNIX64_A64_LIBC_SYSROOT`. The normal
+host gate checks the UNIX patch and message catalog with the host preprocessor,
+the terminal over a PTY and the file adapter with injected short I/O.
+
 `make test64-nano-storage` and `make test64-nano-storage-ahci` separately exercise
 those ELF files on disposable IDE/AHCI images through QMP keyboard events and
 real SYS_TTY. They require QEMU and mtools mcopy. Full bytes, size and EOF are

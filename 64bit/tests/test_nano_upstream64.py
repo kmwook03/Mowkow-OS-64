@@ -33,18 +33,29 @@ class NanoUpstream64Test(unittest.TestCase):
         for source, korean in catalog.items():
             self.assertEqual(re.findall(formats, source), re.findall(formats, korean), source)
             self.assertEqual(source.count("\n"), korean.count("\n"), source)
+        for unix in (False, True):
+            with self.subTest(unix=unix):
+                self.audit_messages(catalog, literal, unix)
+
+    def audit_messages(self, catalog: dict[str, str], literal: str, unix: bool) -> None:
         with tempfile.TemporaryDirectory(prefix="nano-catalog64-") as temporary:
             stage = Path(temporary) / "vendor"
-            PREPARER.prepare(PREPARER.VENDOR, stage, PREPARER.PATCH)
-            for compiler in ("x86_64-elf-gcc", "aarch64-none-elf-gcc"):
+            PREPARER.prepare(PREPARER.VENDOR, stage, PREPARER.PATCH, unix=unix)
+            if unix:
+                # Keep the default gate independent of external mlibc archives.
+                compilers = (os.environ.get("HOST_CC", "cc"),)
+                flags = ["-DNANO_UNIX64", "-D_GNU_SOURCE", "-U__linux__", "-I", str(PORT / "unix")]
+            else:
+                compilers = ("x86_64-elf-gcc", "aarch64-none-elf-gcc")
+                flags = ["-I", str(PORT / "libc"), "-I", str(ROOT / "64bit/app64/crt/include")]
+            for compiler in compilers:
                 messages = set()
                 for path in sorted((stage / "src").glob("*.c")):
                     result = subprocess.run(
                         [compiler, "-E", "-P", "-DHAVE_CONFIG_H",
                          "-DMOWKOW64_NANO_CATALOG_AUDIT",
-                         "-I", str(PORT / "include"), "-I", str(PORT / "libc"),
-                         "-I", str(PORT), "-I", str(ROOT / "64bit/app64/crt/include"),
-                         "-I", str(ROOT / "64bit/src64/include"), str(path)],
+                         *flags, "-I", str(PORT / "include"), "-I", str(PORT),
+                         "-idirafter", str(ROOT / "64bit/src64/include"), str(path)],
                         check=True, text=True, capture_output=True, timeout=30)
                     tokens = re.findall(literal + r'|[A-Za-z_][A-Za-z0-9_]*|[^\s]',
                                         result.stdout)

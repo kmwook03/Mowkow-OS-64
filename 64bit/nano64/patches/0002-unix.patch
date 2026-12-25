@@ -1,0 +1,308 @@
+--- a/src/chars.c
++++ b/src/chars.c
+@@ -224 +224 @@
+-	return (wcwidth(wc) == 2);
++	return (nano_wcwidth64(wc) == 2);
+@@ -245 +245 @@
+-	return (wcwidth(wc) == 0);
++	return (nano_wcwidth64(wc) == 0);
+@@ -331 +331 @@
+-			int width = wcwidth(wc);
++			int width = nano_wcwidth64(wc);
+--- a/src/files.c
++++ b/src/files.c
+@@ -857 +857 @@
+-	stream = fdopen(fd, "rb");
++	stream = nano_snapshot64(fd);
+@@ -859,8 +859 @@
+-		close(fd);
+-		return -1;
+-	}
+-	if (nano_snapshot64(stream) < 0) {
+-		int error = errno;
+-
+-		fclose(stream);
+-		statusline(ALERT, _("Error reading %s: %s"), filename, strerror(error));
++		statusline(ALERT, _("Error reading %s: %s"), filename, strerror(errno));
+@@ -870 +863,2 @@
+-	return fd;
++	/* read_file only uses this value to distinguish a file from stdin. */
++	return 1;
+@@ -1528,6 +1521,0 @@
+-#ifndef NANO_TINY
+-	bool is_existing_file;
+-		/* Becomes TRUE when the file is non-temporary and exists. */
+-	struct stat fileinfo;
+-		/* The status fields filled in by statting the file. */
+-#endif
+@@ -1535,79 +1523,2 @@
+-		/* The filename after tilde expansion. */
+-
+-	char *tempname = NULL;
+-		/* The name of the temporary file we use when prepending. */
+-	linestruct *line = openfile->filetop;
+-		/* An iterator for moving through the lines of the buffer. */
+-	size_t lineswritten = 0;
+-		/* The number of lines written, for feedback on the status bar. */
+-	bool normal = (method != SPECIAL);
+-		/* TRUE when it's not a temporary file nor an emergency file. */
+-
+-#ifdef ENABLE_OPERATINGDIR
+-	/* If we're writing a temporary file, we're probably going outside
+-	 * the operating directory, so skip the operating directory test. */
+-	if (normal && operating_dir && outside_of_confinement(realname, FALSE)) {
+-		statusline(ALERT, _("Can't write outside of %s"), operating_dir);
+-		goto cleanup_and_exit;
+-	}
+-#endif
+-#ifndef NANO_TINY
+-	/* Check whether the file (at the end of the symlink) exists. */
+-	is_existing_file = normal && stat(realname, &fileinfo) == 0;
+-
+-	/* Make a backup only for a file that exists and is a regular file. */
+-	if (ISSET(MAKE_BACKUP) && is_existing_file && !S_ISFIFO(fileinfo.st_mode))
+-		if (!make_backup_of(realname, fileinfo))
+-			goto cleanup_and_exit;
+-
+-	/* When prepending, first copy the existing file to a temporary file. */
+-	if (method == PREPEND) {
+-		FILE *source, *target;
+-		int verdict = 5;
+-
+-		if (is_existing_file && S_ISFIFO(fileinfo.st_mode)) {
+-			statusline(ALERT, _("Error writing %s: %s"), realname, "FIFO");
+-			goto cleanup_and_exit;
+-		}
+-
+-		source = fopen(realname, "rb");
+-
+-		if (source == NULL) {
+-			statusline(ALERT, _("Error reading %s: %s"), realname, strerror(errno));
+-			goto cleanup_and_exit;
+-		}
+-
+-		tempname = safe_tempfile(&target);
+-
+-		if (tempname)
+-			verdict = copy_file(source, target, TRUE);
+-		else
+-			fclose(source);
+-
+-		if (verdict < 0) {
+-			statusline(ALERT, _("Error reading %s: %s"), realname, strerror(errno));
+-			unlink(tempname);
+-			goto cleanup_and_exit;
+-		} else if (verdict > 0) {
+-			statusline(ALERT, _("Error writing temp file: %s"), strerror(errno));
+-			unlink(tempname);
+-			goto cleanup_and_exit;
+-		}
+-	}
+-
+-	if (is_existing_file && S_ISFIFO(fileinfo.st_mode))
+-		statusbar(_("Writing to FIFO..."));
+-#endif /* !NANO_TINY */
+-
+-	/* When it's not a temporary file, this is where we open or create it.
+-	 * For an emergency file, access is restricted to just the owner. */
+-	if (thefile == NULL) {
+-		thefile = fopen(realname, "wb");
+-		if (thefile == NULL) {
+-			statusline(ALERT, _("Error writing %s: %s"), realname, strerror(errno));
+-			goto cleanup_and_exit;
+-		}
+-	}
+-
+-	if (normal)
+-		statusbar(_("Writing..."));
++	size_t lineswritten = 0, used = 0;
++	static char bytes[NANO_FILE_LIMIT64];
+@@ -1615,58 +1526,9 @@
+-	while (TRUE) {
+-		size_t data_len, wrote;
+-
+-		/* Decode LFs as the NULs that they are, before writing to disk. */
+-		data_len = recode_LF_to_NUL(line->data);
+-
+-		wrote = fwrite(line->data, 1, data_len, thefile);
+-
+-		/* Re-encode any embedded NULs as LFs. */
+-		recode_NUL_to_LF(line->data, data_len);
+-
+-		if (wrote < data_len) {
+-			statusline(ALERT, _("Error writing %s: %s"), realname, strerror(errno));
+-			fclose(thefile);
+-			goto cleanup_and_exit;
+-		}
+-
+-		/* If we've reached the last line of the buffer, don't write a newline
+-		 * character after it.  If this last line is empty, it means zero bytes
+-		 * are written for it, and we don't count it in the number of lines. */
+-		if (line->next == NULL) {
+-			if (line->data[0])
+-				lineswritten++;
+-			break;
+-		}
+-
+-		/* Write the newline (preceded with a carriage return for a DOS file). */
+-		if (
+-#ifndef NANO_TINY
+-			(openfile->fmt == DOS_FILE && putc('\r', thefile) == EOF) ||
+-#endif
+-											putc('\n', thefile) == EOF) {
+-			statusline(ALERT, _("Error writing %s: %s"), realname, strerror(errno));
+-			fclose(thefile);
+-			goto cleanup_and_exit;
+-		}
+-
+-		line = line->next;
+-		lineswritten++;
+-	}
+-
+-#ifndef NANO_TINY
+-	/* When prepending, append the temporary file to what we wrote above. */
+-	if (method == PREPEND) {
+-		FILE *source = fopen(tempname, "rb");
+-		int verdict = -5;
+-
+-		if (source)
+-			verdict = copy_file(source, thefile, FALSE);
+-
+-		if (verdict < 0) {
+-			statusline(ALERT, _("Error reading temp file: %s"), strerror(errno));
+-			fclose(thefile);
+-			goto cleanup_and_exit;
+-		} else if (verdict > 0) {
+-			statusline(ALERT, _("Error writing %s: %s"), realname, strerror(errno));
+-			fclose(thefile);
+-			goto cleanup_and_exit;
++	/* Serialize the same list just bounded above. Embedded newlines in
++	 * a line stand for NUL bytes. Never modify the editor's copy. */
++	for (linestruct *line = openfile->filetop; line != NULL; line = line->next) {
++		for (const char *p = line->data; *p; p++)
++			bytes[used++] = (*p == '\n' ? '\0' : *p);
++		if (line->next) {
++			if (openfile->fmt == DOS_FILE)
++				bytes[used++] = '\r';
++			bytes[used++] = '\n';
+@@ -1674,2 +1536,2 @@
+-
+-		unlink(tempname);
++		if (line->next || *line->data)
++			lineswritten++;
+@@ -1678,10 +1540 @@
+-	if (!is_existing_file || !S_ISFIFO(fileinfo.st_mode))
+-		/* Ensure the data has reached the disk before reporting it as written. */
+-		if (fflush(thefile) == EOF || fsync(fileno(thefile)) < 0) {
+-			statusline(ALERT, _("Error writing %s: %s"), realname, strerror(errno));
+-			fclose(thefile);
+-			goto cleanup_and_exit;
+-		}
+-#endif
+-
+-	if (fclose(thefile) == EOF) {
++	if (nano_overwrite64(realname, bytes, used) < 0) {
+@@ -1689,16 +1541,0 @@
+-
+-  cleanup_and_exit:
+-#ifndef NANO_TINY
+-		if (errno == ENOSPC && normal) {
+-			napms(3200); lastmessage = VACUUM;
+-			/* TRANSLATORS: This warns for data loss when the disk is full. */
+-			statusline(ALERT, _("File on disk has been truncated!"));
+-			napms(3200); lastmessage = VACUUM;
+-			/* TRANSLATORS: This is a suggestion to the user,
+-			 * where "resume" means resuming from suspension.
+-			 * Try to keep this at most 76 characters. */
+-			statusline(ALERT, _("Maybe ^T^Z, make room on disk, resume, then ^S^X"));
+-			stat_with_alloc(realname, &openfile->statinfo);
+-		}
+-#endif
+-		free(tempname);
+@@ -1759 +1595,0 @@
+-	if (normal)
+@@ -1762 +1597,0 @@
+-	free(tempname);
+--- a/src/nano.c
++++ b/src/nano.c
+@@ -1207 +1207,2 @@
+-	raw();
++	if (raw() == ERR)
++		die(_("Standard input is not a terminal\n"));
+@@ -1845,4 +1846 @@
+-	/* If setting the locale is successful and it uses UTF-8, we will
+-	 * need to use the multibyte functions for text processing. */
+-	if (setlocale(LC_ALL, "") && strcmp(nl_langinfo(CODESET), "UTF-8") == 0)
+-		using_utf8 = TRUE;
++	using_utf8 = TRUE;
+@@ -1864,0 +1863 @@
++	opterr = 0;
+@@ -2144 +2143 @@
+-	/* Mowkow delivers resize as a TTY event. */
++	set_up_sigwinch_handler();
+@@ -2147,0 +2147,2 @@
++	if (!isatty(STDIN_FILENO))
++		die(_("Standard input is not a terminal\n"));
+@@ -2432 +2433 @@
+-	/* Mowkow has no POSIX signal delivery. */
++	/* Keep the default actions for hangup and termination. */
+--- a/src/utils.c
++++ b/src/utils.c
+@@ -219,49 +219,3 @@
+-	if (ISSET(USE_REGEXP)) {
+-		if (ISSET(BACKWARDS_SEARCH)) {
+-			size_t last_find, ceiling, far_end;
+-			size_t floor = 0, next_rung = 0;
+-				/* The start of the search range, and the next start. */
+-
+-			if (regexec(&search_regexp, haystack, 1, regmatches, 0) != 0)
+-				return NULL;
+-
+-			far_end = strlen(haystack);
+-			ceiling = start - haystack;
+-			last_find = regmatches[0].rm_so;
+-
+-			/* A result beyond the search range also means: no match. */
+-			if (last_find > ceiling)
+-				return NULL;
+-
+-			/* Move the start-of-range forward until there is no more match;
+-			 * then the last match found is the first match backwards. */
+-			while (regmatches[0].rm_so <= ceiling) {
+-				floor = next_rung;
+-				last_find = regmatches[0].rm_so;
+-				/* If this is the last possible match, don't try to advance. */
+-				if (last_find == ceiling)
+-					break;
+-				next_rung = step_right(haystack, last_find);
+-				regmatches[0].rm_so = next_rung;
+-				regmatches[0].rm_eo = far_end;
+-				if (regexec(&search_regexp, haystack, 1, regmatches, REG_STARTEND) != 0)
+-					break;
+-			}
+-
+-			/* Find the last match again, to get possible submatches. */
+-			regmatches[0].rm_so = floor;
+-			regmatches[0].rm_eo = far_end;
+-			if (regexec(&search_regexp, haystack, 10, regmatches, REG_STARTEND) != 0)
+-				return NULL;
+-
+-			return haystack + regmatches[0].rm_so;
+-		}
+-
+-		/* Do a forward regex search from the starting point. */
+-		regmatches[0].rm_so = start - haystack;
+-		regmatches[0].rm_eo = strlen(haystack);
+-		if (regexec(&search_regexp, haystack, 10, regmatches, REG_STARTEND) != 0)
+-			return NULL;
+-		else
+-			return haystack + regmatches[0].rm_so;
+-	}
++	/* The port rejects regular expressions at the command and prompt. */
++	if (ISSET(USE_REGEXP))
++		return NULL;
+--- a/src/winio.c
++++ b/src/winio.c
+@@ -1907 +1907 @@
+-		charwidth = wcwidth(wc);
++		charwidth = nano_wcwidth64(wc);

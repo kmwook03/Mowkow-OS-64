@@ -68,7 +68,7 @@ $(eval $(call UNIX64_BIN_RULES,aarch64,A64_CC,-mgeneral-regs-only))
 unix64-bin : $(foreach a,x86_64 aarch64,$(UNIX64_BIN_NAMES:%=$(UNIX64_BUILD)/$(a)/bin/%.elf))
 
 # What the x86_64 image's ext2 root starts with, besides empty directories.
-ROOTFS64 = $(BUILD64_DIR)/rootfs
+ROOTFS64 = $(BUILD64_DIR)/rootfs$(if $(filter 1,$(UNIX64_NANO)),-nano)
 # Modes go into the image, so they do not depend on the builder's umask. The
 # image builder gives /home/NAME to NAME.
 ROOTFS64_FILES = $(addprefix $(ROOTFS64)/bin/,init sh $(UNIX64_TOOL_NAMES) \
@@ -123,6 +123,7 @@ test64-unix-libc-ahci : $(IMG64_FILE) unix64-sdk
 		$(if $(UNIX64_A64_LIBC_SYSROOT),--aarch64-sysroot "$(UNIX64_A64_LIBC_SYSROOT)") \
 		$(if $(UNIX_LIBC_LOG64),--log "$(UNIX_LIBC_LOG64)")
 include 64bit/mk/unix_python.mk
+include 64bit/mk/unix_nano.mk
 
 MOWKOW64_LIB = $(ROOTFS64)/lib/mowkow
 MOWKOW64_MODULES = $(addprefix $(MOWKOW64_LIB)/,_compat.py _data.py _error.py _eval.py \
