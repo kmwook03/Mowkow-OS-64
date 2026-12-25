@@ -75,7 +75,6 @@ void console64_post_key(struct CONSOLE64 *con, uint16_t key);
 void console64_input_queue_init(struct CONSOLE64 *con);
 int console64_post_input_key(struct CONSOLE64 *con, uint16_t key);
 int console64_drain_input(struct CONSOLE64 *con);
-void console64_repl_set_active(int active);
 
 /* Mark close and wake input. ELF execution stops at its next user return;
    kernel work unwinds before the console parks and the main task reaps it. */
@@ -85,10 +84,6 @@ int console64_close_requested(const struct CONSOLE64 *con);
 
 /* Main task, outside GUI guards: retry process cleanup, then retire parked GUI. */
 void console64_reap_closed(void);
-int console64_repl_getchar(void);
-/* 명령줄 편집기(한글 조합 포함)로 한 줄을 읽는다. 바이트 수, Ctrl-C/닫기는 -1,
-   Ctrl-D면 -2. 부르기 전에 input_line을 가리키는 인자는 복사해 두어야 한다. */
-int64_t console64_read_line(char *dst, uint64_t max);
 #define CONSOLE64_LINE_MAX 1024
 
 #endif

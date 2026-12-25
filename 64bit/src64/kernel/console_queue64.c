@@ -1,4 +1,4 @@
-/* Console key FIFO, event waits and raw/REPL transport. */
+/* Console key FIFO, event waits and raw transport. */
 #include "console_internal64.h"
 #include <arch/platform64.h>
 #include <keyboard64.h>
@@ -44,28 +44,6 @@ uint16_t console_wait_key64(struct CONSOLE64 *con)
 			return key;
 		}
 	}
-}
-
-void console_repl_push64(struct CONSOLE64 *con, char c)
-{
-	uint32_t next;
-
-	next = (con->repl_queue_tail + 1) % CONSOLE64_REPL_QUEUE_SIZE;
-	if (next == con->repl_queue_head) {
-		return;
-	}
-	con->repl_queue[con->repl_queue_tail] = c;
-	con->repl_queue_tail = next;
-}
-
-int console_repl_pop64(struct CONSOLE64 *con, char *out)
-{
-	if (con->repl_queue_head == con->repl_queue_tail) {
-		return 0;
-	}
-	*out = con->repl_queue[con->repl_queue_head];
-	con->repl_queue_head = (con->repl_queue_head + 1) % CONSOLE64_REPL_QUEUE_SIZE;
-	return 1;
 }
 
 void console_raw_push64(struct CONSOLE64 *con, unsigned int kind, unsigned int payload)
@@ -145,16 +123,4 @@ int console64_drain_input(struct CONSOLE64 *con)
 		}
 	}
 	return count;
-}
-
-void console64_repl_set_active(int active)
-{
-	/* REPL을 켜는 건 MicroPython을 돌리는 그 콘솔이다. console_active로
-	   두면 콘솔 1에서 py를 띄웠는데 콘솔 0이 REPL 모드가 된다. */
-	struct CONSOLE64 *con = console_self64();
-
-	console_cursor_wait64(con, 0);
-	con->repl_active = active;
-	con->repl_queue_head = 0;
-	con->repl_queue_tail = 0;
 }

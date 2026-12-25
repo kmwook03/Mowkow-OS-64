@@ -434,8 +434,6 @@ int main(void)
 	char line[16];
 	uint64_t event;
 	static const uint16_t hangul[] = { 0x13, 0x25, 0x1c };
-	static const uint16_t ctrl_c[] = { 0x1d, 0x2e, 0x9d };
-	static const uint16_t ctrl_d[] = { 0x1d, 0x20, 0x9d };
 	static const uint16_t ascii[] = { 0x1e, 0x30, 0x0e, 0x2e, 0x1c };
 
 	for (int i = 0; i < CONSOLE64_MAX; i++) {
@@ -491,21 +489,8 @@ int main(void)
 	assert(strcmp(path64, "py") == 0);
 	assert(strcmp(argv64, "머꼬 hello.mk") == 0 && owner64 == boot);
 	force_status64 = 0;
-	post64(boot, hangul, sizeof(hangul) / sizeof(hangul[0]));
-	assert(console64_read_line(line, sizeof(line)) == 3 && memcmp(line, "가", 3) == 0);
-	post64(boot, ctrl_c, sizeof(ctrl_c) / sizeof(ctrl_c[0]));
-	assert(console64_read_line(line, sizeof(line)) == -1);
-	post64(boot, ctrl_d, sizeof(ctrl_d) / sizeof(ctrl_d[0]));
-	assert(console64_read_line(line, sizeof(line)) == -2);
 	post64(boot, ascii, sizeof(ascii) / sizeof(ascii[0]));
 	assert(console64_read(line, sizeof(line)) == 3 && memcmp(line, "ac\n", 3) == 0);
-	boot->lang_hangul = 0;
-	console64_repl_set_active(1);
-	post64(boot, ascii, 3);
-	assert(console64_repl_getchar() == 'a');
-	assert(console64_repl_getchar() == 'b');
-	assert(console64_repl_getchar() == '\b');
-	console64_repl_set_active(0);
 	boot->lang_hangul = 1;
 	console64_set_raw(1);
 	post64(boot, hangul, sizeof(hangul) / sizeof(hangul[0]));
@@ -580,6 +565,6 @@ int main(void)
 	assert(strstr(serial64, "hello.elf") == NULL); /* argv stays out of normal output */
 	assert(strstr(serial64, "전체화면은") != NULL);
 #endif
-	puts("Console modules: dispatch, readline/IME, raw/REPL, task routing and lifecycle: PASS");
+	puts("Console modules: dispatch, cooked/IME, raw, task routing and lifecycle: PASS");
 	return 0;
 }
