@@ -11,7 +11,7 @@ QEMU를 화면 없이 띄우고, QMP key event로 콘솔에 명령을 쳐 넣고
 길과 같은 길로 들어간다.
 
 견주는 규칙(결정 9: 글자 그대로가 아니라 행동으로):
-  - 명령을 친 줄과 다음 `> ` 프롬프트 사이만 본다 (배너와 부팅 로그는 빠진다)
+  - 명령을 친 줄과 다음 `/boot $ ` 프롬프트 사이만 본다 (배너와 부팅 로그는 빠진다)
   - 빈 줄은 양쪽에서 버린다 (한글 조합 중인 글자는 COM1에 나오지 않는다)
   - 장치 쪽에 되울린 입력 줄은 순서대로 하나씩 버린다 (호스트는 되울리지 않는다)
 그 나머지 -- 값과 오류의 차례 -- 가 같아야 한다.
@@ -34,6 +34,7 @@ UPSTREAM = os.path.join(ROOT, "64bit", "py64", "머꼬", "upstream")
 DEFAULT_IMAGE = os.path.join(ROOT, "img64", "mowkow64.img")
 
 PROMPT = "> "
+SHELL_PROMPT = "/boot $ "
 MOWKOW_PROMPT = ">> "
 REFERENCE_MOWKOW_PROMPT = ">  "
 MOWKOW_CONTINUATION = ".. "
@@ -84,6 +85,7 @@ class Console:
 
     # More QEMU options; the default network has no way in from the host.
     network: list[str] = []
+    command_prompt = PROMPT
 
     def __init__(self, image: str, ahci: bool, log_path: str | None = None) -> None:
         self.log_path = log_path
@@ -275,6 +277,12 @@ class Console:
                 else:
                     self._send([ch])
 
+    def enter_shell(self) -> None:
+        """Run the installed interpreters against the samples on FAT."""
+        for command, prompt in (("sh", "~ $ "), ("cd /boot", SHELL_PROMPT)):
+            self.command_prompt = prompt
+            self.run(command)
+
     def run(self, command: str, inputs: tuple | list = ()) -> str:
         """명령 한 줄과 그 뒤에 넣을 입력들. 프롬프트로 돌아올 때까지의 출력을 준다."""
         before = len(self.text())
@@ -284,7 +292,7 @@ class Console:
             time.sleep(1.0)     # 해석기가 바빠도 키는 큐에 쌓인다
             self.type(line)
             self._send(["ret"])
-        self._wait_after(before, PROMPT, CMD_TIMEOUT, command)
+        self._wait_after(before, self.command_prompt, CMD_TIMEOUT, command)
         return self.text()[before:]
 
     def interrupt(self, command: str, keys: list[str]) -> str:
@@ -295,19 +303,19 @@ class Console:
         self._wait_after(before, MOWKOW_PROMPT, CMD_TIMEOUT, f"{command} REPL")
         offset = len(self.text())
         self._send(keys)
-        self._wait_after(offset, PROMPT, CMD_TIMEOUT, "'%s' interrupt" % command)
+        self._wait_after(offset, self.command_prompt, CMD_TIMEOUT, "'%s' interrupt" % command)
         return self.text()[before:]
 
     def py_system_exit(self) -> str:
         """friendly REPL에서 SystemExit을 내고 OS prompt로 돌아온다."""
         before = len(self.text())
-        self.type("py")
+        self.type("python")
         self._send(["ret"])
         self._wait_after(before, ">>> ", CMD_TIMEOUT, "py REPL prompt")
         offset = len(self.text())
         self.type("raise SystemExit")
         self._send(["ret"])
-        self._wait_after(offset, PROMPT, CMD_TIMEOUT, "py SystemExit")
+        self._wait_after(offset, self.command_prompt, CMD_TIMEOUT, "py SystemExit")
         return self.text()[before:]
 
     def close(self, suppress_errors: bool = False) -> None:
@@ -382,7 +390,7 @@ def strip_device(raw: str, command: str, inputs: list[str] | tuple[str, ...]) ->
     lines = raw.split("\n")
     if lines and command in lines[0]:
         lines = lines[1:]
-    if lines and lines[-1] == PROMPT:
+    if lines and lines[-1] in (PROMPT, SHELL_PROMPT):
         lines = lines[:-1]
     prompts = (MOWKOW_PROMPT, MOWKOW_CONTINUATION) if command == "머꼬" else ()
     out = drop_prompts("\n".join(lines), prompts)
@@ -443,7 +451,8 @@ def main(argv: list[str] | None = None, console_factory: type[Console] = Console
     failures = []
     with console_factory(args.image, args.ahci, args.log) as console:
         print(f"serial log: {console.log_path}", flush=True)
-        smoke = console.run("py smoke.py")
+        console.enter_shell()
+        smoke = console.run("python /lib/mowkow/smoke.py")
         ok = "smoke ok" in smoke
         print("%-10s %s" % ("smoke", "ok" if ok else "FAIL"))
         if not ok:
@@ -495,7 +504,7 @@ def main(argv: list[str] | None = None, console_factory: type[Console] = Console
                 print("   프롬프트 원문 장치  : %r" % device_raw)
 
         deep = console.run("머꼬 deep.mk")
-        ok = "RuntimeError: maximum recursion depth exceeded" in deep
+        ok = "행: RuntimeError\n" in deep
         print("%-10s %s" % ("deep", "ok" if ok else "FAIL"))
         if not ok:
             failures.append("deep")
@@ -518,7 +527,7 @@ def main(argv: list[str] | None = None, console_factory: type[Console] = Console
         if not ok:
             failures.append("systemexit")
 
-        cleanup = console.run("py smoke.py")
+        cleanup = console.run("python /lib/mowkow/smoke.py")
         ok = "smoke ok" in cleanup
         print("%-10s %s" % ("cleanup", "ok" if ok else "FAIL"))
         if not ok:

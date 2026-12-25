@@ -101,3 +101,8 @@ def main() -> None:
         eval_print_loop(env)
     else:
         load_file(env, path)
+
+
+if __name__ == "__main__":
+    LIBRARY = "/lib/mowkow/library_kor.scm"
+    main()

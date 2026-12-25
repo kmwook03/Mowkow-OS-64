@@ -153,6 +153,39 @@ class ShellConsole(ProcessConsole):
             self.ready(self.press("ctrl-d"), "closing a Python session")
             self.leave()
 
+    def mowkow(self) -> None:
+        self.expect("echo 6 | 머꼬 계산.mk > 답 ; echo $? ; cat 답", "0\n11\n")
+        self.expect("mowkow 없는파일 2> 오류 ; echo $?", "1\n")
+        self.wait_seen(self.begin("머꼬"), ">> ", 20)
+        self.wait_seen(self.begin("(정의 값 37)"), ">> ", 10)
+        self.wait_seen(self.begin("(+ 값 1)"), "38\n>> ", 10)
+        self.ready(self.press("ctrl-d"), "leaving Mowkow")
+        self.wait_seen(self.begin("mowkow"), ">> ", 20)
+        self.wait_seen(self.begin("값"), "이름 '값'을(를) 찾을 수 없습니다.", 10)
+        self.ready(self.press("ctrl-c"), "interrupting Mowkow")
+        self.expect("echo $?", "130\n")
+
+    def mowkow_windows(self) -> None:
+        self.setup_windows()
+        for index in (1, 2, 3):
+            self.focus(index)
+            self.enter()
+            if index == 3:
+                self.wait_seen(self.begin("python"), ">>> ", 20)
+                self.wait_seen(self.begin("n=42"), ">>> ", 10)
+            else:
+                self.wait_seen(self.begin("머꼬"), ">> ", 20)
+                self.wait_seen(self.begin(f"(정의 값 {index})"), ">> ", 10)
+            self.modes[index] = self.hangul
+        for index in (1, 2, 3):
+            self.focus(index)
+            if index == 3:
+                self.wait_seen(self.begin("n"), "42\n>>> ", 10)
+            else:
+                self.wait_seen(self.begin("(+ 값 2)"), f"{index + 2}\n>> ", 10)
+            self.ready(self.press("ctrl-d"), "closing an interpreter")
+            self.leave()
+
     def interrupts(self) -> None:
         """Ctrl-C on a read, on a pipe and at the prompt; Ctrl-Z, fg, bg, jobs."""
         for command in ("cat", "sleep 100 | cat | wc", "cat | sleep 100"):
@@ -346,6 +379,7 @@ class ShellConsole(ProcessConsole):
 
 
 PARTS = {
+    "mowkow": (ShellConsole.mowkow, ShellConsole.leave, ShellConsole.mowkow_windows),
     "python": (ShellConsole.python, ShellConsole.leave, ShellConsole.python_windows),
     "commands": (ShellConsole.commands, ShellConsole.korean, ShellConsole.directories),
     "jobs": (ShellConsole.interrupts, ShellConsole.hasty, ShellConsole.recovery),
@@ -380,6 +414,8 @@ def run(part: str, ahci: bool, log: str) -> None:
     with tempfile.TemporaryDirectory(prefix="shell-regression64-") as temporary:
         lines = "하나 둘셋넷\n".encode() * 4000
         files = {"home/hangul.txt": lines, **(ACCOUNTS if part == "users" else {})}
+        if part == "mowkow":
+            files["home/계산.mk"] = "(쓰기 (+ (읽기) 5))\n".encode()
         if part == "python":
             files["home/시험.py"] = (
                 "import sys, gc, helper, time\n"
