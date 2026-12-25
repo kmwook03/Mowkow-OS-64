@@ -68,7 +68,7 @@ $(eval $(call UNIX64_BIN_RULES,aarch64,A64_CC,-mgeneral-regs-only))
 unix64-bin : $(foreach a,x86_64 aarch64,$(UNIX64_BIN_NAMES:%=$(UNIX64_BUILD)/$(a)/bin/%.elf))
 
 # What the x86_64 image's ext2 root starts with, besides empty directories.
-ROOTFS64 = $(BUILD64_DIR)/rootfs$(if $(filter 1,$(UNIX64_NANO)),-nano)
+ROOTFS64 = $(BUILD64_DIR)/rootfs$(UNIX64_IMAGE_SUFFIX)
 # Modes go into the image, so they do not depend on the builder's umask. The
 # image builder gives /home/NAME to NAME.
 ROOTFS64_FILES = $(addprefix $(ROOTFS64)/bin/,init sh $(UNIX64_TOOL_NAMES) \

@@ -1,0 +1,59 @@
+/* Single-process entry for the selected BusyBox applets. */
+#include "libbb.h"
+
+int head_main(int argc, char **argv);
+int tail_main(int argc, char **argv);
+
+struct applet64 {
+	const char *name;
+	const char *korean;
+	const char *usage;
+	int (*run)(int argc, char **argv);
+};
+
+static const struct applet64 commands[] = {
+	{ "head", "앞줄", "[-qv] [-n 줄수 | -c 바이트수] [파일...]", head_main },
+	{ "tail", "뒷줄", "[-f] [-n 줄수 | -c 바이트수] [파일...]", tail_main },
+};
+
+const char *applet_name;
+static const char *usage64;
+
+/* libbb's getopt32 counts its argv independently of the entry argc. */
+unsigned FAST_FUNC string_array_len(char **argv)
+{
+	unsigned count = 0;
+
+	while (argv[count]) { count++; }
+	return count;
+}
+
+void FAST_FUNC bb_show_usage(void)
+{
+	fprintf(stderr, "사용법: %s %s\n", applet_name, usage64);
+	exit(1);
+}
+
+int main(int argc, char **argv)
+{
+	if (argc < 1) { return 1; }
+	const char *slash = strrchr(argv[0], '/');
+
+	applet_name = slash ? slash + 1 : argv[0];
+	opterr = 0;
+	for (size_t i = 0; i < ARRAY_SIZE(commands); i++) {
+		const struct applet64 *cmd = &commands[i];
+
+		if (strcmp(applet_name, cmd->name) && strcmp(applet_name, cmd->korean)) {
+			continue;
+		}
+		usage64 = cmd->usage;
+		if (argc == 2 && !strcmp(argv[1], "--help")) {
+			printf("사용법: %s %s\n", applet_name, usage64);
+			return 0;
+		}
+		return cmd->run(argc, argv);
+	}
+	fprintf(stderr, "%s: 지원하지 않는 명령입니다\n", applet_name);
+	return 1;
+}
