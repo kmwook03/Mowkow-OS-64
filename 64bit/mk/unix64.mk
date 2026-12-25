@@ -122,3 +122,4 @@ test64-unix-libc-ahci : $(IMG64_FILE) unix64-sdk
 		--sysroot "$(UNIX64_LIBC_SYSROOT)" \
 		$(if $(UNIX64_A64_LIBC_SYSROOT),--aarch64-sysroot "$(UNIX64_A64_LIBC_SYSROOT)") \
 		$(if $(UNIX_LIBC_LOG64),--log "$(UNIX_LIBC_LOG64)")
+include 64bit/mk/unix_python.mk

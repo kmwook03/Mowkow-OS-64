@@ -18,6 +18,7 @@ void __mlibc_entry(uintptr_t *stack, int (*start)(int, char **, char **))
 	quit(start((int) stack[0], argv, argv + stack[0] + 1));
 }
 
+#ifndef UNIX64_KSTRING
 void *memset(void *output, int value, size_t size)
 {
 	for (size_t i = 0; i < size; i++) { ((char *) output)[i] = (char) value; }
@@ -29,6 +30,8 @@ void *memcpy(void *output, const void *input, size_t size)
 	for (size_t i = 0; i < size; i++) { ((char *) output)[i] = ((const char *) input)[i]; }
 	return output;
 }
+
+#endif
 
 int64_t call(uint64_t number, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
 {
