@@ -117,6 +117,42 @@ class ShellConsole(ProcessConsole):
         self.cwd = "~"
         self.expect("cd", "")
 
+    def python(self) -> None:
+        self.expect("python -c 'print(1+2)'", "3\n")
+        self.expect("출력 한글 | 파이썬 시험.py 값 > 결과 ; 읽기 결과", "내용 한글 값\n")
+        self.expect("echo 'print(42)' | python | wc", "1 1 3\n")
+        self.expect("python -c 'import sys; sys.exit(17)' ; echo $?", "17\n")
+        self.expect("python -c 'print(missing)' 2> 오류 ; echo $? ; cat 오류",
+                    "1\n파이썬: NameError\n")
+        self.expect("python -c 'import sys; print(42,file=sys.stderr)' 2> err ; cat err", "42\n")
+        before = self.begin("python -c 'while True: pass'")
+        self.ready(self.press("ctrl-c", 1), "Ctrl-C during a loop")
+        self.expect("echo $?", "130\n")
+        for command, expression in (("파이썬", "n=37"), ("python", "n=4")):
+            before = self.begin(command)
+            self.wait_seen(before, ">>> ", 20)
+            if command == "python":
+                self.wait_seen(self.begin("n"), "NameError\n>>> ", 10)
+            self.wait_seen(self.begin(expression), ">>> ", 10)
+            result = "38" if command == "파이썬" else "5"
+            self.wait_seen(self.begin("n+1"), f"{result}\n>>> ", 10)
+            self.wait_seen(self.begin("print('한글')"), "한글\n>>> ", 10)
+            self.ready(self.press("ctrl-d"), "leaving Python")
+
+    def python_windows(self) -> None:
+        self.setup_windows()
+        for index in (1, 2):
+            self.focus(index)
+            self.enter()
+            self.wait_seen(self.begin("python"), ">>> ", 20)
+            self.wait_seen(self.begin(f"n={index}"), ">>> ", 10)
+            self.modes[index] = self.hangul
+        for index in (1, 2):
+            self.focus(index)
+            self.wait_seen(self.begin("n+3"), f"{index + 3}\n>>> ", 10)
+            self.ready(self.press("ctrl-d"), "closing a Python session")
+            self.leave()
+
     def interrupts(self) -> None:
         """Ctrl-C on a read, on a pipe and at the prompt; Ctrl-Z, fg, bg, jobs."""
         for command in ("cat", "sleep 100 | cat | wc", "cat | sleep 100"):
@@ -310,6 +346,7 @@ class ShellConsole(ProcessConsole):
 
 
 PARTS = {
+    "python": (ShellConsole.python, ShellConsole.leave, ShellConsole.python_windows),
     "commands": (ShellConsole.commands, ShellConsole.korean, ShellConsole.directories),
     "jobs": (ShellConsole.interrupts, ShellConsole.hasty, ShellConsole.recovery),
     "windows": (ShellConsole.pseudoterminal, ShellConsole.leave, ShellConsole.crashes,
@@ -343,6 +380,26 @@ def run(part: str, ahci: bool, log: str) -> None:
     with tempfile.TemporaryDirectory(prefix="shell-regression64-") as temporary:
         lines = "하나 둘셋넷\n".encode() * 4000
         files = {"home/hangul.txt": lines, **(ACCOUNTS if part == "users" else {})}
+        if part == "python":
+            files["home/시험.py"] = (
+                "import sys, gc, helper, time\n"
+                "start = time.ticks_ms()\n"
+                "time.sleep_ms(20)\n"
+                "assert time.ticks_ms() >= start + 20\n"
+                "assert time.time() > 0\n"
+                "with open('바이트', 'wb') as b:\n"
+                "    b.write(b'abc')\n"
+                "with open('바이트', 'rb') as b:\n"
+                "    b.seek(1)\n"
+                "    assert b.tell() == 1 and b.read() == b'bc'\n"
+                "with open('글', 'w') as f:\n"
+                "    f.write(helper.message + ' ' + input())\n"
+                "for i in range(60):\n"
+                "    f = open('글')\n"
+                "    gc.collect()\n"
+                "print(f.read(), sys.argv[1])\n"
+            ).encode()
+            files["home/helper.py"] = "message = '내용'\n".encode()
         image = build_image(Path(temporary), "unix_tty_probe64.c", files)
         with ShellConsole(str(image), ahci, log) as console:
             console._ready_input()

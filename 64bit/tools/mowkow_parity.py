@@ -58,7 +58,7 @@ JAMO_KEYS = {
     "ㄳ": "rt", "ㄵ": "sw", "ㄶ": "sg", "ㄺ": "fr", "ㄻ": "fa", "ㄼ": "fq",
     "ㄽ": "ft", "ㄾ": "fx", "ㄿ": "fv", "ㅀ": "fg", "ㅄ": "qt",
 }
-SHIFTED = {"~": "shift-grave_accent",
+SHIFTED = {"~": "shift-grave_accent", ":": "shift-semicolon",
            "(": "shift-9", ")": "shift-0", "+": "shift-equal", "*": "shift-8",
            "?": "shift-slash", "!": "shift-1", "_": "shift-minus",
            '"': "shift-apostrophe", "<": "shift-comma", ">": "shift-dot",
