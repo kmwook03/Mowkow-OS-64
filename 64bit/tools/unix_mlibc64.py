@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import shutil
 
-from unix_libc_probe64 import INPUTS, run, unpack
+from unix_libc_probe64 import run, unpack
 
 ROOT = Path(__file__).resolve().parents[2]
 PORT = ROOT / "64bit/unix64/mlibc"
@@ -20,7 +20,7 @@ def build(archives: Path, work: Path, architecture: str, jobs: int, sdk: Path) -
         if not (sdk / required).is_file():
             raise FileNotFoundError(f"build unix64-sdk first: {sdk / required}")
     work.mkdir(parents=True, exist_ok=False)
-    manifest = json.loads((INPUTS / "sources.json").read_text())
+    manifest = json.loads((PORT / "sources.json").read_text())
     source = work / "source"
     unpack(archives / "mlibc.tar.gz", source, manifest["mlibc"]["sha256"])
     for name, details in manifest.items():
@@ -61,10 +61,10 @@ def build(archives: Path, work: Path, architecture: str, jobs: int, sdk: Path) -
     env = dict(os.environ, LC_ALL="C")
     for tool in (f"{prefix}-gcc", f"{prefix}-g++", "meson", "ninja"):
         run([tool, "--version"], work, env)
-    run(["patch", "--batch", "--fuzz=0", "-p1", "-d", str(source), "-i",
-         str(INPUTS / "0001-puts-newline-result.patch")], work, env)
-    run(["patch", "--batch", "--fuzz=0", "-p1", "-d", str(source), "-i",
-         str(PORT / "0001-bare-metal-fast-types.patch")], work, env)
+    for patch in ("0000-puts-newline-result.patch",
+                  "0001-bare-metal-fast-types.patch"):
+        run(["patch", "--batch", "--fuzz=0", "-p1", "-d", str(source), "-i",
+             str(PORT / patch)], work, env)
     output = work / "build"
     run(["meson", "setup", str(output), str(source), "--cross-file", str(cross),
          "--prefix=/usr", "--libdir=lib", "--wrap-mode=nodownload",
