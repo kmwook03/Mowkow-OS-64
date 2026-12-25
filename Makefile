@@ -6,12 +6,8 @@
 #
 #   common/mk/config.mk    디렉터리, 도구, 컴파일 옵션 (공통)
 #   32bit/mk/x86.mk        32비트 트리: 32bit/src, 32bit/app -> img/haribote.img
-#   64bit/mk/micropython.mk 커널에 넣는 MicroPython
+#   64bit/mk/micropython.mk 사용자 MicroPython 소스 목록
 #   64bit/mk/x86_64.mk     64비트 트리: 64bit/src64, 64bit/app64 -> img64/mowkow64.img
-#
-# include 순서에는 이유가 있다. mk/x86_64.mk의 커널 링크 규칙이 읽히는
-# 시점에 MPY_* 오브젝트 목록이 이미 있어야 하므로, 64bit/mk/micropython.mk를
-# 먼저 읽는다.
 #
 # 무엇을 만들 수 있는지는 `make help`.
 # ===========================================================================

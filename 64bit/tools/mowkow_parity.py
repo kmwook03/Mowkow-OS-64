@@ -288,8 +288,10 @@ class Console:
         before = len(self.text())
         self.type(command)
         self._send(["ret"])
+        if command == "머꼬" and inputs:
+            self._wait_after(before, MOWKOW_PROMPT, CMD_TIMEOUT, "머꼬 시작")
         for line in inputs:
-            time.sleep(1.0)     # 해석기가 바빠도 키는 큐에 쌓인다
+            time.sleep(1.0)
             self.type(line)
             self._send(["ret"])
         self._wait_after(before, self.command_prompt, CMD_TIMEOUT, command)

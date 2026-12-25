@@ -6,8 +6,6 @@
 #
 # 목표:  make x86_64 / make run64 / make run64-ahci / make clean64
 #
-# 커널에 링크할 MicroPython 오브젝트 목록(MPY_*)은 64bit/mk/micropython.mk에서
-# 온다. 규칙을 읽는 시점에 그 변수들이 있어야 하므로 include 순서가 중요하다.
 # ---------------------------------------------------------------------------
 
 # -- FAT32 배치 --
@@ -48,8 +46,7 @@ KERNEL64_ASM_SRCS = $(wildcard $(SRC64_DIR)/kernel/*.asm)
 KERNEL64_C_OBJS = $(patsubst $(SRC64_DIR)/%.c, $(BUILD64_DIR)/%.o, $(KERNEL64_C_SRCS))
 KERNEL64_ASM_OBJS = $(patsubst $(SRC64_DIR)/kernel/%.asm, $(BUILD64_DIR)/kernel/%.o, $(KERNEL64_ASM_SRCS))
 
-KERNEL64_OBJS = $(KERNEL64_ASM_OBJS) $(KERNEL64_C_OBJS) $(MPY_OBJS) $(MPY_PORT_OBJS) $(MPY_SHARED_OBJS) \
-	$(LWIP_OBJS)
+KERNEL64_OBJS = $(KERNEL64_ASM_OBJS) $(KERNEL64_C_OBJS) $(LWIP_OBJS)
 
 KERNEL64_ELF = $(BUILD64_DIR)/kernel/kernel64.elf
 KERNEL64_BIN = $(BUILD64_DIR)/kernel/kernel64.bin
@@ -64,7 +61,7 @@ IMG64_FILE = $(IMG64_DIR)/mowkow64.img
 PY64_FILES = $(wildcard $(PY64_DIR)/*.PY) $(wildcard $(PY64_DIR)/*.SCM) \
 	$(wildcard $(PY64_DIR)/*.py) $(wildcard $(PY64_DIR)/*.scm) \
 	$(wildcard $(PY64_DIR)/머꼬/*.py) $(wildcard $(PY64_DIR)/머꼬/*.scm) \
-	$(wildcard $(PY64_DIR)/머꼬/*.mk)
+	$(wildcard $(PY64_DIR)/머꼬/*.mk) 64bit/unix64/python/mowio.py
 
 APP64_TARGETS = $(foreach app, $(APP64_NAMES), $(BUILD64_DIR)/app/$(app)/$(app).elf)
 APP64_CRT_OBJS = $(BUILD64_DIR)/app/crt/crt0.o \

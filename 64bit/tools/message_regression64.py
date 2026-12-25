@@ -36,6 +36,10 @@ def require(raw: str, expected: str) -> None:
 
 def check(image: str, ahci: bool, log: str, os_only: bool = False) -> None:
     with MessageConsole64(image, ahci, log) as console:
+        if not os_only:
+            require(console.run("py smoke.py"), "smoke ok\n종료 코드: 0\n")
+            require(console.run("파이썬 float_smoke.py"), "float smoke ok\n종료 코드: 0\n")
+            require(console.run("머꼬 hello.mk"), "(안녕, 머꼬?)\n종료 코드: 0\n")
         for korean in (True, False):
             for command, expected in (
                     ("help", "명령: help"),
@@ -57,13 +61,11 @@ def check(image: str, ahci: bool, log: str, os_only: bool = False) -> None:
             console._send(["ret"])
             console._wait_after(before, MOWKOW_PROMPT, CMD_TIMEOUT, "Mowkow start")
             for source, expected in (
-                    ("없는이름", "오류: 이름 '없는이름'을(를) 찾을 수 없습니다." if korean
-                     else "error: name '없는이름' is not defined"),
-                    ('(+ "한글" 1)', "오류: 함수 <내장함수 '+'>: 타입 오류입니다." if korean
-                     else "error: function <builtin function '+'>: type error"),
-                    (")", "구문 오류: ')'" if korean else "syntax error: ')'"),
+                    ("없는이름", "오류: 이름 '없는이름'을(를) 찾을 수 없습니다."),
+                    ('(+ "한글" 1)', "오류: 함수 <내장함수 '+'>: 타입 오류입니다."),
+                    (")", "구문 오류: ')'"),
                     ('"invalid syntax"', '\n"invalid syntax"\n'),
-                    ('"abc', "오류: 토큰" if korean else "error: lexical error near token")):
+                    ('"abc', "오류: 토큰")):
                 require(console.expression(source, korean), expected)
             before = len(console.text())
             console._send(["ret"])
