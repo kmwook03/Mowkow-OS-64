@@ -74,30 +74,6 @@ $(eval $(call UNIX64_BIN_RULES,aarch64,A64_CC,-mgeneral-regs-only))
 .PHONY : unix64-bin
 unix64-bin : $(foreach a,x86_64 aarch64,$(UNIX64_BIN_NAMES:%=$(UNIX64_BUILD)/$(a)/bin/%.elf))
 
-# What the x86_64 image's ext2 root starts with, besides empty directories.
-ROOTFS64 = $(BUILD64_DIR)/rootfs$(UNIX64_IMAGE_SUFFIX)
-# Modes go into the image, so they do not depend on the builder's umask. The
-# image builder gives /home/NAME to NAME.
-ROOTFS64_FILES = $(addprefix $(ROOTFS64)/bin/,$(UNIX64_INIT_NAMES) $(UNIX64_TOOL_NAMES) \
-	$(UNIX64_LOGIN_NAMES)) $(addprefix $(ROOTFS64)/etc/,passwd group shadow \
-	hosts resolv.conf services)
-$(addprefix $(ROOTFS64)/bin/,$(UNIX64_INIT_NAMES)) : $(ROOTFS64)/bin/% : $(UNIX64_BUILD)/x86_64/bin/%.elf
-	install -D -m 0755 $< $@
-$(addprefix $(ROOTFS64)/bin/,$(UNIX64_TOOL_NAMES)) : $(UNIX64_BUILD)/x86_64/bin/tools.elf
-	install -D -m 0755 $< $@
-$(addprefix $(ROOTFS64)/bin/,$(UNIX64_LOGIN_NAMES)) : $(UNIX64_BUILD)/x86_64/bin/login.elf
-	install -D -m 0755 $< $@
-$(addprefix $(ROOTFS64)/etc/,group hosts resolv.conf services) : \
-		$(ROOTFS64)/etc/% : $(UNIX64_DIR)/etc/%
-	install -D -m 0644 $< $@
-$(ROOTFS64)/etc/passwd : $(UNIX64_DIR)/etc/passwd
-	install -d -m 0755 $(ROOTFS64)/home
-	install -d -m 0700 $(ROOTFS64)/home/user
-	install -D -m 0644 $< $@
-$(ROOTFS64)/etc/shadow : $(UNIX64_DIR)/etc/shadow
-	install -D -m 0600 $< $@
-$(IMG64_FILE) : $(ROOTFS64_FILES)
-
 .PHONY : test64-unix-exec test64-unix-exec-ahci
 test64-unix-exec : $(IMG64_FILE) unix64-sdk
 	$(PYTHON) 64bit/tools/unix_exec_regression64.py \
@@ -133,17 +109,62 @@ include 64bit/mk/unix_python.mk
 include 64bit/mk/unix_nano.mk
 include 64bit/mk/unix_busybox.mk
 
-MOWKOW64_LIB = $(ROOTFS64)/lib/mowkow
-MOWKOW64_MODULES = $(addprefix $(MOWKOW64_LIB)/,_compat.py _data.py _error.py _eval.py \
-	_parse.py mowkow.py library_kor.scm)
-MOWKOW64_COMMANDS = $(ROOTFS64)/bin/mowkow $(ROOTFS64)/bin/머꼬
-$(MOWKOW64_COMMANDS) : $(UNIX64_BUILD)/x86_64/bin/mowkow.elf
-	install -D -m 0755 $< $@
-$(MOWKOW64_MODULES) : $(MOWKOW64_LIB)/% : $(PY64_DIR)/머꼬/%
-	install -D -m 0644 $< $@
-$(MOWKOW64_LIB)/mowio.py : $(UNIX64_DIR)/python/mowio.py
-	install -D -m 0644 $< $@
-$(MOWKOW64_LIB)/smoke.py : $(PY64_DIR)/smoke.py
-	install -D -m 0644 $< $@
-$(IMG64_FILE) : $(MOWKOW64_COMMANDS) $(MOWKOW64_MODULES) $(MOWKOW64_LIB)/mowio.py \
-	$(MOWKOW64_LIB)/smoke.py
+# Both ports boot /bin/init. Only the final disk wrapper is architecture-specific.
+ROOTFS64 = $(BUILD64_DIR)/rootfs$(UNIX64_IMAGE_SUFFIX)
+A64_ROOTFS64 = $(BUILD64_DIR)/aarch64-rootfs$(UNIX64_IMAGE_SUFFIX)
+A64_ROOT_IMAGE = $(A64_BUILD_DIR)/root$(UNIX64_IMAGE_SUFFIX).ext2
+MOWKOW64_MODULES = _compat.py _data.py _error.py _eval.py _parse.py mowkow.py library_kor.scm
+UNIX64_ETC = passwd group shadow hosts resolv.conf services
+
+# $(1) architecture, $(2) staging root, $(3) image
+define UNIX64_ROOT_RULES
+$(3) : $(addprefix $(2)/bin/,$(UNIX64_INIT_NAMES) $(UNIX64_TOOL_NAMES) $(UNIX64_LOGIN_NAMES) \
+	python py 파이썬 mowkow 머꼬) $(addprefix $(2)/etc/,$(UNIX64_ETC)) \
+	$(addprefix $(2)/lib/mowkow/,$(MOWKOW64_MODULES) mowio.py smoke.py)
+$(addprefix $(2)/bin/,$(UNIX64_INIT_NAMES)) : $(2)/bin/% : $(UNIX64_BUILD)/$(1)/bin/%.elf
+	install -D -m 0755 $$< $$@
+$(addprefix $(2)/bin/,$(UNIX64_TOOL_NAMES)) : $(UNIX64_BUILD)/$(1)/bin/tools.elf
+	install -D -m 0755 $$< $$@
+$(addprefix $(2)/bin/,$(UNIX64_LOGIN_NAMES)) : $(UNIX64_BUILD)/$(1)/bin/login.elf
+	install -D -m 0755 $$< $$@
+$(2)/bin/py $(2)/bin/python $(2)/bin/파이썬 : $(UNIX64_BUILD)/$(1)/bin/python.elf
+	install -D -m 0755 $$< $$@
+$(2)/bin/mowkow $(2)/bin/머꼬 : $(UNIX64_BUILD)/$(1)/bin/mowkow.elf
+	install -D -m 0755 $$< $$@
+$(addprefix $(2)/etc/,$(filter-out passwd shadow,$(UNIX64_ETC))) : $(2)/etc/% : $(UNIX64_DIR)/etc/%
+	install -D -m 0644 $$< $$@
+$(2)/etc/passwd : $(UNIX64_DIR)/etc/passwd
+	install -d -m 0755 $(2)/home
+	install -d -m 0700 $(2)/home/user
+	install -D -m 0644 $$< $$@
+$(2)/etc/shadow : $(UNIX64_DIR)/etc/shadow
+	install -D -m 0600 $$< $$@
+$(addprefix $(2)/lib/mowkow/,$(MOWKOW64_MODULES)) : $(2)/lib/mowkow/% : $(PY64_DIR)/머꼬/%
+	install -D -m 0644 $$< $$@
+$(2)/lib/mowkow/mowio.py : $(UNIX64_DIR)/python/mowio.py
+	install -D -m 0644 $$< $$@
+$(2)/lib/mowkow/smoke.py : $(PY64_DIR)/smoke.py
+	install -D -m 0644 $$< $$@
+ifeq ($(UNIX64_NANO),1)
+$(2)/bin/nano $(2)/bin/나노 : $(UNIX64_BUILD)/$(1)/bin/nano.elf
+	install -D -m 0755 $$< $$@
+$(3) : $(2)/bin/nano $(2)/bin/나노
+endif
+ifeq ($(UNIX64_BUSYBOX),1)
+# mke2fs preserves hard links. Each name is a real path to one ELF.
+$(2)/bin/head : $(UNIX64_BUILD)/$(1)/bin/busybox.elf
+	install -D -m 0755 $$< $$@
+$(addprefix $(2)/bin/,$(filter-out head,$(BUSYBOX64_NAMES))) : $(2)/bin/head
+	ln -f $$< $$@
+$(3) : $(addprefix $(2)/bin/,$(BUSYBOX64_NAMES))
+endif
+endef
+
+$(eval $(call UNIX64_ROOT_RULES,x86_64,$(ROOTFS64),$(IMG64_FILE)))
+$(eval $(call UNIX64_ROOT_RULES,aarch64,$(A64_ROOTFS64),$(A64_ROOT_IMAGE)))
+
+$(A64_ROOT_IMAGE) : $(MKFAT32)
+	@$(MKDIR) $(dir $@)
+	$(PYTHON) $(MKFAT32) --ext2-only $(A64_ROOTFS64) $@
+
+aarch64-stage : $(A64_ROOT_IMAGE)

@@ -94,17 +94,9 @@ $(eval $(call BUSYBOX64_RULES,aarch64,$(A64_CC),$(UNIX64_A64_LIBC_SYSROOT),-mno-
 unix64-busybox : unix64-busybox-x86_64 $(if $(UNIX64_A64_LIBC_SYSROOT),unix64-busybox-aarch64)
 
 ifeq ($(UNIX64_BUSYBOX),1)
-BUSYBOX64_FILES = $(addprefix $(ROOTFS64)/bin/,head 앞줄 tail 뒷줄 cat 읽기 wc 세기 \
+BUSYBOX64_NAMES = head 앞줄 tail 뒷줄 cat 읽기 wc 세기 \
 	mkdir 새폴더 rm 삭제 ln 연결 id 사용자정보 chmod 권한변경 chown 소유자변경 \
-	ls 목록 cp 복사 mv 옮기기 grep 검색 sed 치환 ash 셸 sh 명령셸)
-$(ROOTFS64)/bin/head : $(UNIX64_BUILD)/x86_64/bin/busybox.elf
-	install -D -m 0755 $< $@
-# mke2fs preserves hard links, so every command gets a real path at the
-# cost of one executable on the ext2 volume.
-$(filter-out $(ROOTFS64)/bin/head,$(BUSYBOX64_FILES)) : $(ROOTFS64)/bin/head
-	ln -f $< $@
-$(IMG64_FILE) : $(BUSYBOX64_FILES)
-
+	ls 목록 cp 복사 mv 옮기기 grep 검색 sed 치환 ash 셸 sh 명령셸
 .PHONY : test64-busybox test64-busybox-ahci
 test64-busybox test64-busybox-ahci : $(IMG64_FILE)
 	$(PYTHON) 64bit/tools/busybox_regression64.py --image "$<" \

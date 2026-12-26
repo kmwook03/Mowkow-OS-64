@@ -54,7 +54,7 @@ help :
 	@echo "    TASK_STACK_DEBUG64=1  태스크 스택 guard/사용량 검사를 활성화"
 	@echo ""
 	@echo "  Raspberry Pi 5 (AArch64, M9)"
-	@echo "    make aarch64    Pi 5 kernel과 boot partition staging 빌드"
+	@echo "    make aarch64    Pi 5 커널·부트 파일·ext2 루트 파티션 빌드"
 	@echo "    make aarch64-stage  build64/aarch64-boot/ 동기화"
 	@echo "    make clean-a64  AArch64 빌드 산출물 지우기"
 	@echo ""

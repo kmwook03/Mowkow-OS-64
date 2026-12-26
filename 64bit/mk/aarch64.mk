@@ -1,10 +1,6 @@
 # ---------------------------------------------------------------------------
 # Raspberry Pi 5 AArch64 백엔드
 #
-# M1은 펌웨어가 0x80000에 직접 올리는 flat image만 만든다. 아직 공용 커널은
-# 링크하지 않으며, EL2 -> EL1 전환과 GIO_AON ACT LED가 유일한 실행 경로다.
-# ---------------------------------------------------------------------------
-
 A64_CC ?= aarch64-none-elf-gcc
 A64_LD ?= aarch64-none-elf-ld
 A64_OBJCOPY ?= aarch64-none-elf-objcopy
@@ -153,7 +149,9 @@ aarch64 : aarch64-stage
 clean-a64 :
 	$(DEL) $(A64_BUILD_DIR) $(A64_APP_BUILD_DIR) \
 		$(A64_BOOT_DIR) \
-		$(A64_BOOT_DIR).tmp
+		$(A64_BOOT_DIR).tmp $(BUILD64_DIR)/aarch64-rootfs \
+		$(BUILD64_DIR)/aarch64-rootfs-nano $(BUILD64_DIR)/aarch64-rootfs-busybox \
+		$(BUILD64_DIR)/aarch64-rootfs-nano-busybox
 
 -include $(A64_OBJS:.o=.d)
 

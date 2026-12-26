@@ -421,9 +421,11 @@ def validate_files(files: list[tuple[str, bytes]]) -> int:
     return root_clusters
 
 
-def validate_image(path: Path, expected: bytearray) -> None:
+def validate_image(path: Path, expected: bytearray, sectors: int | None = None) -> None:
     """Read back the complete temporary image before publishing it."""
-    if (len(expected) != DISK_SECTORS * SECTOR_SIZE or
+    if sectors is None:
+        sectors = DISK_SECTORS
+    if (len(expected) != sectors * SECTOR_SIZE or
             path.stat().st_size != len(expected)):
         raise ValueError("temporary image size mismatch")
     chunk_size = 1024 * 1024
@@ -435,7 +437,7 @@ def validate_image(path: Path, expected: bytearray) -> None:
             raise ValueError("temporary image has extra data")
 
 
-def publish_image(output: Path, image: bytearray) -> None:
+def publish_image(output: Path, image: bytearray, *, ext2_only: bool = False) -> None:
     """A failed write, close, validation or rename leaves the old file intact."""
     if output.is_symlink():
         raise ValueError("refusing symlink image output")
@@ -448,7 +450,10 @@ def publish_image(output: Path, image: bytearray) -> None:
                 raise OSError(errno.EIO, "short image write")
             stream.flush()
             os.fsync(stream.fileno())
-        validate_image(staging, image)
+        if ext2_only:
+            validate_image(staging, image, EXT2_SECTORS)
+        else:
+            validate_image(staging, image)
         if mode is not None:
             staging.chmod(mode)
         os.replace(staging, output)
@@ -623,7 +628,11 @@ def build(image_path: str | Path, mbr: bytes, boot: bytes, loader: bytes, kernel
     publish_image(Path(image_path), vol.image)
 
 
-def main():
+def main() -> int:
+    if len(sys.argv) == 4 and sys.argv[1] == "--ext2-only":
+        root = Path(sys.argv[2])
+        publish_image(Path(sys.argv[3]), bytearray(ext2_partition(root)), ext2_only=True)
+        return 0
     if len(sys.argv) >= 2 and sys.argv[1] == "--make-vars":
         for k, v in MAKE_VARS.items():
             print(f"{k}={v}")
