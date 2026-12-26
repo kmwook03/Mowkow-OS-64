@@ -6,6 +6,9 @@ int wc_main(int argc, char **argv);
 int mkdir_main(int argc, char **argv);
 int rm_main(int argc, char **argv);
 int ln_main(int argc, char **argv);
+int id_main(int argc, char **argv);
+int chmod_main(int argc, char **argv);
+int chown_main(int argc, char **argv);
 int head_main(int argc, char **argv);
 int tail_main(int argc, char **argv);
 
@@ -22,6 +25,9 @@ static const struct applet64 commands[] = {
 	{ "mkdir", "새폴더", "[-p] [-m 권한] 폴더...", mkdir_main },
 	{ "rm", "삭제", "[-fiRr] 파일...", rm_main },
 	{ "ln", "연결", "[-vT] 원본 [대상]", ln_main },
+	{ "id", "사용자정보", "[-ugG] [-nr] [사용자]", id_main },
+	{ "chmod", "권한변경", "[-R] 권한 파일...", chmod_main },
+	{ "chown", "소유자변경", "[-Rh] 사용자[:그룹] 파일...", chown_main },
 	{ "head", "앞줄", "[-qv] [-n 줄수 | -c 바이트수] [파일...]", head_main },
 	{ "tail", "뒷줄", "[-f] [-n 줄수 | -c 바이트수] [파일...]", tail_main },
 };

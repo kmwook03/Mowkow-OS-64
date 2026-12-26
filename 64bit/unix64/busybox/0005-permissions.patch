@@ -1,0 +1,59 @@
+--- a/coreutils/chmod.c
++++ b/coreutils/chmod.c
+@@ -87 +87 @@
+-		bb_error_msg_and_die("invalid mode '%s'", (char *)state->userData);
++		bb_error_msg_and_die("잘못된 권한 '%s'", (char *)state->userData);
+--- a/libbb/bb_pwd.c
++++ b/libbb/bb_pwd.c
+@@ -21 +21 @@
+-		bb_error_msg_and_die("unknown user %s", name);
++		bb_error_msg_and_die("알 수 없는 사용자 %s", name);
+@@ -29 +29 @@
+-		bb_error_msg_and_die("unknown group %s", name);
++		bb_error_msg_and_die("알 수 없는 그룹 %s", name);
+@@ -38 +38 @@
+-		bb_error_msg_and_die("unknown uid %u", (unsigned)uid);
++		bb_error_msg_and_die("알 수 없는 사용자 번호 %u", (unsigned)uid);
+@@ -46 +46 @@
+-		bb_error_msg_and_die("unknown gid %u", (unsigned)gid);
++		bb_error_msg_and_die("알 수 없는 그룹 번호 %u", (unsigned)gid);
+--- a/libpwdgrp/uidgid_get.c
++++ b/libpwdgrp/uidgid_get.c
+@@ -79 +79 @@
+-		bb_error_msg_and_die("unknown user/group %s", ug);
++		bb_error_msg_and_die("알 수 없는 사용자 또는 그룹 %s", ug);
+--- a/coreutils/id.c
++++ b/coreutils/id.c
+@@ -220,2 +220,5 @@
+-			groups = xrealloc(groups, n * sizeof(groups[0]));
+-			get_groups(username, rgid, groups, &n);
++			if (n <= 0)
++				bb_simple_error_msg_and_die("그룹 수를 확인할 수 없습니다");
++			groups = xrealloc(groups, (size_t)n * sizeof(groups[0]));
++			if (get_groups(username, rgid, groups, &n) < 0)
++				n = -1;
+@@ -233,3 +236 @@
+-			if (ENABLE_DESKTOP)
+-				bb_simple_error_msg_and_die("can't get groups");
+-			return EXIT_FAILURE;
++			bb_simple_error_msg_and_die("그룹 목록을 확인할 수 없습니다");
+--- a/libbb/recursive_action.c
++++ b/libbb/recursive_action.c
+@@ -125 +125 @@
+-	while ((next = readdir(dir)) != NULL) {
++	for (;;) {
+@@ -127,0 +128,10 @@
++
++		errno = 0;
++		next = readdir(dir);
++		if (!next) {
++			if (errno) {
++				bb_simple_perror_msg(fileName);
++				status = FALSE;
++			}
++			break;
++		}
+@@ -147 +157,2 @@
+-	closedir(dir);
++	if (closedir(dir) < 0)
++		goto done_nak_warn;
