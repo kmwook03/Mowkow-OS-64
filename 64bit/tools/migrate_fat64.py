@@ -231,7 +231,10 @@ def boot_check(image: Path, ahci: bool, log: Path) -> None:
     # QEMU helpers are needed only here, so parsing stays usable without them.
     from shutdown_regression64 import ShutdownConsole
 
-    with ShutdownConsole(str(image), ahci, str(log)) as console:
+    class LoginConsole(ShutdownConsole):
+        boot_prompt = "~ $ "
+
+    with LoginConsole(str(image), ahci, str(log)) as console:
         if "not mounted" in console.text():
             raise MigrationError(f"부팅 중 마운트에 실패했습니다: {log}")
         console.shutdown("shutdown")

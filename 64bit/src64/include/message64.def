@@ -1,4 +1,5 @@
 /* ID, policy, Korean, English. Formats and user data never enter this table. */
+MESSAGE64(INIT_FAILED64, OS_ERROR, "로그인 시작 실패. 키를 눌러 다시 시도하세요.", "")
 MESSAGE64(CONSOLE_X8664, NOTICE, "머꼬 OS x86_64 콘솔", "")
 MESSAGE64(CONSOLE_A6464, NOTICE, "머꼬 OS AArch64 콘솔", "")
 MESSAGE64(INPUT_HINT64, NOTICE, "한글 입력이 기본입니다. Shift+Space로 영어 입력으로 전환합니다.", "")
