@@ -157,6 +157,30 @@ static int prepare_unix64(struct PROCESS64 *process, struct PROCESS_IMAGE64 *ima
 	return status;
 }
 
+/* Kernel arguments never pass through a user pointer. The snapshot is
+ * larger than the console task stack and follows the normal exec unwind.
+ */
+int process64_prepare_init64(struct PROCESS64 *process)
+{
+	struct EXEC_ARGS64 *args;
+	uintptr_t bytes;
+	int status = align_up_checked64(sizeof(*args), USER_PAGE_SIZE64, &bytes);
+
+	if (status == 0) { status = user_backing_alloc64(&process->exec_storage, bytes); }
+	if (status != 0) { return status; }
+	args = (struct EXEC_ARGS64 *) process->exec_storage.kernel_address;
+	memcpy(args->path, "/bin/init", sizeof("/bin/init"));
+	memcpy(args->bytes, "init", sizeof("init"));
+	args->count[0] = 1;
+	args->count[1] = 0;
+	args->offsets[0][0] = 0;
+	args->used = sizeof("init");
+	status = prepare_unix64(process, process->memory, args);
+	if (status != 0) { return status; }
+	process->thread.initial_rsp = process->memory->initial_rsp;
+	return user_backing_free64(&process->exec_storage);
+}
+
 /* Exec has the spare image bank and exec_storage to itself. */
 static int exec_claim64(struct PROCESS64 *process)
 {

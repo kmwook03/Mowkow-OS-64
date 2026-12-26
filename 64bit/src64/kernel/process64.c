@@ -737,7 +737,7 @@ int process64_wait_child(struct PROCESS64 *parent, int32_t pid,
 		for (size_t i = 0; i < PROCESS64_MAX - 1; i++) {
 			struct PROCESS64 *child = &process_table[i];
 
-			if (child->state == PROCESS_FREE64 || !child->started || child->legacy_owner ||
+			if (child->state == PROCESS_FREE64 || !child->started || child->console_owner ||
 				child->parent_pid != parent->pid ||
 				(pid > 0 && child->pid != (uint32_t) pid) ||
 				(pid == 0 && child->pgid != parent->pgid) ||
@@ -904,26 +904,18 @@ int process64_run_prepared(struct PROCESS64 *process)
 	return 0;
 }
 
-int process64_exec_file(const char *path, const char *cmdline,
-	struct CONSOLE64 *console)
+static int run_console_process64(struct PROCESS64 *process, int status)
 {
-	struct PROCESS64 *process = NULL;
-	struct TASK64 *task = task_now64();
 	uint64_t irq;
-	int status;
 
-	if (task == NULL || task->process != NULL) { return -4; }
-	if (console64_close_requested(console)) { return PROCESS64_EXIT_CLOSED; }
-	process64_collect();
-	status = process64_prepare_file(path, cmdline, console, &process);
 	if (status != 0) { goto cleanup; }
-	process->legacy_owner = 1;
+	process->console_owner = 1;
 	status = process64_run_prepared(process);
 	if (status != 0) {
 		if (status == -125) { status = PROCESS64_EXIT_CLOSED; }
 		goto cleanup;
 	}
-	/* The legacy console owns this synchronous result. It has no user parent
+	/* The console task owns this synchronous result. It has no user parent
 	 * waiting for a zombie, so consume it here or after a retained free retry.
 	 */
 	irq = platform_irq_save64();
@@ -938,6 +930,57 @@ cleanup:
 		process->reap_pending = 1;
 		platform_irq_restore64(irq);
 	}
+	return status;
+}
+
+int process64_exec_file(const char *path, const char *cmdline,
+	struct CONSOLE64 *console)
+{
+	struct PROCESS64 *process = NULL;
+	struct TASK64 *task = task_now64();
+	int status;
+
+	if (task == NULL || task->process != NULL) { return -4; }
+	if (console64_close_requested(console)) { return PROCESS64_EXIT_CLOSED; }
+	process64_collect();
+	status = process64_prepare_file(path, cmdline, console, &process);
+	return run_console_process64(process, status);
+}
+
+int process64_launch_init64(struct CONSOLE64 *console)
+{
+	struct PROCESS64 *process = NULL;
+	struct TTY64 *tty = NULL;
+	uint64_t irq;
+	int status;
+
+	if (console == NULL || task_now64() == NULL || process64_current() != NULL) {
+		return -22;
+	}
+	process64_collect();
+	status = process64_reserve_child(NULL, &process);
+	if (status != 0) { return status; }
+	process->console = console;
+	status = process_file_stdio64(process, console);
+	if (status == 0) { status = process64_prepare_init64(process); }
+	if (status == 0) {
+		status = user_backing_alloc64(&process->thread.entry_storage, PROCESS64_ENTRY_STACK_SIZE);
+	}
+	if (status == 0) {
+		tty = tty64_create(process->sid, process->pgid);
+		if (tty == NULL) { status = -23; }
+	}
+	if (tty != NULL) {
+		irq = platform_irq_save64();
+		process_file_set_terminal64(process, tty);
+		process->state = PROCESS_READY64;
+		platform_irq_restore64(irq);
+		console64_tty_attach(console, tty);
+		tty64_put(tty);
+	}
+	status = run_console_process64(process, status);
+	/* A close during loading can prevent entry and the usual detach. */
+	if (status < 0 || status == PROCESS64_EXIT_CLOSED) { console64_tty_detach(console); }
 	return status;
 }
 
