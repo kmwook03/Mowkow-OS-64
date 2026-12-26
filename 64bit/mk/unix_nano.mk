@@ -69,10 +69,6 @@ $(eval $(call UNANO64_RULES,aarch64,$(A64_CC),$(UNIX64_A64_LIBC_SYSROOT),-mno-ou
 unix64-nano : unix64-nano-x86_64 $(if $(UNIX64_A64_LIBC_SYSROOT),unix64-nano-aarch64)
 
 ifeq ($(UNIX64_NANO),1)
-$(ROOTFS64)/bin/nano $(ROOTFS64)/bin/나노 : $(UNIX64_BUILD)/x86_64/bin/nano.elf
-	install -D -m 0755 $< $@
-$(IMG64_FILE) : $(ROOTFS64)/bin/nano $(ROOTFS64)/bin/나노
-
 .PHONY : test64-unix-nano test64-unix-nano-ahci
 test64-unix-nano test64-unix-nano-ahci : $(IMG64_FILE)
 	$(PYTHON) 64bit/tools/unix_nano_regression64.py --image "$<" \

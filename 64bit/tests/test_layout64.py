@@ -273,7 +273,8 @@ class Fat32LayoutTest(unittest.TestCase):
             image = Path(directory) / "ext2.img"
             # The first build reads the files, whose access times must not matter.
             time.sleep(1.1)
-            image.write_bytes(BUILDER.ext2_partition(source))
+            subprocess.run([sys.executable, str(BUILDER.__file__), "--ext2-only",
+                            str(source), str(image)], check=True)
             self.assertEqual(image.stat().st_size, 65536 * 512)
             features = subprocess.run(["dumpe2fs", "-h", str(image)], capture_output=True,
                                       text=True, check=True).stdout
