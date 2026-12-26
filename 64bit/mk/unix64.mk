@@ -48,9 +48,11 @@ unix64-sdk : unix64-sdk-x86_64 unix64-sdk-aarch64
 UNIX64_BIN_NAMES = init sh tools login mowkow
 UNIX64_TOOL_NAMES = ls cat wc sleep mkdir rmdir rm 목록 읽기 세기 대기 새폴더 폴더삭제 삭제
 UNIX64_LOGIN_NAMES = login su passwd id 로그인 사용자전환 비밀번호 사용자정보
+UNIX64_INIT_NAMES = init sh
 ifeq ($(UNIX64_BUSYBOX),1)
+UNIX64_INIT_NAMES = init
 UNIX64_LOGIN_NAMES := $(filter-out id 사용자정보,$(UNIX64_LOGIN_NAMES))
-UNIX64_TOOL_NAMES := $(filter-out cat 읽기 wc 세기 mkdir 새폴더 rm 삭제,$(UNIX64_TOOL_NAMES))
+UNIX64_TOOL_NAMES := $(filter-out ls 목록 cat 읽기 wc 세기 mkdir 새폴더 rm 삭제,$(UNIX64_TOOL_NAMES))
 endif
 UNIX64_BIN_FLAGS = $(UNIX64_FLAGS) -fno-tree-loop-distribute-patterns
 
@@ -75,10 +77,10 @@ unix64-bin : $(foreach a,x86_64 aarch64,$(UNIX64_BIN_NAMES:%=$(UNIX64_BUILD)/$(a
 ROOTFS64 = $(BUILD64_DIR)/rootfs$(UNIX64_IMAGE_SUFFIX)
 # Modes go into the image, so they do not depend on the builder's umask. The
 # image builder gives /home/NAME to NAME.
-ROOTFS64_FILES = $(addprefix $(ROOTFS64)/bin/,init sh $(UNIX64_TOOL_NAMES) \
+ROOTFS64_FILES = $(addprefix $(ROOTFS64)/bin/,$(UNIX64_INIT_NAMES) $(UNIX64_TOOL_NAMES) \
 	$(UNIX64_LOGIN_NAMES)) $(addprefix $(ROOTFS64)/etc/,passwd group shadow \
 	hosts resolv.conf services)
-$(ROOTFS64)/bin/init $(ROOTFS64)/bin/sh : $(ROOTFS64)/bin/% : $(UNIX64_BUILD)/x86_64/bin/%.elf
+$(addprefix $(ROOTFS64)/bin/,$(UNIX64_INIT_NAMES)) : $(ROOTFS64)/bin/% : $(UNIX64_BUILD)/x86_64/bin/%.elf
 	install -D -m 0755 $< $@
 $(addprefix $(ROOTFS64)/bin/,$(UNIX64_TOOL_NAMES)) : $(UNIX64_BUILD)/x86_64/bin/tools.elf
 	install -D -m 0755 $< $@
