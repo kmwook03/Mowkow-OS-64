@@ -47,10 +47,11 @@ unix64-sdk : unix64-sdk-x86_64 unix64-sdk-aarch64
 # Programs of the system itself: no libc, only the SDK seed above.
 UNIX64_BIN_NAMES = init sh tools login mowkow
 UNIX64_TOOL_NAMES = ls cat wc sleep mkdir rmdir rm 목록 읽기 세기 대기 새폴더 폴더삭제 삭제
+UNIX64_LOGIN_NAMES = login su passwd id 로그인 사용자전환 비밀번호 사용자정보
 ifeq ($(UNIX64_BUSYBOX),1)
+UNIX64_LOGIN_NAMES := $(filter-out id 사용자정보,$(UNIX64_LOGIN_NAMES))
 UNIX64_TOOL_NAMES := $(filter-out cat 읽기 wc 세기 mkdir 새폴더 rm 삭제,$(UNIX64_TOOL_NAMES))
 endif
-UNIX64_LOGIN_NAMES = login su passwd id 로그인 사용자전환 비밀번호 사용자정보
 UNIX64_BIN_FLAGS = $(UNIX64_FLAGS) -fno-tree-loop-distribute-patterns
 
 define UNIX64_BIN_RULES

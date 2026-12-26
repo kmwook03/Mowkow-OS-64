@@ -12,6 +12,22 @@ from shutdown_regression64 import ShutdownConsole
 
 
 class BusyBoxConsole(ShellConsole, ShutdownConsole):
+    def permissions(self) -> None:
+        self.expect("id", "uid=0(root) gid=0(root) groups=0(root)\n")
+        self.expect("사용자정보 -u user ; id -Gn user", "1000\nuser\n")
+        self.expect("출력 비밀 > 비밀 ; 권한변경 600 비밀 ; 출력 $?", "0\n")
+        self.expect("mkdir 공개 ; echo 내용 > 공개/글 ; chown -R user:user 공개", "")
+        self.expect("소유자변경 없음 공개 ; 출력 $?", "소유자변경: 알 수 없는 사용자 없음\n1\n")
+        self.expect("su user", "머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n")
+        self.expect("id -un ; 읽기 /home/비밀 ; 출력 $?",
+                    "user\n읽기: /home/비밀: 접근 권한이 없습니다\n1\n")
+        self.expect("chmod 777 /home/비밀 ; echo $?",
+                    "chmod: /home/비밀: 허용되지 않은 작업입니다\n1\n")
+        self.expect("권한변경 u+w /home/공개/글 && 출력 변경 > /home/공개/글", "")
+        self.expect("exit", "")
+        self.expect("읽기 공개/글 ; rm -r 공개 비밀", "변경\n")
+        print("BusyBox id/chown/chmod: recursive ownership, access and denied changes: PASS")
+
     def paths(self) -> None:
         self.expect("새폴더 -p -m 700 자료/안 ; 출력 $?", "0\n")
         self.expect("mkdir -p 자료/안 && 출력 원본 > 자료/안/글", "")
@@ -63,6 +79,7 @@ def main() -> None:
         shutil.copyfile(args.image, image)
         with BusyBoxConsole(str(image), args.ahci, args.log) as console:
             console.enter()
+            console.permissions()
             console.paths()
             console.streams()
             console.lines()
