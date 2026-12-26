@@ -63,6 +63,7 @@ help :
 	@echo "    make check64    스타일·호스트 테스트·양 아키텍처 빌드"
 	@echo "    make nano64-compat  nano 파일·UTF 기반 계층 양 아키텍처 빌드"
 	@echo "    make nano64-apps    GNU nano ELF 양 아키텍처 링크"
+	@echo "    make test64-login[-ahci]    일반 이미지 부팅·로그인·창 재사용·종료 권한 검사"
 	@echo "    make test64-qemu       QEMU IDE 회귀 검사"
 	@echo "    make test64-qemu-ahci  QEMU AHCI 회귀 검사"
 	@echo "    make test64-process[-ahci]  네 앱 동시 실행·문맥 복귀 검사"
