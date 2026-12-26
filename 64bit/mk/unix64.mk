@@ -109,6 +109,11 @@ include 64bit/mk/unix_python.mk
 include 64bit/mk/unix_nano.mk
 include 64bit/mk/unix_busybox.mk
 
+.PHONY : test64-login test64-login-ahci
+test64-login test64-login-ahci : $(IMG64_FILE)
+	$(PYTHON) 64bit/tools/login_regression64.py --image "$<" \
+		$(if $(filter %-ahci,$@),--ahci) --log "$(or $(LOGIN_LOG64),$(BUILD64_DIR)/$@.log)"
+
 # Both ports boot /bin/init. Only the final disk wrapper is architecture-specific.
 ROOTFS64 = $(BUILD64_DIR)/rootfs$(UNIX64_IMAGE_SUFFIX)
 A64_ROOTFS64 = $(BUILD64_DIR)/aarch64-rootfs$(UNIX64_IMAGE_SUFFIX)
