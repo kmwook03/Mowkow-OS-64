@@ -278,6 +278,12 @@
  * Only successful delivery advances the open file's shared position.
  */
 #define UNIX64_SYS_READDIR 0x150
+
+/* Window sessions and system status. No arguments. Shutdown requires root. */
+#define UNIX64_SYS_NEW_WINDOW 0x151
+#define UNIX64_SYS_POWEROFF 0x152
+#define UNIX64_SYS_FREE_KIB 0x153
+#define UNIX64_SYS_TASK_COUNT 0x154
 #define UNIX64_ADDRESS_PATH 108
 #define UNIX64_AF_LOCAL 1
 #define UNIX64_AF_INET 2
