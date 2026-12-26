@@ -276,7 +276,7 @@ class ShellConsole(ProcessConsole):
     def crashes(self) -> None:
         """A shell that dies comes back with the terminal; so does its child."""
         self.enter()
-        self.expect("sh", "머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n")
+        self.expect("sh", "")
         self.expect("exit 4", "")
         self.expect("echo $?", "4\n")
         before = self.press("ctrl-d")
@@ -303,7 +303,7 @@ class ShellConsole(ProcessConsole):
         before = self.answer(self.begin_login(), "사용자: ", name)
         before = self.answer(before, "비밀번호: ", password)
         output = self.ready(before, f"login of {name}")
-        if output != "\n머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n":
+        if output != "\n":
             raise AssertionError(f"login of {name}: {output!r}")
 
         self.expect("출력 ~ ; 위치", f"{home}\n{home}\n")
@@ -325,7 +325,7 @@ class ShellConsole(ProcessConsole):
         self.set_password("b", "banana", "banana", "비밀번호를 바꿨습니다.")
         self.expect("passwd c", "passwd: 그런 사용자가 없습니다\n")
         self.expect("echo root > rootfile", "")
-        self.expect("사용자전환 b", "머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n", "~")
+        self.expect("사용자전환 b", "", "~")
         self.expect("사용자정보", "uid=1002(b) gid=1002(b) groups=1002(b),2000(team)\n")
         self.expect("exit", "", "~")
         self.leave()

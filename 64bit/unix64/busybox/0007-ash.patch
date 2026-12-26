@@ -177,15 +177,6 @@
 @@ -9711 +9722 @@
 -				ash_msg_and_raise_perror("can't create pipe");
 +				ash_msg_and_raise_perror("파이프 생성 실패");
-@@ -9773,7 +9784 @@
--			/* note: ash and hush share this string */
--			out1fmt("\n\n%s %s\n"
--				IF_ASH_HELP("Enter 'help' for a list of built-in commands.\n")
--				"\n",
--				bb_banner,
--				"built-in shell (ash)"
--			);
-+			out1str("머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n");
 @@ -10048 +10053 @@
 -		ash_msg_and_raise_error("not in a function");
 +		ash_msg_and_raise_error("함수 밖입니다");
