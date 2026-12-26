@@ -2,8 +2,8 @@
 
 [프로젝트 소개](../../README.md) · [공통 시스템 구조](../architecture.md) · [x86_64](x86_64.md)
 
-Raspberry Pi 5 포트는 펌웨어가 `0x80000` 주소에 직접 적재하는 AArch64 flat image를 사용합니다. 현재 빌드는 SD 카드 전체에 쓰는
-raw 이미지가 아니라, FAT32 부트 파티션에 복사할 파일 묶음을 만들기 때문에 `img64/mowkow-pi5.img`를 찾거나 `dd`로 기록하면 안 됩니다.
+Raspberry Pi 5 포트는 펌웨어가 `0x80000` 주소에 직접 적재하는 AArch64 flat image를 사용합니다. 부트 파일과 ext2 루트 파티션을 따로 만듭니다.
+두 산출물 모두 SD 카드 전체에 덮어쓰면 안 됩니다.
 
 셸 명령은 저장소 루트에서 실행합니다. 커널 소스의 짧은 경로는
 `64bit/src64/` 기준이며, 빌드·앱·도구 경로는 저장소 루트 기준입니다.
@@ -20,7 +20,7 @@ raw 이미지가 아니라, FAT32 부트 파티션에 복사할 파일 묶음을
 * 부팅 전에 연결한 USB 키보드, 마우스
 * `aarch64-none-elf-gcc`, `aarch64-none-elf-ld`,
   `aarch64-none-elf-objcopy`
-* `make`, `python3`
+* `make`, `python3`, `e2fsprogs`
 * 초기화된 `third_party/micropython` 서브모듈
 
 처음 clone한 저장소라면 서브모듈부터 준비합니다.
@@ -37,15 +37,18 @@ git submodule update --init --recursive
 make aarch64
 ```
 
-빌드가 끝나면 다음 두 산출물이 생깁니다.
+빌드가 끝나면 다음 세 산출물이 생깁니다.
 
 * `build64/aarch64/kernel_2712.img`: Raspberry Pi 펌웨어가 적재하는 커널 이미지
 * `build64/aarch64-boot/`: SD 카드 부트 파티션에 복사할 완성 파일 묶음
+* `build64/aarch64/root.ext2`에 담긴 32MiB UNIX 루트 파티션
 
-`aarch64-boot/`에는 `config.txt`, `kernel_2712.img`, 한글 글꼴, AArch64 앱, MicroPython 및 머꼬 스크립트가 함께 들어갑니다. staging 파일 묶음만 다시 동기화하려면 `make aarch64-stage`, AArch64 산출물을 지우려면 `make clean-a64`를 사용합니다.
-
-프로세스 격리 검증용 `ISOTEST.ELF`와 `FAULTTEST.ELF`도 포함합니다.
-프로세스 격리 변경 이후의 실기기 검증은 아직 수행하지 않았습니다.
+부트 파일은 `config.txt`, 커널, 한글 글꼴과 예제 스크립트입니다.
+`/bin/init`, 로그인과 사용자 프로그램은 ext2에 있습니다. 두 산출물은
+`make aarch64-stage`로 다시 만들고 `make clean-a64`로 정리합니다.
+`UNIX64_NANO=1 UNIX64_BUSYBOX=1`을 함께 쓰면 루트 이미지 이름은
+`root-nano-busybox.ext2`입니다. 이 구성에는 AArch64용
+`UNIX64_A64_LIBC_SYSROOT`와 BusyBox 원본이 필요합니다.
 
 staging은 같은 파일시스템의 임시 디렉터리에 복사하고 파일 목록과 SHA-256을
 검증한 뒤 공개합니다. 기존 staging을 갱신할 때는 Linux libc의 `renameat2`
@@ -67,7 +70,7 @@ make aarch64 \
 
 ## SD 카드 준비와 부팅
 
-1. SD 카드에 MBR 파티션 테이블과 FAT32 LBA(type `0x0c`) 부트 파티션을 준비합니다. 데이터가 지워질 수 있으므로 장치 이름을 반드시 확인하고, 가능하면 비어 있는 전용 카드를 사용합니다.
+1. SD 카드에 MBR 파티션 테이블과 첫 번째 FAT32 LBA(`0x0c`) 부트 파티션과 두 번째 32MiB Linux(`0x83`) 파티션을 준비합니다. 데이터가 지워질 수 있으므로 장치 이름을 반드시 확인하고, 가능하면 비어 있는 전용 카드를 사용합니다.
 2. FAT32 부트 파티션을 마운트한 뒤 `build64/aarch64-boot/` 안의 파일을 디렉터리 자체가 아니라 파티션 루트에 모두 복사합니다.
 
    ```bash
@@ -75,8 +78,11 @@ make aarch64 \
    sync
    ```
 
-3. 파티션을 안전하게 마운트 해제하고 SD 카드를 Raspberry Pi 5에 넣습니다.
-4. HDMI와 USB 키보드(필요하면 마우스)를 먼저 연결한 다음 전원을 넣습니다.
+3. 파티션을 마운트 해제합니다. 두 번째 파티션에만 `build64/aarch64/root.ext2`를
+   파티션 이미지로 기록합니다. 이 작업은 대상 파티션의 기존 파일을 모두 덮어씁니다.
+   부트 파일만 갱신하는 경우에는 기존 UNIX 루트를 보존하세요.
+4. 쓰기를 동기화한 뒤 안전하게 꺼낸 SD 카드를 Raspberry Pi 5에 넣습니다.
+5. HDMI와 USB 키보드(필요하면 마우스)를 먼저 연결한 다음 전원을 넣습니다.
 
 Pi 5의 부트 펌웨어는 EEPROM에 있으므로 `bootcode.bin`, `start.elf`, UEFI 파일은 필요하지 않습니다. 저장소의 `config.txt`는 `kernel_2712.img`를 `0x80000`에 적재하고, RP1 USB를 위해 PCIe 링크를 유지하도록 설정되어 있습니다.
 
@@ -88,7 +94,8 @@ Pi 5의 부트 펌웨어는 EEPROM에 있으므로 `bootcode.bin`, `start.elf`, 
 화면이 나오지 않으면 먼저 다음을 확인합니다.
 
 * `config.txt`와 `kernel_2712.img`가 하위 디렉터리가 아닌 FAT32 루트에 있는지
-* staging의 `H04.FNT`와 앱·스크립트 파일을 빠짐없이 복사했는지
+* staging의 `H04.FNT`와 스크립트를 복사했는지
+* 두 번째 파티션의 ext2 루트에 AArch64용 `/bin/init`이 있는지
 * USB 키보드를 전원을 넣기 전에 연결했는지
 * ACT LED가 일정한 heartbeat 대신 반복적인 panic 점멸 패턴을 보이는지
 
@@ -198,7 +205,7 @@ debug sink의 가시 영역 한계를 따릅니다. heartbeat 주파수 검증 �
 
 Pi 5 커널은 물리 `0x80000`에 적재되고 `ARCH64_KERNEL_VA_BASE`
 (`0xffffff8000000000`)를 더한 high-half 주소에서 실행됩니다. 일반 메모리 풀도
-high-half 주소로 관리하며, ELF 앱은 공용 `app64.ld`의 낮은 가상 주소를 씁니다.
+high-half 주소로 관리하며, UNIX 앱은 공용 `unix64.ld`의 낮은 가상 주소를 씁니다.
 
 MMU는 4KiB 페이지를 사용합니다. 부팅 중 저주소 bootstrap 매핑에서 TTBR1의
 high-half 커널로 전환한 뒤 TTBR0를 사용자 매핑용으로 사용합니다. 최대 4개
@@ -244,14 +251,11 @@ GIC와 100Hz Generic Timer를 사용합니다. USB는 PCIe → RP1 → xHCI → 
 ### 저장 장치와 앱 파일
 
 `arch/aarch64/sdhci64.c`가 SD 카드 I/O를 제공하고, `block64.c`가 MBR의
-파티션 offset을 적용합니다. 공용 FAT32·캐시를 통해 부트 파티션 루트의 글꼴,
-앱과 스크립트를 읽습니다. x86 BIOS용 예약 영역에 커널을 넣는 방식은 사용하지
-않으며, 펌웨어가 `kernel_2712.img` 파일을 직접 적재합니다.
-
-앱은 `HELLO.ELF`, `CAT.ELF`, `KTEST.ELF`, `MTEST.ELF`, `WTEST.ELF`, `나노.ELF`로
-staging됩니다. 콘솔에서는 `hello`, `cat`, `나노`처럼 확장자 없이 실행할 수 있습니다.
-부트 파일 목록은 `64bit/mk/aarch64.mk`의 `A64_BOOT_STAGE_SPECS`에서 관리하므로,
-새 앱이나 스크립트는 staging 목록도 확인해야 합니다.
+파티션 offset을 적용합니다. FAT32는 `/boot`, ext2는 `/`에 연결합니다.
+펌웨어가 FAT32의 `kernel_2712.img`를 적재합니다. 커널은 ext2의 `/bin/init`을
+시작합니다. FAT32만 있으면 UNIX 로그인을 시작할 수 없습니다.
+부트 파일 목록은 `64bit/mk/aarch64.mk`, 두 플랫폼의 루트 파일 목록은
+`64bit/mk/unix64.mk`에서 관리합니다.
 
 ## 검증과 문제 해결
 
