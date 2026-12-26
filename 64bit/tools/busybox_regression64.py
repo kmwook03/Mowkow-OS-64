@@ -50,7 +50,7 @@ class BusyBoxConsole(ShellConsole, ShutdownConsole):
         self.expect("출력 비밀 > 비밀 ; 권한변경 600 비밀 ; 출력 $?", "0\n")
         self.expect("mkdir 공개 ; echo 내용 > 공개/글 ; chown -R user:user 공개", "")
         self.expect("소유자변경 없음 공개 ; 출력 $?", "소유자변경: 알 수 없는 사용자 없음\n1\n")
-        self.expect("su user", "머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n")
+        self.expect("su user", "")
         self.expect("id -un ; 읽기 /home/비밀 ; 출력 $?",
                     "user\n읽기: /home/비밀: 접근 권한이 없습니다\n1\n")
         self.expect("chmod 777 /home/비밀 ; echo $?",

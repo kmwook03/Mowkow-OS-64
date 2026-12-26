@@ -637,7 +637,6 @@ int main(int argc, char **argv, char **envp)
 		(void) call(UNIX64_SYS_SETPGID, 0, 0, 0, 0);
 		shell_group = call(UNIX64_SYS_GETPGID, 0, 0, 0, 0);
 		(void) terminal(0, UNIX64_TTY_SETPGRP, (uint64_t) shell_group);
-		(void) put(1, "머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n");
 	}
 	for (;;) {
 		collect();

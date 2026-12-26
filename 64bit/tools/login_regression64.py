@@ -16,6 +16,10 @@ class LoginConsole(ShellConsole, ShutdownConsole):
     boot_prompt = "~ $ "
 
     def sessions(self) -> None:
+        notices = ("머꼬 OS x86_64 콘솔\n"
+                   "한글 입력이 기본입니다. Shift+Space로 영어 입력으로 전환합니다.\n")
+        if notices + self.boot_prompt not in self.text():
+            raise AssertionError("expected two console notices followed by the prompt")
         if "\n> " in self.text():
             raise AssertionError("legacy prompt before login")
         self.expect("위치", "/home\n")
@@ -24,7 +28,7 @@ class LoginConsole(ShellConsole, ShutdownConsole):
             output = self.ready(self.begin(command), command)
             if not re.fullmatch(pattern, output):
                 raise AssertionError(output)
-        self.expect("사용자전환 user", "머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n")
+        self.expect("사용자전환 user", "")
         self.expect("시스템종료 ; 출력 $?", "시스템종료: 실행 실패: 허용되지 않습니다\n1\n")
         self.expect("종료", "")
         self.expect("실행 /bin/py -c 'print(21*2)'", "42\n")
@@ -34,7 +38,8 @@ class LoginConsole(ShellConsole, ShutdownConsole):
         for command in ("새창", "new"):
             before = self.begin(command)
             self.modes[0] = self.hangul
-            self.wait_seen(before, "머꼬 UNIX 셸입니다.", 20)
+            # Both the parent and the new shell print a prompt on the serial port.
+            self.wait_seen(before, self.boot_prompt * 2, 20)
             self.ready(before, command)
             self.hangul = True
             self.expect("출력 한글", "한글\n")
