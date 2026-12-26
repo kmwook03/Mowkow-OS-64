@@ -31,7 +31,7 @@ from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 UPSTREAM = os.path.join(ROOT, "64bit", "py64", "머꼬", "upstream")
-DEFAULT_IMAGE = os.path.join(ROOT, "img64", "mowkow64.img")
+DEFAULT_IMAGE = os.path.join(ROOT, "img64", "mowkow64-test.img")
 
 PROMPT = "> "
 SHELL_PROMPT = "/boot $ "
@@ -85,6 +85,7 @@ class Console:
 
     # More QEMU options; the default network has no way in from the host.
     network: list[str] = []
+    boot_prompt = PROMPT
     command_prompt = PROMPT
 
     def __init__(self, image: str, ahci: bool, log_path: str | None = None) -> None:
@@ -122,7 +123,7 @@ class Console:
                 raise RuntimeError("invalid QMP greeting")
             self._qmp({"execute": "qmp_capabilities"})
             self.hangul = True
-            self._wait(PROMPT, BOOT_TIMEOUT, "boot prompt")
+            self._wait(self.boot_prompt, BOOT_TIMEOUT, "boot prompt")
             self._ready_input()
         except BaseException:
             self.close(suppress_errors=True)
@@ -248,7 +249,7 @@ class Console:
             self._send(["ret"])
             remaining = deadline - time.monotonic()
             try:
-                self._wait_after(before, PROMPT, min(1.0, remaining), "input readiness")
+                self._wait_after(before, self.boot_prompt, min(1.0, remaining), "input readiness")
                 return
             except TimeoutError:
                 pass

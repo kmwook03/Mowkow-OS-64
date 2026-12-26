@@ -140,7 +140,7 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str, part: str) ->
         mkfat32_64.build(image, (ROOT / "build64/boot/mbr64.bin").read_bytes(),
                         (ROOT / "build64/boot/boot64.bin").read_bytes(),
                         (ROOT / "build64/boot/loader64.bin").read_bytes(),
-                        (ROOT / "build64/kernel/kernel64.bin").read_bytes(),
+                        (ROOT / "build64/kernel/kernel64-test.bin").read_bytes(),
                         (ROOT / "common/font/H04.FNT").read_bytes(),
                         [f"libclaunch={launcher}", f"libcprobe={probe}", f"libc.txt={data}"],
                         ext2_root=tree)

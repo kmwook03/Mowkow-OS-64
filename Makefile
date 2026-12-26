@@ -94,89 +94,90 @@ style64 :
 test64-host :
 	$(PYTHON) -m unittest discover -s 64bit/tests -p 'test_*.py'
 
-check64 : style64 test64-host x86_64 aarch64 nano64-compat nano64-apps unix64-sdk unix64-bin
+check64 : style64 test64-host x86_64 aarch64 nano64-compat nano64-apps unix64-sdk unix64-bin \
+	$(APP64_TARGETS) $(A64_APP_TARGETS)
 
-test64-qemu : $(IMG64_FILE)
-	$(PYTHON) $(TOOL64PATH)/app_regression64.py --image $(IMG64_FILE)
+test64-qemu : $(TEST_IMG64_FILE)
+	$(PYTHON) $(TOOL64PATH)/app_regression64.py --image $(TEST_IMG64_FILE)
 
-test64-qemu-ahci : $(IMG64_FILE)
-	$(PYTHON) $(TOOL64PATH)/app_regression64.py --image $(IMG64_FILE) --ahci
+test64-qemu-ahci : $(TEST_IMG64_FILE)
+	$(PYTHON) $(TOOL64PATH)/app_regression64.py --image $(TEST_IMG64_FILE) --ahci
 
 .PHONY : test64-shutdown test64-shutdown-ahci
-test64-shutdown : $(IMG64_FILE)
-	$(PYTHON) $(TOOL64PATH)/shutdown_regression64.py --image $(IMG64_FILE) \
+test64-shutdown : $(TEST_IMG64_FILE)
+	$(PYTHON) $(TOOL64PATH)/shutdown_regression64.py --image $(TEST_IMG64_FILE) \
 		$(if $(SHUTDOWN_LOG64),--log $(SHUTDOWN_LOG64))
 
-test64-shutdown-ahci : $(IMG64_FILE)
-	$(PYTHON) $(TOOL64PATH)/shutdown_regression64.py --image $(IMG64_FILE) --ahci \
+test64-shutdown-ahci : $(TEST_IMG64_FILE)
+	$(PYTHON) $(TOOL64PATH)/shutdown_regression64.py --image $(TEST_IMG64_FILE) --ahci \
 		$(if $(SHUTDOWN_LOG64),--log $(SHUTDOWN_LOG64))
 
 # ext2 readback across reboots, then QEMU read, write and flush faults.
 .PHONY : test64-ext2 test64-ext2-ahci
-test64-ext2 : $(IMG64_FILE) unix64-sdk
+test64-ext2 : $(TEST_IMG64_FILE) unix64-sdk
 	$(PYTHON) $(TOOL64PATH)/ext2_regression64.py $(if $(EXT2_LOG64),--log $(EXT2_LOG64))
 
-test64-ext2-ahci : $(IMG64_FILE) unix64-sdk
+test64-ext2-ahci : $(TEST_IMG64_FILE) unix64-sdk
 	$(PYTHON) $(TOOL64PATH)/ext2_regression64.py --ahci $(if $(EXT2_LOG64),--log $(EXT2_LOG64))
 
 # Sockets between processes and threads.
 .PHONY : test64-socket test64-socket-ahci
-test64-socket : $(IMG64_FILE) unix64-sdk
+test64-socket : $(TEST_IMG64_FILE) unix64-sdk
 	$(PYTHON) $(TOOL64PATH)/socket_regression64.py $(if $(SOCKET_LOG64),--log $(SOCKET_LOG64))
 
-test64-socket-ahci : $(IMG64_FILE) unix64-sdk
+test64-socket-ahci : $(TEST_IMG64_FILE) unix64-sdk
 	$(PYTHON) $(TOOL64PATH)/socket_regression64.py --ahci \
 		$(if $(SOCKET_LOG64),--log $(SOCKET_LOG64))
 
 # Pipes, signals and groups between processes, and closing one that waits.
 .PHONY : test64-ipc test64-ipc-ahci
-test64-ipc : $(IMG64_FILE) unix64-sdk
+test64-ipc : $(TEST_IMG64_FILE) unix64-sdk
 	$(PYTHON) $(TOOL64PATH)/ipc_regression64.py $(if $(IPC_LOG64),--log $(IPC_LOG64))
 
-test64-ipc-ahci : $(IMG64_FILE) unix64-sdk
+test64-ipc-ahci : $(TEST_IMG64_FILE) unix64-sdk
 	$(PYTHON) $(TOOL64PATH)/ipc_regression64.py --ahci $(if $(IPC_LOG64),--log $(IPC_LOG64))
 
 # Threads of one process: preemption, exit, exec, signals and shared files.
 .PHONY : test64-thread test64-thread-ahci
-test64-thread : $(IMG64_FILE) unix64-sdk
+test64-thread : $(TEST_IMG64_FILE) unix64-sdk
 	$(PYTHON) $(TOOL64PATH)/thread_regression64.py $(if $(THREAD_LOG64),--log $(THREAD_LOG64))
 
-test64-thread-ahci : $(IMG64_FILE) unix64-sdk
+test64-thread-ahci : $(TEST_IMG64_FILE) unix64-sdk
 	$(PYTHON) $(TOOL64PATH)/thread_regression64.py --ahci $(if $(THREAD_LOG64),--log $(THREAD_LOG64))
 
 # The terminal of a UNIX program: line and raw input, jobs, Hangul, resize, hangup.
 .PHONY : test64-tty test64-tty-ahci
-test64-tty : $(IMG64_FILE) unix64-sdk
+test64-tty : $(TEST_IMG64_FILE) unix64-sdk
 	$(PYTHON) $(TOOL64PATH)/tty_regression64.py $(if $(TTY_LOG64),--log $(TTY_LOG64))
 
-test64-tty-ahci : $(IMG64_FILE) unix64-sdk
+test64-tty-ahci : $(TEST_IMG64_FILE) unix64-sdk
 	$(PYTHON) $(TOOL64PATH)/tty_regression64.py --ahci $(if $(TTY_LOG64),--log $(TTY_LOG64))
 
 # The bundled shell: commands, pipelines, job control and closed windows.
 .PHONY : test64-shell test64-shell-ahci
-test64-shell : $(IMG64_FILE) unix64-sdk
+test64-shell : $(TEST_IMG64_FILE) unix64-sdk
 	$(PYTHON) $(TOOL64PATH)/shell_regression64.py $(if $(SHELL_LOG64),--log $(SHELL_LOG64))
 
-test64-shell-ahci : $(IMG64_FILE) unix64-sdk
+test64-shell-ahci : $(TEST_IMG64_FILE) unix64-sdk
 	$(PYTHON) $(TOOL64PATH)/shell_regression64.py --ahci \
 		$(if $(SHELL_LOG64),--log $(SHELL_LOG64))
 
 # Concurrent private processes, user-copy boundaries and isolated protection faults.
 .PHONY : test64-process test64-process-ahci
-test64-process : $(IMG64_FILE)
-	$(PYTHON) $(TOOL64PATH)/process_regression64.py --image $(IMG64_FILE) \
+test64-process : $(TEST_IMG64_FILE)
+	$(PYTHON) $(TOOL64PATH)/process_regression64.py --image $(TEST_IMG64_FILE) \
 		$(if $(PROCESS_LOG64),--log $(PROCESS_LOG64))
 
-test64-process-ahci : $(IMG64_FILE)
-	$(PYTHON) $(TOOL64PATH)/process_regression64.py --image $(IMG64_FILE) --ahci \
+test64-process-ahci : $(TEST_IMG64_FILE)
+	$(PYTHON) $(TOOL64PATH)/process_regression64.py --image $(TEST_IMG64_FILE) --ahci \
 		$(if $(PROCESS_LOG64),--log $(PROCESS_LOG64))
 
 # Exercise the shipped editor on disposable images, including exact readback.
 .PHONY : test64-nano-storage test64-nano-storage-ahci
-test64-nano-storage : $(IMG64_FILE) $(NANO64_APP_BUILD)/x86_64/nano.elf
+test64-nano-storage : $(TEST_IMG64_FILE) $(NANO64_APP_BUILD)/x86_64/nano.elf
 	$(PYTHON) $(TOOL64PATH)/nano_storage_regression64.py \
 		$(if $(NANO_STORAGE_LOG64),--log $(NANO_STORAGE_LOG64))
 
-test64-nano-storage-ahci : $(IMG64_FILE) $(NANO64_APP_BUILD)/x86_64/nano.elf
+test64-nano-storage-ahci : $(TEST_IMG64_FILE) $(NANO64_APP_BUILD)/x86_64/nano.elf
 	$(PYTHON) $(TOOL64PATH)/nano_storage_regression64.py --ahci \
 		$(if $(NANO_STORAGE_LOG64),--log $(NANO_STORAGE_LOG64))

@@ -109,14 +109,26 @@ $(BUILD64_DIR)/kernel/%.o : $(SRC64_DIR)/kernel/%.asm
 	@$(MKDIR) $(dir $@)
 	$(X64_ASM) $(X64_ASMFLAGS) $< -o $@
 
-$(KERNEL64_ELF) : $(KERNEL64_OBJS) $(SRC64_DIR)/kernel/kernel64.ld
+# Only disposable regression disks expose the v0 launcher and its syscalls.
+TEST_KERNEL64 = $(BUILD64_DIR)/kernel/kernel64-test
+TEST_IMG64_FILE = $(IMG64_DIR)/mowkow64$(UNIX64_IMAGE_SUFFIX)-test.img
+TEST_CONSOLE64_OBJS = $(addprefix $(BUILD64_DIR)/kernel/,console64.o syscall64.o)
+TEST_KERNEL64_OBJS = $(filter-out $(TEST_CONSOLE64_OBJS),$(KERNEL64_OBJS)) \
+	$(TEST_CONSOLE64_OBJS:.o=-test.o)
+$(BUILD64_DIR)/kernel/%-test.o : $(SRC64_DIR)/kernel/%.c 64bit/mk/x86_64.mk
+	@$(MKDIR) $(dir $@)
+	$(X64_CC) $(X64_CFLAGS) -DMOWKOW64_TEST_CONSOLE $(X64_DEPFLAGS) -c $< -o $@
+
+$(TEST_KERNEL64).elf : $(TEST_KERNEL64_OBJS)
+$(KERNEL64_ELF) : $(KERNEL64_OBJS)
+$(KERNEL64_ELF) $(TEST_KERNEL64).elf : $(SRC64_DIR)/kernel/kernel64.ld
 	@$(MKDIR) $(dir $@)
 	$(X64_LD) $(X64_LDFLAGS) --defsym=KERNEL_MAX_BYTES=$(KERNEL64_MAX_BYTES) \
-		-o $@ $(KERNEL64_OBJS)
+		-o $@ $(filter %.o,$^)
 
 # 로더는 KERNEL64_SECTORS만큼만 읽는다. 커널이 그보다 커지면 뒷부분이 없는 채로
 # 실행되므로, 링크 직후에 크기를 확인하고 넘으면 빌드를 멈춘다.
-$(KERNEL64_BIN) : $(KERNEL64_ELF)
+$(KERNEL64_BIN) $(TEST_KERNEL64).bin : %.bin : %.elf
 	$(X64_OBJCOPY) -O binary $< $@
 	@size=$$(stat -c%s $@); budget=$$(expr $(KERNEL64_SECTORS) \* 512); \
 	if [ $$size -gt $$budget ]; then \
@@ -154,6 +166,13 @@ $(IMG64_FILE) : $(MBR64_BIN) $(BOOT64_BIN) $(LOADER64_BIN) $(KERNEL64_BIN) $(FON
 	@$(MKDIR) $(IMG64_DIR)
 	$(PYTHON) $(MKFAT32) --ext2-root $(ROOTFS64) $@ $(MBR64_BIN) $(BOOT64_BIN) $(LOADER64_BIN) $(KERNEL64_BIN) $(FONT_DIR)/H04.FNT $(foreach app,$(APP64_NAMES),$(app)=$(BUILD64_DIR)/app/$(app)/$(app).elf) $(foreach f,$(PY64_FILES),$(notdir $(f))=$(f))
 
+$(TEST_IMG64_FILE) : $(IMG64_FILE) $(TEST_KERNEL64).bin $(APP64_TARGETS)
+	@$(MKDIR) $(IMG64_DIR)
+	$(PYTHON) $(MKFAT32) --ext2-root $(ROOTFS64) $@ $(MBR64_BIN) $(BOOT64_BIN) \
+		$(LOADER64_BIN) $(TEST_KERNEL64).bin $(FONT_DIR)/H04.FNT \
+		$(foreach app,$(APP64_NAMES),$(app)=$(BUILD64_DIR)/app/$(app)/$(app).elf) \
+		$(foreach f,$(PY64_FILES),$(notdir $(f))=$(f))
+
 # -- 명령 --
 x86_64 : $(IMG64_FILE)
 
@@ -164,11 +183,11 @@ run64 : $(IMG64_FILE)
 # src64/drivers/ahci64.c를 타게 된다. 저장 장치를 고쳤으면 둘 다 돌려 봐야 한다.
 # 머꼬 병행 검사. 이미지 안의 머꼬와 호스트 CPython의 업스트림 머꼬를 같은
 # 입력으로 돌려 견준다. --ahci로 전송 경로도 바꾼다.
-parity64 : $(IMG64_FILE)
-	$(PYTHON) $(TOOL64PATH)/mowkow_parity.py
+parity64 : $(TEST_IMG64_FILE)
+	$(PYTHON) $(TOOL64PATH)/mowkow_parity.py --image $<
 
-parity64-ahci : $(IMG64_FILE)
-	$(PYTHON) $(TOOL64PATH)/mowkow_parity.py --ahci
+parity64-ahci : $(TEST_IMG64_FILE)
+	$(PYTHON) $(TOOL64PATH)/mowkow_parity.py --image $< --ahci
 
 run64-ahci : $(IMG64_FILE)
 	$(QEMU) -machine q35 -drive file=$(IMG64_FILE),format=raw,if=none,id=disk0 \

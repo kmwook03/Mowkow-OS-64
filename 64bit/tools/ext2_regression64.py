@@ -103,7 +103,7 @@ def build_image(folder: Path, probe: str = "unix_ext2_probe64.c",
             (tree / name).write_bytes(data)
     image = folder / "disk.img"
     boot = [(ROOT / "build64" / name).read_bytes() for name in (
-        "boot/mbr64.bin", "boot/boot64.bin", "boot/loader64.bin", "kernel/kernel64.bin")]
+        "boot/mbr64.bin", "boot/boot64.bin", "boot/loader64.bin", "kernel/kernel64-test.bin")]
     layout.build(image, boot[0], boot[1], boot[2], boot[3],
                  (ROOT / "common/font/H04.FNT").read_bytes(), programs, ext2_root=tree)
     return image

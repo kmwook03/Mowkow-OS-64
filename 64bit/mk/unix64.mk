@@ -75,11 +75,11 @@ $(eval $(call UNIX64_BIN_RULES,aarch64,A64_CC,-mgeneral-regs-only))
 unix64-bin : $(foreach a,x86_64 aarch64,$(UNIX64_BIN_NAMES:%=$(UNIX64_BUILD)/$(a)/bin/%.elf))
 
 .PHONY : test64-unix-exec test64-unix-exec-ahci
-test64-unix-exec : $(IMG64_FILE) unix64-sdk
+test64-unix-exec : $(TEST_IMG64_FILE) unix64-sdk
 	$(PYTHON) 64bit/tools/unix_exec_regression64.py \
 		$(if $(UNIX_EXEC_LOG64),--log $(UNIX_EXEC_LOG64))
 
-test64-unix-exec-ahci : $(IMG64_FILE) unix64-sdk
+test64-unix-exec-ahci : $(TEST_IMG64_FILE) unix64-sdk
 	$(PYTHON) 64bit/tools/unix_exec_regression64.py --ahci \
 		$(if $(UNIX_EXEC_LOG64),--log $(UNIX_EXEC_LOG64))
 
@@ -93,13 +93,13 @@ unix64-mlibc : unix64-sdk
 		--work "$(UNIX64_WORK)" --architecture $(UNIX64_MLIBC_ARCH) \
 		--sdk "$(UNIX64_BUILD)/$(UNIX64_MLIBC_ARCH)/sysroot"
 
-test64-unix-libc : $(IMG64_FILE) unix64-sdk
+test64-unix-libc : $(TEST_IMG64_FILE) unix64-sdk
 	@test -n "$(UNIX64_LIBC_SYSROOT)" || { echo 'Set UNIX64_LIBC_SYSROOT'; exit 1; }
 	$(PYTHON) 64bit/tools/unix_libc_regression64.py --sysroot "$(UNIX64_LIBC_SYSROOT)" \
 		$(if $(UNIX64_A64_LIBC_SYSROOT),--aarch64-sysroot "$(UNIX64_A64_LIBC_SYSROOT)") \
 		$(if $(UNIX_LIBC_LOG64),--log "$(UNIX_LIBC_LOG64)")
 
-test64-unix-libc-ahci : $(IMG64_FILE) unix64-sdk
+test64-unix-libc-ahci : $(TEST_IMG64_FILE) unix64-sdk
 	@test -n "$(UNIX64_LIBC_SYSROOT)" || { echo 'Set UNIX64_LIBC_SYSROOT'; exit 1; }
 	$(PYTHON) 64bit/tools/unix_libc_regression64.py --ahci \
 		--sysroot "$(UNIX64_LIBC_SYSROOT)" \
