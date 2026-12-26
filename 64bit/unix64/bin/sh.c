@@ -398,7 +398,8 @@ static int builtin(char **argv)
 		error = put(1, "내장: 이동(cd) 위치(pwd) 출력(echo) 작업(jobs)\n"
 			"      앞으로(fg) 뒤로(bg) 종료(exit) 도움말(help)\n"
 			"도구: 목록(ls) 읽기(cat) 세기(wc) 대기(sleep)\n"
-			"      새폴더(mkdir) 폴더삭제(rmdir) 삭제(rm)\n"
+			"      실행(run) 새폴더(mkdir) 폴더삭제(rmdir) 삭제(rm)\n"
+			"시스템: 새창(new) 시스템종료(shutdown) 메모리(mem) 태스크(tasks) 지우기(clear)\n"
 			"계정: 로그인(login) 사용자전환(su) 비밀번호(passwd) 사용자정보(id)\n"
 			"문법: a | b  a > 파일  a >> 파일  a < 파일  2>&1  a && b  a || b  a ; b  a &\n"
 			"키: Ctrl-C 중단  Ctrl-Z 멈춤  Ctrl-D 끝\n");

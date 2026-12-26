@@ -1,11 +1,5 @@
 --- a/shell/ash.c
 +++ b/shell/ash.c
-@@ -119 +119 @@
--//config:	are checked for mtime changes, and "you have mail"
-+//config:	are checked for mtime changes, and "메일이 도착했습니다"
-@@ -171 +171 @@
--//config:	even when there is a function with the same name.
-+//config:	even when there은(는) 함수입니다 with the same name.
 @@ -391 +391 @@
 -#define msg_illnum "Illegal number: %s"
 +#define msg_illnum "잘못된 숫자: %s"
@@ -83,15 +77,13 @@
 @@ -4243 +4252 @@
 -	mode = (**argv == 'f') ? FORK_FG : FORK_BG;
 +	mode = (**argv == 'f' || !strcmp(*argv, "앞으로")) ? FORK_FG : FORK_BG;
-@@ -4282 +4291,4 @@
+@@ -4282,4 +4291,2 @@
 -		s = stpncpy(s, strsignal(st), 32);
-+		if (WIFSTOPPED(status))
-+			s = stpcpy(s, "멈춤");
-+		else
-+			s = stpncpy(s, strsignal(st), 32);
-@@ -4284 +4296 @@
+-		if (WCOREDUMP(status)) {
 -			s = stpcpy(s, " (core dumped)");
-+			s = stpcpy(s, " (코어 덤프)");
+-		}
++		s += fmtstr(s, 48, "%s%s", WIFSTOPPED(status) ? "멈춤" : strsignal(st),
++			WCOREDUMP(status) ? " (코어 덤프)" : "");
 @@ -4288 +4300 @@
 -		s += fmtstr(s, 16, (st ? "Done(%d)" : "Done"), st);
 +		s += fmtstr(s, 16, (st ? "완료(%d)" : "완료"), st);
@@ -202,7 +194,7 @@
 +		{"이동", "cd"}, {"위치", "pwd"}, {"출력", "echo"}, {"작업", "jobs"},
 +		{"앞으로", "fg"}, {"뒤로", "bg"}, {"도움말", "help"}, {"종료", "exit"},
 +		{"서식출력", "printf"}, {"검사", "test"}, {"입력", "read"}, {"기다리기", "wait"},
-+		{"신호", "kill"}, {"실행", "exec"}, {"권한마스크", "umask"}, {"종류", "type"},
++		{"신호", "kill"}, {"교체", "exec"}, {"권한마스크", "umask"}, {"종류", "type"},
 +	};
 +
 +	for (unsigned i = 0; i < ARRAY_SIZE(names); i++) {
@@ -283,7 +275,7 @@
 +			ash_msg("%s: 잘못된 신호", *ap);
 @@ -14081 +14099 @@
 -		"Built-in commands:\n"
-+		"이동 위치 출력 작업 앞으로 뒤로 도움말 종료 실행 입력 서식출력 검사\n신호 기다리기 권한마스크 종류\n내장 명령:\n"
++		"이동 위치 출력 작업 앞으로 뒤로 도움말 종료 교체 입력 서식출력 검사\n신호 기다리기 권한마스크 종류\n새창(new) 시스템종료(shutdown) 메모리(mem) 태스크(tasks) 실행(run)\n내장 명령:\n"
 @@ -14217,7 +14234,0 @@
 -static const unsigned char timescmd_str[] ALIGN1 = {
 -	' ',  offsetof(struct tms, tms_utime),
@@ -394,9 +386,6 @@
 @@ -850 +850 @@
 -			syntax(NULL, "closing paren expected");
 +			syntax(NULL, "닫는 괄호가 필요합니다");
-@@ -872 +872 @@
--//			syntax(args0_op->op_text, "argument expected");
-+//			syntax(args0_op->op_text, "인수가 필요합니다");
 @@ -909 +909 @@
 -				bb_simple_error_msg("missing ]");
 +				bb_simple_error_msg("빠진 문자: ]");
@@ -408,12 +397,6 @@
 +		bb_error_msg("%s: 알 수 없는 피연산자", *args);
 --- a/coreutils/printf.c
 +++ b/coreutils/printf.c
-@@ -66 +66 @@
-- *  bash: printf: XXX: invalid number
-+ *  bash: printf: XXX: 잘못된 숫자
-@@ -68 +68 @@
-- *  bash: printf: 123XXX: invalid number
-+ *  bash: printf: 123XXX: 잘못된 숫자
 @@ -90 +90 @@
 -		bb_error_msg("invalid number '%s'", arg);
 +		bb_error_msg("잘못된 숫자 '%s'", arg);

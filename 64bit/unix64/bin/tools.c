@@ -1,6 +1,4 @@
-/* Small commands in one program, which acts by the name it was called. BusyBox
- * is to replace them.
- */
+/* Window and system commands, plus basic utilities for the SDK-only image. */
 #include "lib.h"
 
 static char buffer[4096];
@@ -119,15 +117,74 @@ static int list(char **argv)
 	return status;
 }
 
+static int run_program(char **argv, char **envp)
+{
+	char path[4096] = "/bin/";
+	const char *program = argv[1];
+	int64_t error;
+
+	if (program == NULL || *program == '\0') {
+		(void) put(2, "사용법: 실행 프로그램 [인수 ...]\n");
+		return 2;
+	}
+	for (const char *at = program; ; at++) {
+		if (*at == '/') { break; }
+		if (*at == '\0') {
+			size_t size = (size_t) (at - program);
+
+			if (size >= sizeof(path) - 5) {
+				complain(argv[0], program, -36);
+				return 126;
+			}
+			memcpy(path + 5, program, size + 1);
+			program = path;
+			break;
+		}
+	}
+	error = call(UNIX64_SYS_EXECVE, ADDRESS(program), ADDRESS(argv + 1), ADDRESS(envp), 0);
+	complain(argv[0], program, error);
+	return error == -2 ? 127 : 126;
+}
+
+static int system_command(const char *name, uint64_t operation, const char *label)
+{
+	int64_t result = call(operation, 0, 0, 0, 0);
+	char digits[21];
+
+	if (result < 0) {
+		complain(name, "실행 실패", result);
+		return 1;
+	}
+	if (label == NULL) { return 0; }
+	decimal(digits, (uint64_t) result);
+	return put(1, label) != 0 || put(1, digits) != 0 ||
+		put(1, operation == UNIX64_SYS_FREE_KIB ? " KiB\n" : "\n") != 0;
+}
+
 int main(int argc, char **argv, char **envp)
 {
 	const char *name = argc > 0 ? argv[0] : "";
 	char text[64];
 	int status;
 
-	(void) envp;
 	for (const char *at = name; *at != '\0'; at++) {
 		if (*at == '/') { name = at + 1; }
+	}
+	if (named_as(name, "run", "실행")) { return run_program(argv, envp); }
+	if (argc == 1) {
+		if (named_as(name, "shutdown", "시스템종료")) {
+			return system_command(name, UNIX64_SYS_POWEROFF, NULL);
+		}
+		if (named_as(name, "new", "새창")) {
+			return system_command(name, UNIX64_SYS_NEW_WINDOW, NULL);
+		}
+		if (named_as(name, "mem", "메모리")) {
+			return system_command(name, UNIX64_SYS_FREE_KIB, "여유 메모리: ");
+		}
+		if (named_as(name, "tasks", "태스크")) {
+			return system_command(name, UNIX64_SYS_TASK_COUNT, "태스크 수: ");
+		}
+		if (named_as(name, "clear", "지우기")) { return put(1, "\033[2J\033[H") != 0; }
 	}
 	if (named_as(name, "ls", "목록")) { return list(argv); }
 	if (named_as(name, "cat", "읽기")) { return each(argv, copy_out); }
