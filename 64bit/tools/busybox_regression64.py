@@ -12,6 +12,36 @@ from shutdown_regression64 import ShutdownConsole
 
 
 class BusyBoxConsole(ShellConsole, ShutdownConsole):
+    def scripts(self) -> None:
+        self.expect("새폴더 자료 ; 이동 자료 ; 위치", "/home/자료\n", "~/자료")
+        self.expect("출력 하나 > 글 ; 출력 둘 >> 글 ; 복사 글 둘 ; 옮기기 둘 셋", "")
+        self.expect("목록 -1", "글\n셋\n")
+        self.expect("ls -1 | grep 글 ; 검색 하나 셋 | 치환 s/하나/한글/", "글\n한글\n")
+        self.expect("cp 글 글 ; echo $?", "cp: '글'와(과) '글'은(는) 같은 파일입니다\n1\n")
+        self.expect("mv 셋 둘 && sed -n 2p 둘", "둘\n")
+        self.expect("출력 'for i in 하나 둘 ; do 출력 $i ; done | 세기' > ~/시험", "")
+        self.expect("출력 '종료 7' >> ~/시험 ; 셸 ~/시험 ; 출력 $?", "2 2 11\n7\n")
+        self.expect("sh -c 'x=3 ; echo $((x+2))' ; ash -c '위치'", "5\n/home/자료\n")
+        self.expect("mkdir /home2 ; 이동 /home2", "", "/home2")
+        self.expect("출력 ~ '~/글' ~user ; 이동 ~", "/home ~/글 ~user\n", "~")
+        self.expect("rm -r 자료 시험 ; rmdir /home2", "")
+        self.expect("없는명령 ; 출력 $?", "sh: 없는명령: 명령을 찾을 수 없습니다\n127\n")
+        print("ash: scripts, expansion, Korean paths, cp/mv/ls/grep/sed: PASS")
+
+    def job_control(self) -> None:
+        self.begin("sleep 100 | cat")
+        self.wait_seen(self.press("ctrl-z", 3), "멈춤", 15)
+        output = self.ready(self.begin("작업"), "stopped pipeline")
+        if "멈춤" not in output or "sleep 100" not in output:
+            raise AssertionError(output)
+        self.ready(self.begin("뒤로"), "bg")
+        if "실행 중" not in self.ready(self.begin("jobs"), "running pipeline"):
+            raise AssertionError("background job missing")
+        self.wait_seen(self.begin("앞으로"), "sleep 100", 10)
+        self.ready(self.press("ctrl-c"), "interrupt after fg")
+        self.expect("출력 $? ; 작업", "130\n")
+        print("ash: Ctrl-Z, jobs, bg, fg, Ctrl-C and foreground recovery: PASS")
+
     def permissions(self) -> None:
         self.expect("id", "uid=0(root) gid=0(root) groups=0(root)\n")
         self.expect("사용자정보 -u user ; id -Gn user", "1000\nuser\n")
@@ -79,6 +109,8 @@ def main() -> None:
         shutil.copyfile(args.image, image)
         with BusyBoxConsole(str(image), args.ahci, args.log) as console:
             console.enter()
+            console.scripts()
+            console.job_control()
             console.permissions()
             console.paths()
             console.streams()

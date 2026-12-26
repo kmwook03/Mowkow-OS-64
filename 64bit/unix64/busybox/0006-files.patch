@@ -1,0 +1,241 @@
+--- a/coreutils/libcoreutils/cp_mv_stat.c
++++ b/coreutils/libcoreutils/cp_mv_stat.c
+@@ -30 +30 @@
+-				bb_error_msg("can't stat '%s': Path has non-directory component", fn);
++				bb_error_msg("'%s' 정보 확인 실패: 경로에 폴더가 아닌 항목이 있습니다", fn);
+@@ -34 +34 @@
+-			bb_perror_msg("can't stat '%s'", fn);
++			bb_perror_msg("'%s' 정보 확인 실패", fn);
+--- a/coreutils/cp.c
++++ b/coreutils/cp.c
+@@ -188,0 +189,3 @@
++	/* No symlinks or utimes in the VFS. Reject before opening a destination. */
++	if (flags & (FILEUTILS_MAKE_SOFTLINK | FILEUTILS_PRESERVE_STATUS))
++		bb_simple_error_msg_and_die("심볼릭 링크와 속성 보존은 지원하지 않습니다");
+@@ -225 +228 @@
+-					bb_error_msg_and_die("'%s' is a directory", last);
++					bb_error_msg_and_die("'%s'은(는) 폴더입니다", last);
+--- a/coreutils/mv.c
++++ b/coreutils/mv.c
+@@ -51 +50,0 @@
+-	int copy_flag = 0;
+@@ -103 +102 @@
+-					bb_error_msg_and_die("'%s' is a directory", last);
++					bb_error_msg_and_die("'%s'은(는) 폴더입니다", last);
+@@ -128 +127 @@
+-				if (fprintf(stderr, "mv: overwrite '%s'? ", dest) < 0) {
++				if (fprintf(stderr, "%s: '%s'을(를) 덮어쓸까요? (y/n) ", applet_name, dest) < 0) {
+@@ -138,40 +137,2 @@
+-			int source_exists;
+-
+-			if (errno != EXDEV
+-			 || (source_exists = cp_mv_stat2(*argv, &statbuf, lstat)) < 1
+-			) {
+-				bb_perror_msg("can't rename '%s'", *argv);
+-			} else {
+-				static const char fmt[] ALIGN1 =
+-					"can't overwrite %sdirectory with %sdirectory";
+-
+-				if (dest_exists) {
+-					if (dest_exists == 3) {
+-						if (source_exists != 3) {
+-							bb_error_msg(fmt, "", "non-");
+-							goto RET_1;
+-						}
+-					} else {
+-						if (source_exists == 3) {
+-							bb_error_msg(fmt, "non-", "");
+-							goto RET_1;
+-						}
+-					}
+-					if (unlink(dest) < 0) {
+-						bb_perror_msg("can't remove '%s'", dest);
+-						goto RET_1;
+-					}
+-				}
+-				/* FILEUTILS_RECUR also prevents nasties like
+-				 * "read from device and write contents to dst"
+-				 * instead of "create same device node" */
+-				copy_flag = FILEUTILS_RECUR | FILEUTILS_PRESERVE_STATUS;
+-#if ENABLE_SELINUX
+-				copy_flag |= FILEUTILS_PRESERVE_SECURITY_CONTEXT;
+-#endif
+-				if ((copy_file(*argv, dest, copy_flag) >= 0)
+-				 && (remove_file(*argv, FILEUTILS_RECUR | FILEUTILS_FORCE) >= 0)
+-				) {
+-					goto RET_0;
+-				}
+-			}
++			/* Never unlink a destination for an unsupported cross-mount move. */
++			bb_perror_msg("'%s' 이동 실패", *argv);
+--- a/libbb/copy_file.c
++++ b/libbb/copy_file.c
+@@ -33 +33 @@
+-		bb_perror_msg("can't create '%s'", dest);
++		bb_perror_msg("'%s' 생성 실패", dest);
+@@ -50 +50 @@
+-		fprintf(stderr, "%s: overwrite '%s'? ", applet_name, dest);
++		fprintf(stderr, "%s: '%s'을(를) 덮어쓸까요? (y/n) ", applet_name, dest);
+@@ -59 +59 @@
+-			bb_error_msg("can't create '%s': Path does not exist", dest);
++			bb_error_msg("'%s' 생성 실패: 경로가 없습니다", dest);
+@@ -64 +64 @@
+-		bb_perror_msg("can't create '%s'", dest);
++		bb_perror_msg("'%s' 생성 실패", dest);
+@@ -98 +98 @@
+-		bb_perror_msg("can't stat '%s'", source);
++		bb_perror_msg("'%s' 정보 확인 실패", source);
+@@ -104 +104 @@
+-			bb_perror_msg("can't stat '%s'", dest);
++			bb_perror_msg("'%s' 정보 확인 실패", dest);
+@@ -111 +111 @@
+-			bb_error_msg("'%s' and '%s' are the same file", source, dest);
++			bb_error_msg("'%s'와(과) '%s'은(는) 같은 파일입니다", source, dest);
+@@ -136,0 +137,5 @@
++	if ((flags & FILEUTILS_RECUR) && !S_ISDIR(source_stat.st_mode)
++	 && !S_ISREG(source_stat.st_mode)) {
++		bb_error_msg("특수 파일은 복사할 수 없습니다: %s", source);
++		return -1;
++	}
+@@ -144 +149 @@
+-			bb_error_msg("omitting directory '%s'", source);
++			bb_error_msg("폴더 '%s' 건너뜀", source);
+@@ -152 +157 @@
+-			bb_error_msg("recursion detected, omitting directory '%s'",
++			bb_error_msg("재귀 복사 감지, 폴더 '%s' 건너뜀",
+@@ -159 +164 @@
+-				bb_error_msg("target '%s' is not a directory", dest);
++				bb_error_msg("대상 '%s'은(는) 폴더가 아닙니다", dest);
+@@ -176 +181 @@
+-				bb_perror_msg("can't create directory '%s'", dest);
++				bb_perror_msg("폴더 '%s' 생성 실패", dest);
+@@ -182 +187 @@
+-				bb_perror_msg("can't stat '%s'", dest);
++				bb_perror_msg("'%s' 정보 확인 실패", dest);
+@@ -192,0 +198 @@
++			bb_simple_perror_msg(source);
+@@ -197 +203,10 @@
+-		while ((d = readdir(dp)) != NULL) {
++		for (;;) {
++			errno = 0;
++			d = readdir(dp);
++			if (!d) {
++				if (errno) {
++					bb_simple_perror_msg(source);
++					retval = -1;
++				}
++				break;
++			}
+@@ -209 +224,4 @@
+-		closedir(dp);
++		if (closedir(dp) < 0) {
++			bb_simple_perror_msg(source);
++			retval = -1;
++		}
+@@ -214 +232 @@
+-			bb_perror_msg("can't preserve %s of '%s'", "permissions", dest);
++			bb_perror_msg("%s 보존 실패: '%s'", "권한", dest);
+@@ -248 +266 @@
+-				bb_perror_msg("can't create link '%s'", dest);
++				bb_perror_msg("링크 '%s' 생성 실패", dest);
+@@ -283 +301 @@
+-						bb_perror_msg("can't create link '%s'", dest);
++						bb_perror_msg("링크 '%s' 생성 실패", dest);
+@@ -368 +386 @@
+-			bb_perror_msg("error writing to '%s'", dest);
++			bb_perror_msg("'%s' 쓰기 실패", dest);
+@@ -404 +422 @@
+-					bb_perror_msg("can't preserve %s of '%s'", "ownership", dest);
++					bb_perror_msg("%s 보존 실패: '%s'", "소유권", dest);
+@@ -414 +432 @@
+-			bb_perror_msg("can't create '%s'", dest);
++			bb_perror_msg("'%s' 생성 실패", dest);
+@@ -434 +452 @@
+-			bb_perror_msg("can't preserve %s of '%s'", "times", dest);
++			bb_perror_msg("%s 보존 실패: '%s'", "시각", dest);
+@@ -437 +455 @@
+-			bb_perror_msg("can't preserve %s of '%s'", "ownership", dest);
++			bb_perror_msg("%s 보존 실패: '%s'", "소유권", dest);
+@@ -440 +458 @@
+-			bb_perror_msg("can't preserve %s of '%s'", "permissions", dest);
++			bb_perror_msg("%s 보존 실패: '%s'", "권한", dest);
+--- a/coreutils/ls.c
++++ b/coreutils/ls.c
+@@ -756,2 +756,2 @@
+-	cur->dn_rdev_maj = major(statbuf.st_rdev);
+-	cur->dn_rdev_min = minor(statbuf.st_rdev);
++	cur->dn_rdev_maj = 0; /* No device numbers on the wire */
++	cur->dn_rdev_min = 0;
+@@ -939 +939,10 @@
+-	while ((entry = readdir(dir)) != NULL) {
++	for (;;) {
++		errno = 0;
++		entry = readdir(dir);
++		if (!entry) {
++			if (errno) {
++				bb_simple_perror_msg(path);
++				G.exit_code = EXIT_FAILURE;
++			}
++			break;
++		}
+@@ -963 +972,4 @@
+-	closedir(dir);
++	if (closedir(dir) < 0) {
++		bb_simple_perror_msg(path);
++		G.exit_code = EXIT_FAILURE;
++	}
+@@ -1028 +1040 @@
+-				printf("total %-"HUMAN_READABLE_MAX_WIDTH_STR"s\n",
++				printf("합계 %-"HUMAN_READABLE_MAX_WIDTH_STR"s\n",
+@@ -1034 +1046 @@
+-				printf("total %"OFF_FMT"u\n", calculate_blocks(subdnp));
++				printf("합계 %"OFF_FMT"u\n", calculate_blocks(subdnp));
+--- a/libbb/xregcomp.c
++++ b/libbb/xregcomp.c
+@@ -29 +29 @@
+-		bb_error_msg_and_die("bad regex '%s': %s", regex, errmsg);
++		bb_error_msg_and_die("잘못된 정규식 '%s'", regex);
+--- a/editors/sed.c
++++ b/editors/sed.c
+@@ -343 +343 @@
+-	bb_error_msg_and_die("unmatched '%c'", delimiter);
++	bb_error_msg_and_die("'%c' 짝이 맞지 않습니다", delimiter);
+@@ -358 +358 @@
+-		bb_simple_error_msg_and_die("bad format in substitution expression");
++		bb_simple_error_msg_and_die("치환식 형식이 잘못되었습니다");
+@@ -405 +405 @@
+-				bb_simple_error_msg_and_die("no previous regexp");
++				bb_simple_error_msg_and_die("이전 정규식이 없습니다");
+@@ -423 +423 @@
+-		bb_simple_error_msg_and_die("empty filename");
++		bb_simple_error_msg_and_die("파일 이름이 비었습니다");
+@@ -512 +512 @@
+-			bb_simple_error_msg_and_die("bad option in substitution expression");
++			bb_simple_error_msg_and_die("치환식 옵션이 잘못되었습니다");
+@@ -581 +581 @@
+-				bb_error_msg_and_die("command '%c' uses only one address", sed_cmd->cmd);
++				bb_error_msg_and_die("'%c' 명령에는 주소가 하나만 필요합니다", sed_cmd->cmd);
+@@ -602 +602 @@
+-				bb_error_msg_and_die("command '%c' uses only one address", sed_cmd->cmd);
++				bb_error_msg_and_die("'%c' 명령에는 주소가 하나만 필요합니다", sed_cmd->cmd);
+@@ -643 +643 @@
+-		bb_error_msg_and_die("unsupported command %c", sed_cmd->cmd);
++		bb_error_msg_and_die("지원하지 않는 명령 %c", sed_cmd->cmd);
+@@ -732 +732 @@
+-				bb_simple_error_msg_and_die("no address after comma");
++				bb_simple_error_msg_and_die("쉼표 뒤에 주소가 없습니다");
+@@ -750 +750 @@
+-			bb_simple_error_msg_and_die("missing command");
++			bb_simple_error_msg_and_die("명령이 없습니다");
+@@ -835 +835 @@
+-			bb_simple_error_msg_and_die("no previous regexp");
++			bb_simple_error_msg_and_die("이전 정규식이 없습니다");
+@@ -951 +951 @@
+-	bb_error_msg_and_die("can't find label for jump to '%s'", label);
++	bb_error_msg_and_die("이동할 표지 '%s'을(를) 찾지 못했습니다", label);
+@@ -1236 +1236 @@
+-						bb_simple_error_msg_and_die("unterminated {");
++						bb_simple_error_msg_and_die("닫히지 않은 {");
+@@ -1575 +1575 @@
+-		die_func = cleanup_outname;
++		bb_simple_error_msg_and_die("원본 직접 수정은 지원하지 않습니다");

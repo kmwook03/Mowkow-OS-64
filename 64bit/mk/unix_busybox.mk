@@ -17,14 +17,21 @@ $(BUSYBOX64_STAGE)/.prepared : $(BUSYBOX64_DIR)/busybox.config \
 # Only link the libbb helpers used by the selected commands. The upstream
 # target makefiles also compile Linux-specific helpers unconditionally.
 BUSYBOX64_APPLETS = coreutils/head coreutils/tail coreutils/cat coreutils/wc \
-	coreutils/mkdir coreutils/rm coreutils/ln coreutils/id coreutils/chmod coreutils/chown
+	coreutils/mkdir coreutils/rm coreutils/ln coreutils/id coreutils/chmod coreutils/chown \
+	coreutils/cp coreutils/mv coreutils/ls coreutils/libcoreutils/cp_mv_stat \
+	findutils/grep editors/sed shell/ash shell/ash_ptr_hack shell/math shell/shell_common \
+	coreutils/echo coreutils/printf coreutils/test coreutils/test_ptr_hack procps/kill
 BUSYBOX64_LIB = bb_cat common_bufsiz copyfd default_error_retval fclose_nonstdin \
 	fflush_stdout_and_exit full_write get_line_from_file getopt32 llist messages \
 	perror_msg perror_nomsg_and_die read safe_strncpy safe_write verror_msg \
 	wfopen wfopen_input xatonum xfunc_die xfuncs_printf \
 	ask_confirmation concat_path_file concat_subpath_file get_last_path_component \
 	isdirectory last_char_is make_directory parse_mode remove_file \
-	bb_pwd bb_strtonum recursive_action
+	bb_pwd bb_strtonum recursive_action copy_file inode_hash xfuncs mode_string procps \
+	auto_string xrealloc_vector printable_string unicode xreadlink xregcomp \
+	lineedit lineedit_ptr_hack endofname read_key read_printf safe_poll signals \
+	u_signal_names compare_string_array time skip_whitespace single_argv bb_getgroups \
+	process_escape_sequence
 BUSYBOX64_SOURCES = $(BUSYBOX64_APPLETS) libpwdgrp/uidgid_get \
 	 $(addprefix libbb/,$(BUSYBOX64_LIB))
 
@@ -88,7 +95,8 @@ unix64-busybox : unix64-busybox-x86_64 $(if $(UNIX64_A64_LIBC_SYSROOT),unix64-bu
 
 ifeq ($(UNIX64_BUSYBOX),1)
 BUSYBOX64_FILES = $(addprefix $(ROOTFS64)/bin/,head 앞줄 tail 뒷줄 cat 읽기 wc 세기 \
-	mkdir 새폴더 rm 삭제 ln 연결 id 사용자정보 chmod 권한변경 chown 소유자변경)
+	mkdir 새폴더 rm 삭제 ln 연결 id 사용자정보 chmod 권한변경 chown 소유자변경 \
+	ls 목록 cp 복사 mv 옮기기 grep 검색 sed 치환 ash 셸 sh 명령셸)
 $(ROOTFS64)/bin/head : $(UNIX64_BUILD)/x86_64/bin/busybox.elf
 	install -D -m 0755 $< $@
 # mke2fs preserves hard links, so every command gets a real path at the

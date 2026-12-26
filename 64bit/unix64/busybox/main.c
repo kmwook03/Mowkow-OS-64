@@ -9,6 +9,12 @@ int ln_main(int argc, char **argv);
 int id_main(int argc, char **argv);
 int chmod_main(int argc, char **argv);
 int chown_main(int argc, char **argv);
+int cp_main(int argc, char **argv);
+int mv_main(int argc, char **argv);
+int ls_main(int argc, char **argv);
+int grep_main(int argc, char **argv);
+int sed_main(int argc, char **argv);
+int ash_main(int argc, char **argv);
 int head_main(int argc, char **argv);
 int tail_main(int argc, char **argv);
 
@@ -28,6 +34,13 @@ static const struct applet64 commands[] = {
 	{ "id", "사용자정보", "[-ugG] [-nr] [사용자]", id_main },
 	{ "chmod", "권한변경", "[-R] 권한 파일...", chmod_main },
 	{ "chown", "소유자변경", "[-Rh] 사용자[:그룹] 파일...", chown_main },
+	{ "cp", "복사", "[-Rfin] 원본... 대상", cp_main },
+	{ "mv", "옮기기", "[-fin] 원본... 대상", mv_main },
+	{ "ls", "목록", "[-1al] [경로...]", ls_main },
+	{ "grep", "검색", "[-inrv] 패턴 [파일...]", grep_main },
+	{ "sed", "치환", "[-n] 식 [파일...]", sed_main },
+	{ "ash", "셸", "[-c 명령] [스크립트]", ash_main },
+	{ "sh", "명령셸", "[-c 명령] [스크립트]", ash_main },
 	{ "head", "앞줄", "[-qv] [-n 줄수 | -c 바이트수] [파일...]", head_main },
 	{ "tail", "뒷줄", "[-f] [-n 줄수 | -c 바이트수] [파일...]", tail_main },
 };
