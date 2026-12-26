@@ -74,7 +74,9 @@ static void console64_init_with_sheet(const struct BOOTINFO64 *boot_info,
 	console64_message(MESSAGE_CONSOLE_X8664);
 #endif
 	console64_message(MESSAGE_INPUT_HINT64);
+#ifdef MOWKOW64_TEST_CONSOLE
 	console_prompt64(con);
+#endif
 }
 
 void console64_init(const struct BOOTINFO64 *boot_info)
@@ -93,10 +95,12 @@ void console64_init_on_sheet(const struct BOOTINFO64 *boot_info,
 static void console_task_main64(void)
 {
 	struct CONSOLE64 *con = console_self64();
+#ifndef MOWKOW64_TEST_CONSOLE
+	int failures = 0;
+#endif
 
 	for (;;) {
-		/* 명령 하나가 끝나 프롬프트로 돌아온 자리 -- 자물쇠를 쥔 것이
-		   없는, 콘솔을 접기에 안전한 유일한 지점이다. */
+		/* All process resources are detached before publishing close_ready. */
 		if (con->close_requested != 0) {
 			uint64_t irq_state;
 
@@ -110,7 +114,23 @@ static void console_task_main64(void)
 			/* A spurious wake must never resume command execution after ready. */
 			continue;
 		}
+#ifdef MOWKOW64_TEST_CONSOLE
 		console64_process_key(con, console_wait_key64(con));
+#else
+		uint64_t start = unix_ticks64();
+		int status = process64_launch_init64(con);
+
+		if (con->close_requested) { continue; }
+		/* Missing login or shell must not cause unlimited rapid restarts. */
+		if (status == 0 || unix_ticks64() - start >= 100) { failures = 0; }
+		if (status < 0 || (status > 0 && ++failures >= 3)) {
+			failures = 0;
+			console64_message_con(con, MESSAGE_INIT_FAILED64);
+			(void) console_wait_key64(con);
+		} else if (con != console64_active()) {
+			console64_request_close(con);
+		}
+#endif
 	}
 }
 
@@ -229,7 +249,9 @@ struct CONSOLE64 *console64_create(void)
 		goto out;
 	}
 	gui_publish_console64(con);
+#ifdef MOWKOW64_TEST_CONSOLE
 	console_prompt64(con);
+#endif
 out:
 	platform_irq_restore64(irq_state);
 	return con;

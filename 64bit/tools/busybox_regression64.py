@@ -12,6 +12,8 @@ from shutdown_regression64 import ShutdownConsole
 
 
 class BusyBoxConsole(ShellConsole, ShutdownConsole):
+    boot_prompt = "~ $ "
+
     def scripts(self) -> None:
         self.expect("새폴더 자료 ; 이동 자료 ; 위치", "/home/자료\n", "~/자료")
         self.expect("출력 하나 > 글 ; 출력 둘 >> 글 ; 복사 글 둘 ; 옮기기 둘 셋", "")
@@ -108,14 +110,12 @@ def main() -> None:
         image = Path(directory) / "disk.img"
         shutil.copyfile(args.image, image)
         with BusyBoxConsole(str(image), args.ahci, args.log) as console:
-            console.enter()
             console.scripts()
             console.job_control()
             console.permissions()
             console.paths()
             console.streams()
             console.lines()
-            console.leave()
             console.shutdown("shutdown")
 
 

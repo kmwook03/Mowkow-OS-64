@@ -13,6 +13,8 @@ from shell_regression64 import ShellConsole
 
 
 class EditorConsole(ShellConsole, FaultConsole):
+    boot_prompt = "~ $ "
+
     def edit(self) -> None:
         self.expect("출력 처음 > 글", "")
         self.expect("nano < 글", "표준 입력이 터미널이 아닙니다\n")
@@ -57,15 +59,12 @@ def run(source: Path, ahci: bool, log: str) -> None:
         image = Path(directory) / "disk.img"
         shutil.copyfile(source, image)
         with EditorConsole(str(image), ahci, log) as console:
-            console.enter()
             console.edit()
-            console.leave()
             console.shutdown("shutdown")
         expected = {"/home/글": "한가글처음\n".encode(), "/home/새글": "둘째\n".encode()}
         if mkfat32_64.verify_ext2(image, "clean", tuple(expected)) != expected:
             raise AssertionError("saved editor bytes differ on disk")
         with EditorConsole(str(image), ahci, log + "-fault") as console:
-            console.enter()
             console.fail_save()
 
 

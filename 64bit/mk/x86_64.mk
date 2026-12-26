@@ -162,9 +162,12 @@ $(foreach app,$(APP64_SINGLE_NAMES),$(eval $(call APP64_RULES,$(app))))
 # -- 이미지 만들기 --
 # 부트 섹터, 2단계 로더, 커널은 예약 영역에 넣고 나머지는 파일로 넣는다.
 # app=경로 꼴로 넘기면 그 이름이 파일 이름이 된다(한글 이름은 VFAT 긴 이름).
-$(IMG64_FILE) : $(MBR64_BIN) $(BOOT64_BIN) $(LOADER64_BIN) $(KERNEL64_BIN) $(FONT_DIR)/H04.FNT $(APP64_TARGETS) $(PY64_FILES) $(MKFAT32)
+$(IMG64_FILE) : $(MBR64_BIN) $(BOOT64_BIN) $(LOADER64_BIN) $(KERNEL64_BIN) \
+		$(FONT_DIR)/H04.FNT $(PY64_FILES) $(MKFAT32) 64bit/mk/x86_64.mk
 	@$(MKDIR) $(IMG64_DIR)
-	$(PYTHON) $(MKFAT32) --ext2-root $(ROOTFS64) $@ $(MBR64_BIN) $(BOOT64_BIN) $(LOADER64_BIN) $(KERNEL64_BIN) $(FONT_DIR)/H04.FNT $(foreach app,$(APP64_NAMES),$(app)=$(BUILD64_DIR)/app/$(app)/$(app).elf) $(foreach f,$(PY64_FILES),$(notdir $(f))=$(f))
+	$(PYTHON) $(MKFAT32) --ext2-root $(ROOTFS64) $@ $(MBR64_BIN) $(BOOT64_BIN) \
+		$(LOADER64_BIN) $(KERNEL64_BIN) $(FONT_DIR)/H04.FNT \
+		$(foreach f,$(PY64_FILES),$(notdir $(f))=$(f))
 
 $(TEST_IMG64_FILE) : $(IMG64_FILE) $(TEST_KERNEL64).bin $(APP64_TARGETS)
 	@$(MKDIR) $(IMG64_DIR)
