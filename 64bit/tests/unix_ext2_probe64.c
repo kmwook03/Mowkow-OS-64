@@ -1,42 +1,10 @@
 /* ext2 across reboots and device faults, one mode per run; raw syscalls, no
  * libc. tools/ext2_regression64.py boots, injects the faults and checks the disk.
  */
-#include <mowkow/syscall64.h>
-#include <stddef.h>
-#include <stdint.h>
+#define PROBE64 "ext2"
+#include "unix_probe64.h"
 
-void exec_probe_entry64(uintptr_t argument, char **legacy_argv);
-
-static int64_t call64(uint64_t number, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d)
-{
-	return unix64_syscall6(number, a, b, c, d, 0, 0);
-}
-
-static void message64(const char *text)
-{
-	size_t size = 0;
-
-	while (text[size] != 0) { size++; }
-#ifdef EXEC_LAUNCHER64
-	(void) call64(2, 1, (uintptr_t) text, size, 0);
-#else
-	(void) call64(UNIX64_SYS_WRITE, 1, (uintptr_t) text, size, 0);
-#endif
-}
-
-#ifdef EXEC_LAUNCHER64
-void exec_probe_entry64(uintptr_t argument, char **legacy_argv)
-{
-	char *args[] = {"ioprobe", argument > 1 ? legacy_argv[1] : "", NULL};
-	char *env[] = {NULL};
-
-	(void) call64(UNIX64_SYS_EXECVE, (uintptr_t) "/boot/ioprobe", (uintptr_t) args,
-		(uintptr_t) env, 0);
-	message64("ext2: FAIL launcher\n");
-	(void) call64(1, 1, 0, 0, 0);
-	__builtin_trap();
-}
-#else
+#ifndef EXEC_LAUNCHER64
 #define BLOCK64 4096
 /* 12 direct and 28 indirect blocks, then one behind the double indirect. */
 #define DENSE64 40
@@ -51,30 +19,6 @@ static const char *const names64[] = {
 };
 #define NAMES64 (sizeof(names64) / sizeof(names64[0]))
 static struct UNIX_STAT64 stats64[NAMES64], saved64[NAMES64];
-
-static void stop64(int status)
-{
-	(void) call64(UNIX64_SYS_EXIT, (uintptr_t) status, 0, 0, 0);
-	__builtin_trap();
-}
-
-static void require64(int64_t actual, int64_t expected, unsigned int line)
-{
-	char text[] = "ext2: FAIL line 0000 result -0000\n";
-	uint64_t value = (uint64_t) (actual < 0 ? -actual : actual);
-
-	if (actual == expected) { return; }
-	for (int i = 0; i < 4; i++) {
-		text[19 - i] = (char) ('0' + line % 10);
-		text[32 - i] = (char) ('0' + value % 10);
-		line /= 10;
-		value /= 10;
-	}
-	text[28] = actual < 0 ? '-' : '+';
-	message64(text);
-	stop64(1);
-}
-#define EXPECT64(actual, expected) require64((int64_t) (actual), (expected), __LINE__)
 
 static int64_t open64(const char *path, unsigned int flags)
 {
@@ -270,9 +214,6 @@ void exec_probe_entry64(uintptr_t argument, char **legacy_argv)
 	default:
 		EXPECT64(mode[0], 0);
 	}
-	message64("ext2: PASS ");
-	message64(mode);
-	message64("\n");
-	stop64(0);
+	pass64(mode);
 }
 #endif

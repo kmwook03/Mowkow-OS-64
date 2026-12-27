@@ -11,5 +11,7 @@ int unix_futex_wake64(uintptr_t address);
 int unix_clock_get64(uintptr_t output);
 /* Both platforms call once per 100-Hz IRQ, before scheduler selection. */
 void unix_wait_tick64(uint64_t ticks);
+/* The latest such tick; IRQ-safe. */
+uint64_t unix_ticks64(void);
 
 #endif

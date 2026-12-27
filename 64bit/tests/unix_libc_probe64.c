@@ -2,6 +2,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mowkow/syscall64.h>
+#include <setjmp.h>
+#include <poll.h>
+#include <pty.h>
+#include <signal.h>
+#include <sys/ioctl.h>
+#include <sys/select.h>
+#include <time.h>
+#include <termios.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,6 +83,219 @@ static void signal_handler64(int number)
 	REQUIRE(unix64_syscall6(UNIX64_SYS_SIGNAL_RETURN, 0, 0, 0, 0, 0, 0) == -EINVAL);
 	fp_control64(0, 0);
 	signal_count64++;
+}
+
+static sigjmp_buf jump64;
+static volatile sig_atomic_t caught64;
+static void catch64(int number) { caught64 = number; }
+static void escape64(int number) { siglongjmp(jump64, number); }
+
+static void posix_signals64(void)
+{
+	struct sigaction action = {.sa_handler = catch64, .sa_flags = SA_RESTART}, old;
+	sigset_t set, before;
+	int status;
+
+	sigemptyset(&action.sa_mask);
+	REQUIRE(sigaction(SIGUSR1, &action, NULL) == 0);
+	REQUIRE(sigaction(SIGUSR1, NULL, &old) == 0 && old.sa_handler == catch64);
+	REQUIRE(old.sa_flags == SA_RESTART);
+	REQUIRE(sigaction(SIGKILL, &action, NULL) == -1 && errno == EINVAL);
+	REQUIRE(raise(SIGUSR1) == 0 && caught64 == SIGUSR1);
+	sigemptyset(&set); sigaddset(&set, SIGUSR1);
+	REQUIRE(sigprocmask(SIG_BLOCK, &set, &before) == 0 && !sigismember(&before, SIGUSR1));
+	caught64 = 0;
+	REQUIRE(kill(getpid(), SIGUSR1) == 0 && caught64 == 0);
+	REQUIRE(sigpending(&set) == 0 && sigismember(&set, SIGUSR1));
+	REQUIRE(sigsuspend(&before) == -1 && errno == EINTR && caught64 == SIGUSR1);
+	REQUIRE(sigprocmask(SIG_SETMASK, &before, NULL) == 0);
+	/* More escapes than the kernel keeps frames for. */
+	REQUIRE(signal(SIGINT, escape64) == SIG_DFL);
+	for (volatile int round = 0; round < 20; round++) {
+		if (sigsetjmp(jump64, 1) == 0) { raise(SIGINT); REQUIRE(0); }
+	}
+	REQUIRE(signal(SIGINT, SIG_DFL) == escape64);
+	pid_t child = fork();
+
+	if (child == 0) {
+		if (setpgid(0, 0) != 0 || getpgrp() != getpid()) { _exit(1); }
+		sigemptyset(&set); sigaddset(&set, SIGUSR1);
+		(void) sigprocmask(SIG_BLOCK, &set, NULL);
+		(void) raise(SIGSTOP);
+		/* Its death would hide that it continued. */
+		(void) sigsuspend(&before);
+		abort();
+	}
+	REQUIRE(waitpid(child, &status, WUNTRACED) == child);
+	REQUIRE(WIFSTOPPED(status) && WSTOPSIG(status) == SIGSTOP);
+	REQUIRE(killpg(child, SIGCONT) == 0);
+	REQUIRE(waitpid(child, &status, WCONTINUED) == child && WIFCONTINUED(status));
+	REQUIRE(kill(child, SIGUSR1) == 0);
+	REQUIRE(waitpid(child, &status, 0) == child);
+	REQUIRE(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+	REQUIRE(getsid(0) == getpid() && kill(child, 0) == -1 && errno == ESRCH);
+	printf("libc %d: SIGNAL PASS\n", identifier);
+}
+
+static void terminal64(void)
+{
+	struct termios mode, raw;
+	struct winsize size;
+	char name[16], byte;
+
+	REQUIRE(tcgetattr(0, &mode) == 0 && (mode.c_lflag & (ICANON | ECHO | ISIG)) ==
+		(ICANON | ECHO | ISIG) && mode.c_cc[VINTR] == 3 && mode.c_cc[VMIN] == 1);
+	REQUIRE(cfgetospeed(&mode) == B38400);
+	raw = mode;
+	cfmakeraw(&raw);
+	raw.c_cc[VMIN] = 0;
+	REQUIRE(tcsetattr(0, TCSAFLUSH, &raw) == 0 && read(0, &byte, 1) == 0);
+	REQUIRE(tcgetattr(1, &raw) == 0 && !(raw.c_lflag & ICANON) && !(raw.c_oflag & OPOST));
+	REQUIRE(tcsetattr(0, TCSADRAIN, &mode) == 0 && tcdrain(1) == 0 && tcflush(0, TCIFLUSH) == 0);
+	REQUIRE(tcflow(1, TCOOFF) == 0 && tcflow(1, TCOON) == 0);
+	REQUIRE(tcsetattr(0, 7, &mode) == -1 && errno == EINVAL);
+	REQUIRE(ioctl(1, TIOCGWINSZ, &size) == 0 && size.ws_row > 1 && size.ws_col > 1);
+	REQUIRE(tcgetpgrp(0) == getpgrp() && tcgetsid(0) == getsid(0));
+	REQUIRE(tcsetpgrp(0, getpgrp()) == 0 && tcsetpgrp(0, 99999) == -1 && errno == EPERM);
+	REQUIRE(ttyname_r(0, name, sizeof(name)) == 0 && strcmp(name, "/dev/tty") == 0);
+	REQUIRE(ttyname_r(0, name, 4) == ERANGE);
+	int fd = open("/dev/null", O_RDONLY);
+
+	REQUIRE(tcgetattr(fd, &mode) == -1 && errno == ENOTTY);
+	REQUIRE(tcgetpgrp(fd) == -1 && errno == ENOTTY && close(fd) == 0);
+	printf("libc %d: TTY PASS\n", identifier);
+}
+
+/* What the terminal shows, up to and with `end`. */
+static void shows64(int master, const char *end)
+{
+	char text[256];
+	size_t length = 0, size = strlen(end);
+
+	do {
+		REQUIRE(length < sizeof(text) && read(master, &text[length++], 1) == 1);
+	} while (length < size || memcmp(&text[length - size], end, size) != 0);
+}
+
+static void pseudo64(void)
+{
+	struct winsize size = {.ws_row = 7, .ws_col = 30};
+	struct sigaction action = {.sa_handler = catch64};
+	char name[32], own[32];
+	int master, slave, status;
+	pid_t child;
+
+	(void) fflush(stdout);
+	child = forkpty(&master, name, NULL, &size);
+	if (child == 0) {
+		sigset_t set, none;
+
+		sigemptyset(&action.sa_mask); sigemptyset(&none);
+		sigemptyset(&set); sigaddset(&set, SIGWINCH);
+		(void) sigprocmask(SIG_BLOCK, &set, NULL);
+		(void) sigaction(SIGWINCH, &action, NULL);
+		if (ttyname_r(0, own, sizeof(own)) != 0 || strcmp(own, name) != 0) { _exit(1); }
+		if (tcgetpgrp(0) != getpid() || tcgetsid(2) != getpid()) { _exit(2); }
+		if (ioctl(0, TIOCGWINSZ, &size) != 0 || size.ws_col != 30) { _exit(3); }
+		slave = open("/dev/tty", O_RDWR | O_NOCTTY);
+		if (write(slave, "ready\n", 6) != 6 || close(slave) != 0) { _exit(4); }
+		(void) sigsuspend(&none);
+		if (ioctl(0, TIOCGWINSZ, &size) != 0 || size.ws_row != 8) { _exit(5); }
+		if (fgets(own, sizeof(own), stdin) == NULL || printf("<%s>", own) < 0) { _exit(6); }
+		(void) fflush(stdout);
+		for (;;) { (void) pause(); }
+	}
+	REQUIRE(child > 0 && strncmp(name, "/dev/pts/", 9) == 0 && isatty(master));
+	REQUIRE(strcmp(ptsname(master), name) == 0 && ptsname_r(master, own, 5) == ERANGE);
+	shows64(master, "ready\r\n");
+	REQUIRE(tcgetpgrp(master) == child);
+	size.ws_row = 8;
+	REQUIRE(ioctl(master, TIOCSWINSZ, &size) == 0 && write(master, "한\n", 4) == 4);
+	shows64(master, "한\r\n");
+	shows64(master, "<한\r\n>");
+	REQUIRE(close(master) == 0 && waitpid(child, &status, 0) == child);
+	REQUIRE(WIFSIGNALED(status) && WTERMSIG(status) == SIGHUP);
+
+	master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+	REQUIRE(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0);
+	REQUIRE(unlockpt(1) == -1 && errno == EINVAL && ptsname(1) == NULL && errno == ENOTTY);
+	slave = open(ptsname(master), O_RDWR);
+	/* This session has its terminal already. */
+	REQUIRE(slave >= 0 && ioctl(slave, TIOCSCTTY, 0) == -1 && errno == EPERM);
+	REQUIRE(ioctl(slave, TIOCNOTTY) == -1 && errno == ENOTTY);
+	REQUIRE(tcgetpgrp(slave) == -1 && errno == ENOTTY && close(slave) == 0);
+	REQUIRE(read(master, own, 1) == -1 && errno == EIO && close(master) == 0);
+	printf("libc %d: PTY PASS\n", identifier);
+}
+
+static int64_t elapsed64(const struct timespec *start)
+{
+	struct timespec now;
+
+	REQUIRE(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+	return (now.tv_sec - start->tv_sec) * 1000 + (now.tv_nsec - start->tv_nsec) / 1000000;
+}
+
+static void waits64(void)
+{
+	const struct timespec nap = {0, 200000000};
+	struct timespec start, left;
+	struct timeval limit = {0, 50000};
+	struct sigaction action = {.sa_handler = catch64};
+	struct pollfd files[2];
+	fd_set reads, writes;
+	sigset_t set, none;
+	int ends[2], status;
+	pid_t child;
+
+	REQUIRE(pipe(ends) == 0 && clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+	files[0] = (struct pollfd) {.fd = ends[0], .events = POLLIN};
+	files[1] = (struct pollfd) {.fd = 31, .events = POLLIN};
+	REQUIRE(poll(files, 1, 100) == 0 && elapsed64(&start) >= 100);
+	REQUIRE(poll(files, 2, -1) == 1 && files[1].revents == POLLNVAL);
+	child = fork();
+	if (child == 0) {
+		_exit(nanosleep(&nap, NULL) != 0 || write(ends[1], "x", 1) != 1);
+	}
+	REQUIRE(poll(files, 1, -1) == 1 && files[0].revents == POLLIN);
+	REQUIRE(waitpid(child, &status, 0) == child && status == 0);
+	FD_ZERO(&reads); FD_ZERO(&writes);
+	FD_SET(ends[0], &reads); FD_SET(ends[1], &reads); FD_SET(ends[1], &writes);
+	REQUIRE(select(ends[1] + 1, &reads, &writes, NULL, NULL) == 2);
+	REQUIRE(FD_ISSET(ends[0], &reads) && !FD_ISSET(ends[1], &reads));
+	REQUIRE(FD_ISSET(ends[1], &writes) && read(ends[0], &status, 1) == 1);
+	REQUIRE(select(ends[0] + 1, &reads, NULL, NULL, &limit) == 0 && !FD_ISSET(ends[0], &reads));
+	FD_SET(31, &reads);
+	REQUIRE(select(32, &reads, NULL, NULL, NULL) == -1 && errno == EBADF);
+
+	/* A signal let in only by pselect ends it, before it could be missed. */
+	sigemptyset(&action.sa_mask); sigemptyset(&none);
+	sigemptyset(&set); sigaddset(&set, SIGUSR1);
+	REQUIRE(sigaction(SIGUSR1, &action, NULL) == 0);
+	REQUIRE(sigprocmask(SIG_BLOCK, &set, NULL) == 0 && raise(SIGUSR1) == 0);
+	caught64 = 0;
+	REQUIRE(pselect(0, NULL, NULL, NULL, NULL, &none) == -1 && errno == EINTR);
+	REQUIRE(caught64 == SIGUSR1 && sigprocmask(SIG_BLOCK, NULL, &none) == 0);
+	REQUIRE(sigismember(&none, SIGUSR1) && sigprocmask(SIG_UNBLOCK, &set, NULL) == 0);
+	child = fork();
+	if (child == 0) {
+		(void) nanosleep(&nap, NULL);
+		_exit(kill(getppid(), SIGUSR1) != 0);
+	}
+	REQUIRE(nanosleep(&(struct timespec) {5, 0}, &left) == -1 && errno == EINTR);
+	REQUIRE(left.tv_sec == 4 && waitpid(child, &status, 0) == child && status == 0);
+
+	/* A stop makes a sleep neither shorter nor start over. */
+	REQUIRE(clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+	child = fork();
+	if (child == 0) { _exit((int) sleep(1)); }
+	REQUIRE(nanosleep(&nap, NULL) == 0 && kill(child, SIGSTOP) == 0);
+	REQUIRE(waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status));
+	REQUIRE(nanosleep(&nap, NULL) == 0 && kill(child, SIGCONT) == 0);
+	REQUIRE(waitpid(child, &status, 0) == child && status == 0);
+	REQUIRE(elapsed64(&start) >= 1000 && elapsed64(&start) < 1390);
+	REQUIRE(close(ends[0]) == 0 && close(ends[1]) == 0);
+	printf("libc %d: POLL PASS\n", identifier);
 }
 
 static void fork_probe64(void)
@@ -255,11 +476,12 @@ int main(int argc, char **argv)
 
 	REQUIRE(copy > fd && fcntl(copy, F_GETFD) == 0);
 	REQUIRE(lseek(copy, 0, SEEK_CUR) == 11);
-	/* Status flags belong to the shared OFD; console NONBLOCK awaits A3. */
+	/* Status flags belong to the shared OFD. */
 	REQUIRE(fcntl(copy, F_SETFL, O_RDWR | O_APPEND | O_NONBLOCK) == 0);
 	REQUIRE(fcntl(fd, F_GETFL) == (O_RDONLY | O_APPEND | O_NONBLOCK));
 	REQUIRE(fcntl(fd, F_SETFL, 0) == 0 && fcntl(copy, F_GETFL) == O_RDONLY);
-	REQUIRE(fcntl(0, F_SETFL, O_NONBLOCK) == -1 && errno == ENOTSUP);
+	REQUIRE(fcntl(0, F_SETFL, O_NONBLOCK) == 0 && read(0, buffer, 1) == -1);
+	REQUIRE(errno == EAGAIN && fcntl(0, F_SETFL, 0) == 0);
 	REQUIRE(fcntl(1, F_GETFL) == O_WRONLY);
 	REQUIRE(fcntl(copy, F_SETFD, FD_CLOEXEC) == 0 && fcntl(copy, F_GETFD) == FD_CLOEXEC);
 	REQUIRE(dup2(fd, copy) == copy && fcntl(copy, F_GETFD) == 0);
@@ -277,6 +499,16 @@ int main(int argc, char **argv)
 	REQUIRE(read(fd, buffer, sizeof(buffer)) == 6 && memcmp(buffer, "input\n", 6) == 0);
 	REQUIRE(close(fd) == 0);
 	REQUIRE(read(fd, buffer, 1) == -1 && errno == EBADF);
+	int ends[2];
+	struct stat info, other;
+
+	REQUIRE(pipe(ends) == 0 && fcntl(ends[0], F_GETFD) == 0);
+	REQUIRE(fstat(ends[0], &info) == 0 && S_ISFIFO(info.st_mode));
+	REQUIRE(write(ends[1], "pipe", 4) == 4 && read(ends[0], buffer, 9) == 4);
+	REQUIRE(fcntl(ends[0], F_SETFL, O_NONBLOCK) == 0);
+	REQUIRE(read(ends[0], buffer, 1) == -1 && errno == EAGAIN);
+	REQUIRE(lseek(ends[0], 0, SEEK_CUR) == -1 && errno == ESPIPE);
+	REQUIRE(close(ends[1]) == 0 && read(ends[0], buffer, 1) == 0 && close(ends[0]) == 0);
 	REQUIRE(isatty(0) && isatty(1) && isatty(2));
 	FILE *stream = fopen("libc.txt", "r");
 
@@ -341,8 +573,6 @@ int main(int argc, char **argv)
 	REQUIRE(pread(fd, buffer, 1, 0) == -1 && errno == EBADF && close(fd) == 0);
 	REQUIRE(pread(0, buffer, 1, 0) == -1 && errno == ESPIPE);
 	/* stat/fstat translate FAT metadata; dirfds wait for the VFS. */
-	struct stat info, other;
-
 	fd = open("libc.out", O_RDONLY);
 	REQUIRE(fd >= 0 && fstat(fd, &info) == 0 && stat("libc.out", &other) == 0);
 	REQUIRE(S_ISREG(info.st_mode) && (info.st_mode & 0777) == 0644 && info.st_size == 3);
@@ -482,6 +712,10 @@ int main(int argc, char **argv)
 		execve(round == 1 ? "../bin/libcprobe" : "libcprobe", args, env);
 		REQUIRE(0);
 	}
+	posix_signals64();
+	terminal64();
+	pseudo64();
+	waits64();
 	fork_probe64();
 	REQUIRE(atexit(finished) == 0);
 	printf("libc %d: WAIT\n", identifier);

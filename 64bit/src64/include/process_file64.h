@@ -5,6 +5,8 @@
 #include <mutex64.h>
 
 struct UNIX_FILE64;
+struct PIPE64;
+struct TTY64;
 
 /* Immutable for the OFD lifetime. Called in task context; callbacks may sleep
  * but must not reacquire the OFD mutex or access user memory. Seekable OFDs
@@ -16,7 +18,10 @@ struct UNIX_FILE64;
  * Read/write/seek return signed count/offset or errno; stat/truncate/sync
  * return 0 or errno. Failed seek must preserve backend state. Stat writes only its
  * snapshot. Truncate keeps the cursor; FAT, which has no holes, clamps it to
- * a shrunken EOF.
+ * a shrunken EOF. Release, optional, runs once under irq-save when the last
+ * reference goes; it must not sleep. Poll, optional, returns UNIX64_POLL* bits
+ * under irq-save; whatever changes them ends in process64_wake_on64(). Files
+ * without it never block.
  */
 struct PROCESS_FILE_OPS64 {
 	int64_t (*read)(struct UNIX_FILE64 *file, void *buffer, size_t size);
@@ -29,12 +34,13 @@ struct PROCESS_FILE_OPS64 {
 		int64_t offset);
 	int64_t (*write_at)(struct UNIX_FILE64 *file, const void *buffer, size_t size,
 		int64_t offset);
+	void (*release)(struct UNIX_FILE64 *file);
+	int (*poll)(const struct UNIX_FILE64 *file);
 };
 
 #define PROCESS_FILE_READ64 1U
 #define PROCESS_FILE_WRITE64 2U
 #define PROCESS_FILE_APPEND64 4U
-/* Accepted only where reads cannot block (seekable files) until A3's TTY. */
 #define PROCESS_FILE_NONBLOCK64 8U
 #define PROCESS_FILE_STATUS64 (PROCESS_FILE_APPEND64 | PROCESS_FILE_NONBLOCK64)
 
@@ -52,8 +58,12 @@ struct UNIX_FILE64 {
 	/* FAT by default; a VFS open callback may replace it. */
 	const struct PROCESS_FILE_OPS64 *ops;
 	struct FDHANDLE64 handle;
-	/* Console streams only; outlived by every process that can share the OFD. */
+	/* Legacy console streams only; outlived by every process that can share the OFD. */
 	struct CONSOLE64 *console;
+	/* UNIX terminals only; holds a reference. */
+	struct TTY64 *tty;
+	/* Pipe ends only; see pipe64.c. */
+	struct PIPE64 *pipe;
 	/* Node-backed files (tmpfs): a reference dropped with the last OFD
 	 * reference, and the shared cursor under the OFD mutex.
 	 */
@@ -61,19 +71,28 @@ struct UNIX_FILE64 {
 	int64_t offset;
 };
 
+/* OFDs in the system. A table never filled costs nothing. */
+#define PROCESS_FILE_POOL64 256
+
 int process_file_inherit64(struct PROCESS64 *parent, struct PROCESS64 *child);
 /* Install console stdio in an unpublished process with an empty table:
  * fd 0 is a read-only input OFD and fds 1/2 share one write-only output OFD.
  * Returns 0 or -ENFILE, leaving the table empty on failure.
  */
 int process_file_stdio64(struct PROCESS64 *process, struct CONSOLE64 *console);
-/* Make a reserved OFD a stream on the calling process's console, in the
- * directions its access bits allow; for /dev's open callback. Task context.
- * Returns 0, or -ENXIO without a console, leaving the OFD unchanged.
+/* Make a reserved OFD a stream on the calling process's controlling terminal,
+ * in the directions its access bits allow; for /dev's open callback. Task
+ * context. Returns 0, or -ENXIO without one, leaving the OFD unchanged.
  */
 int process_file_console64(struct UNIX_FILE64 *file);
 /* Nonzero when an open descriptor names a console stream. irq-safe snapshot. */
 int process_file_tty64(const struct PROCESS64_FILE *file);
+/* Turn a legacy process's console streams into streams of `tty`, as it execs its
+ * first UNIX image. Each takes a reference. Caller holds irq-save.
+ */
+void process_file_set_terminal64(struct PROCESS64 *process, struct TTY64 *tty);
+/* The UNIX terminal an open descriptor or a master names, borrowed, or NULL. */
+struct TTY64 *process_file_terminal64(const struct PROCESS64_FILE *file);
 /* Validate an open descriptor's access mode for one direction without I/O:
  * 0 or -EBADF.
  */
@@ -111,6 +130,12 @@ int process_file_truncate_path64(struct PROCESS64 *process, const char *path,
  */
 int process_file_open_legacy64(struct PROCESS64 *process, const char *name,
 	unsigned int flags, int *newfd);
+/* Create a pipe and install its read end in fds[0] and its write end in
+ * fds[1], the two lowest free slots. flags may hold PROCESS_FILE_NONBLOCK64.
+ * Returns 0, -EMFILE, -ENFILE or -ENOMEM, changing nothing on failure.
+ */
+int process_file_pipe64(struct PROCESS64 *process, unsigned int flags, int cloexec,
+	int fds[2]);
 /* Descriptor duplication over every slot, including stdio. Task context only,
  * under the single-execution-flow ownership above. Both return 0 or errno.
  * dup chooses the lowest free slot >= minimum and writes a kernel-owned newfd
@@ -127,7 +152,7 @@ int process_file_get_cloexec64(struct PROCESS64 *process, int fd, int *cloexec);
 int process_file_set_cloexec64(struct PROCESS64 *process, int fd, int cloexec);
 /* Same task/table ownership as dup. Status is per OFD, shared by every alias.
  * Get writes PROCESS_FILE_* bits only on success. Set replaces APPEND/NONBLOCK
- * and keeps access bits; other bits are EINVAL, NONBLOCK on a stream ENOTSUP.
+ * and keeps access bits; other bits are EINVAL.
  */
 int process_file_get_status64(struct PROCESS64 *process, int fd, unsigned int *flags);
 int process_file_set_status64(struct PROCESS64 *process, int fd, unsigned int flags);

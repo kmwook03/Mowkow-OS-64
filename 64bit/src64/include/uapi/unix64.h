@@ -25,7 +25,8 @@
 #define UNIX64_SYS_WRITE 0x102      /* fd, buffer, count -> signed byte count */
 #define UNIX64_SYS_FORK 0x103       /* -> child PID in parent, 0 in child */
 #define UNIX64_SYS_EXECVE 0x104     /* path, argv, envp */
-#define UNIX64_SYS_WAITPID 0x105    /* pid, int32_t *status, options -> PID */
+/* pid (> 0, -1 any, 0 own group, < -1 group), int32_t *status, options -> PID */
+#define UNIX64_SYS_WAITPID 0x105
 #define UNIX64_SYS_GETPID 0x106
 #define UNIX64_SYS_GETPPID 0x107
 #define UNIX64_SYS_TCB_SET 0x108     /* aligned writable user thread pointer */
@@ -40,7 +41,8 @@
 #define UNIX64_SYS_CLOCK_GET 0x111   /* monotonic timespec output, 10-ms resolution */
 /* A1 internal signal 32. Not POSIX sigaction/kill/job control.
  * SET(handler, restorer), zero/zero disables; RAISE() calls handler(32).
- * One active delivery; nested RAISE returns EBUSY. RETURN() is restorer-only.
+ * Blocked while its handler runs; nested RAISE returns EBUSY. RETURN() is
+ * for restorers only, those of SIGACTION handlers included.
  */
 #define UNIX64_SYS_SIGNAL_SET 0x112
 #define UNIX64_SYS_SIGNAL_RAISE 0x113
@@ -82,6 +84,7 @@
 #define UNIX64_SYS_FSTAT 0x11d
 #define UNIX64_SYS_STAT 0x11e
 #define UNIX64_S_IFMT 0170000
+#define UNIX64_S_IFIFO 0010000
 #define UNIX64_S_IFCHR 0020000
 #define UNIX64_S_IFDIR 0040000
 #define UNIX64_S_IFREG 0100000
@@ -111,6 +114,80 @@
 #define UNIX64_SYS_MKDIR 0x124
 #define UNIX64_SYS_RENAME 0x125
 #define UNIX64_SYS_LINK 0x126
+/* int32_t fds[2] (read end, write end), flags of CLOEXEC and NONBLOCK -> 0.
+ * 64 KiB; writes up to 4096 bytes are atomic. Reading an empty pipe is EOF
+ * once every write descriptor is closed; writing without a reader is EPIPE.
+ */
+#define UNIX64_SYS_PIPE 0x127
+#define UNIX64_PIPE_CLOEXEC 1
+#define UNIX64_PIPE_NONBLOCK 2
+/* number, const struct UNIX_SIGACTION64 *, struct UNIX_SIGACTION64 *old -> 0.
+ * Either pointer may be null. KILL and STOP are EINVAL. A handler is called
+ * as f(number) and returns to the restorer, which issues SIGNAL_RETURN.
+ */
+#define UNIX64_SYS_SIGACTION 0x128
+/* how, set -> the previous set. Sets hold bit number - 1. */
+#define UNIX64_SYS_SIGMASK 0x129
+#define UNIX64_SYS_SIGPENDING 0x12a  /* -> blocked signals that are pending */
+#define UNIX64_SYS_SIGSUSPEND 0x12b  /* set -> EINTR after a handler ran */
+/* pid (> 0, 0 own group, -1 every other process, < -1 group), number or 0. */
+#define UNIX64_SYS_KILL 0x12c
+#define UNIX64_SYS_SETPGID 0x12d     /* pid or 0, pgid or 0 -> 0 */
+#define UNIX64_SYS_GETPGID 0x12e     /* pid or 0 -> pgid */
+#define UNIX64_SYS_SETSID 0x12f      /* -> new session ID */
+#define UNIX64_SYS_GETSID 0x130      /* pid or 0 -> session ID */
+/* fd, UNIX64_TTY_* operation, argument, when -> 0 unless noted. ENOTTY for other
+ * files and, for the groups, a terminal that is not the caller's; EIO once it
+ * has hung up. A background group that changes a terminal gets SIGTTOU.
+ */
+#define UNIX64_SYS_TTY_CONTROL 0x131
+/* struct UNIX_POLL64 *, count, milliseconds (< 0 for no limit), const uint64_t *
+ * signal set for the time of the wait or NULL -> entries with results. Files
+ * that never block are always ready. A handler ends it with EINTR, whatever
+ * its flags; a stop does not. At most 32 entries; none makes it a sleep.
+ */
+#define UNIX64_SYS_POLL 0x132
+#define UNIX64_POLLIN 1
+#define UNIX64_POLLOUT 4
+#define UNIX64_POLLERR 8         /* these three come unasked */
+#define UNIX64_POLLHUP 16
+#define UNIX64_POLLNVAL 32
+
+#define UNIX64_SIGHUP 1
+#define UNIX64_SIGINT 2
+#define UNIX64_SIGQUIT 3
+#define UNIX64_SIGILL 4
+#define UNIX64_SIGTRAP 5
+#define UNIX64_SIGABRT 6
+#define UNIX64_SIGBUS 7
+#define UNIX64_SIGFPE 8
+#define UNIX64_SIGKILL 9
+#define UNIX64_SIGUSR1 10
+#define UNIX64_SIGSEGV 11
+#define UNIX64_SIGUSR2 12
+#define UNIX64_SIGPIPE 13
+#define UNIX64_SIGALRM 14
+#define UNIX64_SIGTERM 15
+#define UNIX64_SIGCHLD 17
+#define UNIX64_SIGCONT 18
+#define UNIX64_SIGSTOP 19
+#define UNIX64_SIGTSTP 20
+#define UNIX64_SIGTTIN 21
+#define UNIX64_SIGTTOU 22
+#define UNIX64_SIGURG 23
+#define UNIX64_SIGWINCH 28
+
+#define UNIX64_SIG_DFL 0
+#define UNIX64_SIG_IGN 1
+#define UNIX64_SIG_BLOCK 0
+#define UNIX64_SIG_UNBLOCK 1
+#define UNIX64_SIG_SETMASK 2
+#define UNIX64_SA_NOCLDSTOP 0x1U
+#define UNIX64_SA_NOCLDWAIT 0x2U
+/* Reissue an interrupted READ, WRITE or WAITPID; others report EINTR. */
+#define UNIX64_SA_RESTART 0x10000000U
+#define UNIX64_SA_NODEFER 0x40000000U
+#define UNIX64_SA_RESETHAND 0x80000000U
 /* Wire commands are independent of libc's F_* values. GETFD ignores argument;
  * SETFD accepts only FD_CLOEXEC bits. Unsupported commands return EINVAL.
  */
@@ -125,7 +202,7 @@
 /* Per-OFD status word, shared by dup/fork aliases. GETFL ignores argument and
  * returns an FL access mode plus APPEND/NONBLOCK. SETFL ignores access-mode
  * bits, replaces APPEND/NONBLOCK and rejects other bits with EINVAL.
- * NONBLOCK on a stream (console) is ENOTSUP. FL values are not open flags.
+ * FL values are not open flags.
  */
 #define UNIX64_F_GETFL 5
 #define UNIX64_F_SETFL 6
@@ -149,7 +226,81 @@
 #define UNIX64_OPEN_TRUNC 16
 #define UNIX64_OPEN_APPEND 32
 #define UNIX64_OPEN_EXCL 64
+#define UNIX64_TTY_GETATTR 1     /* struct UNIX_TERMIOS64 * */
+/* struct UNIX_TERMIOS64 *, when: TCSANOW, TCSADRAIN, TCSAFLUSH. Bits that are
+ * not supported are dropped and read back as 0.
+ */
+#define UNIX64_TTY_SETATTR 2
+#define UNIX64_TTY_FLUSH 3       /* TCIFLUSH, TCOFLUSH, TCIOFLUSH */
+#define UNIX64_TTY_FLOW 4        /* TCOOFF, TCOON, TCIOFF, TCION */
+#define UNIX64_TTY_DRAIN 5
+#define UNIX64_TTY_GETPGRP 6     /* -> foreground group */
+#define UNIX64_TTY_SETPGRP 7     /* group of the caller's session, else EPERM */
+#define UNIX64_TTY_GETSIZE 8     /* struct UNIX_WINSIZE64 * */
+#define UNIX64_TTY_SETSIZE 9
+#define UNIX64_TTY_GETSID 10     /* -> session */
+/* A session leader without a terminal takes one that no session has; EPERM
+ * otherwise. Leaving sends SIGHUP and SIGCONT to the foreground group. The end of
+ * the leader leaves a pseudoterminal too. Opening a terminal never takes it.
+ */
+#define UNIX64_TTY_CONTROL_SET 11
+#define UNIX64_TTY_CONTROL_LEAVE 12
+/* -> N of /dev/pts/N, on it or on the master that opening /dev/ptmx made. The
+ * master reads what programs write and types what it writes; EIO when they have
+ * all closed the terminal. Closing it hangs the terminal up. ENOTTY for others.
+ */
+#define UNIX64_TTY_NUMBER 13
+#define UNIX64_TCSAFLUSH 2
+#define UNIX64_TCOFLUSH 1
+#define UNIX64_TCIOFLUSH 2
+#define UNIX64_TCOOFF 0
+#define UNIX64_TCOON 1
+#define UNIX64_TCION 3
+
+/* Supported termios bits and indices, equal to libc's. */
+#define UNIX64_INLCR 0100
+#define UNIX64_IGNCR 0200
+#define UNIX64_ICRNL 0400
+#define UNIX64_IXON 02000
+#define UNIX64_IXANY 04000
+#define UNIX64_IXOFF 010000      /* kept, without effect */
+#define UNIX64_IUTF8 040000
+#define UNIX64_OPOST 1
+#define UNIX64_ONLCR 4
+#define UNIX64_CS8 060
+#define UNIX64_CREAD 0200
+#define UNIX64_CBAUD 010017      /* any speed is kept, without effect */
+#define UNIX64_B38400 017
+#define UNIX64_ISIG 1
+#define UNIX64_ICANON 2
+#define UNIX64_ECHO 010
+#define UNIX64_ECHOE 020
+#define UNIX64_ECHOK 040
+#define UNIX64_ECHONL 0100
+#define UNIX64_NOFLSH 0200
+#define UNIX64_TOSTOP 0400
+#define UNIX64_ECHOCTL 01000
+#define UNIX64_IEXTEN 0100000    /* kept, without effect */
+#define UNIX64_VINTR 0
+#define UNIX64_VQUIT 1
+#define UNIX64_VERASE 2
+#define UNIX64_VKILL 3
+#define UNIX64_VEOF 4
+#define UNIX64_VTIME 5
+#define UNIX64_VMIN 6
+#define UNIX64_VSTART 8
+#define UNIX64_VSTOP 9
+#define UNIX64_VSUSP 10
+#define UNIX64_VEOL 11
+#define UNIX64_NCCS 32
+
 #define UNIX64_WAIT_NOHANG 1
+#define UNIX64_WAIT_UNTRACED 2
+#define UNIX64_WAIT_CONTINUED 8
+/* Status: exit code << 8, or the fatal signal, or a stop's signal << 8 | 0x7f,
+ * or this.
+ */
+#define UNIX64_WAIT_CONTINUED_STATUS 0xffff
 
 #define UNIX64_ENOEXEC 8
 #define UNIX64_ENOSYS 38
@@ -164,6 +315,34 @@
  * Sysdeps convert these records field by field to libc structures. Callers
  * zero reserved fields; the kernel never exports its padding or private data.
  */
+struct UNIX_TERMIOS64 {
+	uint32_t iflag;
+	uint32_t oflag;
+	uint32_t cflag;
+	uint32_t lflag;
+	/* 0 disables a control character. */
+	uint8_t cc[UNIX64_NCCS];
+};
+
+struct UNIX_POLL64 {
+	int32_t fd;         /* negative: skipped */
+	int16_t events, results;
+};
+
+struct UNIX_WINSIZE64 {
+	uint16_t rows;
+	uint16_t columns;
+	uint16_t pixel_width;
+	uint16_t pixel_height;
+};
+
+struct UNIX_SIGACTION64 {
+	uint64_t handler;
+	uint64_t restorer;
+	uint32_t mask;
+	uint32_t flags;
+};
+
 struct UNIX_TIMESPEC64 {
 	int64_t seconds;
 	int64_t nanoseconds;

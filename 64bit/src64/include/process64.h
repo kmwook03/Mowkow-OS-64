@@ -4,11 +4,12 @@
 #include <address_space64.h>
 #include <arch/user_context64.h>
 #include <fd64.h>
+#include <signal64.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <vfs64.h>
 
-#define PROCESS64_MAX_FILES 8
+#define PROCESS64_MAX_FILES 32
 #define PROCESS64_MAX_ARGS 8
 /* Includes the terminating NUL; MAX_ARGS includes argv[0] when present. */
 #define PROCESS64_CMDLINE_MAX 1024U
@@ -21,6 +22,8 @@
 #define PROCESS64_MAX 32U
 #define PROCESS64_PID_MAX 0x7fffffffU
 #define PROCESS64_WAIT_NOHANG 1U
+#define PROCESS64_WAIT_UNTRACED 2U
+#define PROCESS64_WAIT_CONTINUED 8U
 
 struct PROCESS64_RANGE {
 	uintptr_t base;
@@ -97,22 +100,30 @@ struct PROCESS64 {
 	uint32_t pid;
 	uint32_t parent_pid;
 	struct TASK64 *waiter;
+	/* What process64_wait_on64() sleeps on, else NULL. */
+	const void *channel;
+	/* When that sleep began and how long it may last, 0 without limit. */
+	uint64_t channel_start;
+	uint64_t channel_ticks;
 	int started;
 	int orphan;
 	int auto_reap;
 	int legacy_owner;
 	int wait_status;
+	/* Process group and session, IDs of their first members. */
+	uint32_t pgid;
+	uint32_t sid;
+	/* setpgid may no longer move it from outside. */
+	int execed;
+	int stopped;
+	/* A stop or continue WAITPID has not reported yet, in its encoding. */
+	int job_status;
 	int exited;
 	int exit_status;
 	/* Fork runner is parked before collect kills it and releases its stack. */
 	struct TASK64 *fork_task;
 	struct USER_BACKING64 runner_storage;
-	struct USER_CONTEXT64 signal_context;
-	uintptr_t signal_handler;
-	uintptr_t signal_restorer;
-	uintptr_t signal_return_sp;
-	int signal_active;
-	int signal_pending;
+	struct PROCESS64_SIGNALS signals;
 	struct PROCESS64_FILE files[PROCESS64_MAX_FILES];
 	/* Working directory, NULL and "" meaning "/". Owned like files[] by the
 	 * single execution flow: chdir replaces it, fork takes a reference, exec
@@ -143,6 +154,18 @@ int process64_signal_send64(int64_t pid);
 int process64_signal_pending64(const struct PROCESS64 *process);
 /* IRQ-off native return only: deliver after kernel continuations unwind. */
 int process64_native_return64(void *frame, void *fp);
+/* Sleep until process64_wake_on64(channel). The caller holds irq-save, has
+ * just found its condition false, and checks it again afterwards: wakes may be
+ * spurious. Returns 0 with IRQs still off, or -EINTR without sleeping when a
+ * signal or a console close is pending. Current process, task context.
+ */
+int process64_wait_on64(const void *channel);
+/* The same, but wakes after `ticks` at the latest unless that is 0. */
+int process64_wait_time64(const void *channel, uint64_t ticks);
+/* The same until a wake on whatever channel. */
+int process64_wait_any64(uint64_t ticks);
+/* Wake every process sleeping on channel. IRQ-safe, never sleeps. */
+void process64_wake_on64(const void *channel);
 /* IRQ-safe retry of internal-signal/close wakes for fork runners and waiters. */
 void process64_wake_tick64(void);
 
@@ -170,7 +193,9 @@ int process64_reserve_child(struct PROCESS64 *parent, struct PROCESS64 **result)
  * must not dereference it after return.
  */
 int process64_run_prepared(struct PROCESS64 *process);
-/* pid > 0 or -1; only NOHANG is supported. Outputs are unchanged on error.
+/* pid as for waitpid: > 0 one child, -1 any, 0 the caller's group, < -1 group
+ * -pid. Outputs are unchanged on error. UNTRACED and CONTINUED also report,
+ * once each, a child that stopped or continued; it stays a child.
  * Returns 0 with reaped_pid=0 when NOHANG finds only live children.
  * One waiter per parent (A: one execution flow); second waiter gets -EBUSY.
  * A console close interrupts blocking wait with -EINTR; caller unwinds to
@@ -191,6 +216,8 @@ int process64_reap_console64(const struct CONSOLE64 *console);
 /* IRQ-safe ownership query, including detached cleanup in progress. */
 int process64_console_busy64(const struct CONSOLE64 *console);
 struct PROCESS64 *process64_current(void);
+/* For walks under irq-save: a table entry, NULL if free or past the end. */
+struct PROCESS64 *process64_slot64(size_t index);
 /* Current task only, no nested use. Lazily grows a supervisor-only I/O buffer
  * up to the largest user range. Failed frees retain ownership; return NULL.
  * Size zero returns a valid kernel address without allocating.

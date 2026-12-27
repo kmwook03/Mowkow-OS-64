@@ -19,9 +19,9 @@ $(foreach v,$(shell $(PYTHON) $(MKFAT32) --make-vars),$(eval $(v)))
 
 # 로더가 읽어 들이는 커널 섹터 수이자 커널 크기 상한. 예약 영역은 992섹터
 # (507,904바이트)까지 있으므로 그 안에서는 올려도 파일 시스템이 밀리지 않는다.
-# 800섹터일 때 커널이 389,540바이트(95.1%)라 남은 자리가 20KiB뿐이었다.
-# 992섹터 천장 아래로 여유를 두고 960으로 올린다.
-KERNEL64_SECTORS = 960
+# 터미널이 들어오며 960섹터를 넘어 천장까지 올렸다. 더 필요하면 예약 영역과
+# 로더의 임시 버퍼(0x10000~0x90000, 1024섹터)를 함께 넓혀야 한다.
+KERNEL64_SECTORS = 992
 KERNEL64_MAX_BYTES := $(shell expr $(KERNEL64_SECTORS) \* 512)
 
 # -- 소스 찾기 --
@@ -145,7 +145,7 @@ $(foreach app,$(APP64_SINGLE_NAMES),$(eval $(call APP64_RULES,$(app))))
 # app=경로 꼴로 넘기면 그 이름이 파일 이름이 된다(한글 이름은 VFAT 긴 이름).
 $(IMG64_FILE) : $(MBR64_BIN) $(BOOT64_BIN) $(LOADER64_BIN) $(KERNEL64_BIN) $(FONT_DIR)/H04.FNT $(APP64_TARGETS) $(PY64_FILES) $(MKFAT32)
 	@$(MKDIR) $(IMG64_DIR)
-	$(PYTHON) $(MKFAT32) $@ $(MBR64_BIN) $(BOOT64_BIN) $(LOADER64_BIN) $(KERNEL64_BIN) $(FONT_DIR)/H04.FNT $(foreach app,$(APP64_NAMES),$(app)=$(BUILD64_DIR)/app/$(app)/$(app).elf) $(foreach f,$(PY64_FILES),$(notdir $(f))=$(f))
+	$(PYTHON) $(MKFAT32) --ext2-root $(ROOTFS64) $@ $(MBR64_BIN) $(BOOT64_BIN) $(LOADER64_BIN) $(KERNEL64_BIN) $(FONT_DIR)/H04.FNT $(foreach app,$(APP64_NAMES),$(app)=$(BUILD64_DIR)/app/$(app)/$(app).elf) $(foreach f,$(PY64_FILES),$(notdir $(f))=$(f))
 
 # -- 명령 --
 x86_64 : $(IMG64_FILE)

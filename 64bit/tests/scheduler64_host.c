@@ -253,30 +253,20 @@ static int test_entry_and_kill64(void)
 	return 0;
 }
 
+/* One level holds every task there can be, so a wake never lacks room. */
 static int test_queue_capacity64(void)
 {
-	struct TASK64 *full[MAX_TASKS64_LV];
-	struct TASK64 *extra;
-	uint32_t i;
+	struct TASK64 *full[MAX_TASKS64];
+	uint32_t count = 0;
 
-	for (i = 0; i < MAX_TASKS64_LV; i++) {
-		full[i] = task_alloc64();
-		CHECK64(full[i] != NULL);
-		CHECK64(task_run64(full[i], 2, 1) == 0);
+	while ((full[count] = task_alloc64()) != NULL) {
+		CHECK64(task_run64(full[count], 2, 1) == 0);
+		count++;
+		CHECK64(count < MAX_TASKS64);
 	}
-	extra = task_alloc64();
-	CHECK64(extra != NULL);
-	CHECK64(task_run64(extra, 2, 1) == TASK64_ERR_NOMEM);
-	CHECK64(extra->flags == TASK64_FLAGS_ALLOCATED);
-	CHECK64(task_run64(extra, 3, 1) == 0);
-	CHECK64(task_run64(extra, 2, 1) == TASK64_ERR_NOMEM);
-	CHECK64(extra->flags == TASK64_FLAGS_RUNNING && extra->level == 3);
-	CHECK64(task_validate64() == 0);
-
-	CHECK64(task_kill64(extra) == 0);
-	for (i = 0; i < MAX_TASKS64_LV; i++) {
-		CHECK64(task_kill64(full[i]) == 0);
-	}
+	CHECK64(count > MAX_TASKS64 / 2);
+	CHECK64(taskctl64.level[2].running == count && task_validate64() == 0);
+	while (count > 0) { CHECK64(task_kill64(full[--count]) == 0); }
 	CHECK64(task_validate64() == 0);
 	return 0;
 }

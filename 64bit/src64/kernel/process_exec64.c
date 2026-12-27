@@ -5,6 +5,7 @@
 #include <mtask64.h>
 #include <process64.h>
 #include <process_file64.h>
+#include <tty64.h>
 #include <uapi/unix64.h>
 #include <user_access64.h>
 #include <vfs64.h>
@@ -151,6 +152,7 @@ int process64_execve_user64(const char *path, const void *argv, const void *envp
 	struct PROCESS64 *process = process64_current();
 	struct PROCESS_IMAGE64 *next, *old;
 	struct EXEC_ARGS64 *args;
+	struct TTY64 *tty = NULL;
 	uintptr_t bytes;
 	uint64_t irq;
 	int status;
@@ -171,15 +173,19 @@ int process64_execve_user64(const char *path, const void *argv, const void *envp
 	if (status == 0) { status = snapshot_vector64(args, argv, 0); }
 	if (status == 0) { status = snapshot_vector64(args, envp, 1); }
 	if (status == 0) { status = prepare_unix64(process, next, args); }
+	/* The console's first UNIX program gets a terminal and its session. */
+	if (status == 0 && old->abi != UNIX64_ABI_VERSION && process->console != NULL) {
+		tty = tty64_create(process->sid, process->pgid);
+		if (tty == NULL) { status = -23; }
+	}
 	if (status != 0) { goto failed; }
 	irq = platform_irq_save64();
 	if (console64_close_requested(process->console)) { status = -4; }
 	else { status = address_space_replace64(old->space, next->space); }
 	if (status == 0) {
 		process->memory = next;
-		process->signal_handler = process->signal_restorer = 0;
-		process->signal_active = 0;
-		process->signal_pending = 0;
+		signal64_exec(process);
+		process->execed = 1;
 		process->thread.initial_rsp = next->initial_rsp;
 		process->thread.initial_argc = 0;
 		process->thread.initial_argv = 0;
@@ -187,8 +193,11 @@ int process64_execve_user64(const char *path, const void *argv, const void *envp
 		process->thread.task->context.readonly_thread_pointer = 0;
 		platform_user_tls64(0);
 		process_files_close64(process, 1);
+		if (tty != NULL) { process_file_set_terminal64(process, tty); }
 	}
 	platform_irq_restore64(irq);
+	if (status == 0) { console64_tty_attach(process->console, tty); }
+	if (tty != NULL) { tty64_put(tty); }
 	if (status != 0) { goto failed; }
 	/* Failed retirement is retained in the inactive bank, not reported as a
 	 * failed exec after committing. The next exec/exit retries it once.

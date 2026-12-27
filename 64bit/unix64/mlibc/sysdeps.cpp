@@ -2,9 +2,15 @@
 #include <errno.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mowkow/syscall64.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
+#include <sys/select.h>
+#include <sys/wait.h>
+#include <termios.h>
 
 namespace {
 int64_t call(uint64_t number, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0,
@@ -19,7 +25,59 @@ int rounded_size(size_t size, size_t *rounded)
 	*rounded = (size + UNIX64_PAGE_SIZE - 1) & ~(size_t) (UNIX64_PAGE_SIZE - 1);
 	return 0;
 }
+
+/* The wire uses the same signal numbers, how values and flag bits. */
+static_assert(SIGCHLD == UNIX64_SIGCHLD && SIGCONT == UNIX64_SIGCONT &&
+	SIGTTOU == UNIX64_SIGTTOU && SIGWINCH == UNIX64_SIGWINCH &&
+	SIGUSR1 == UNIX64_SIGUSR1 && SIGBUS == UNIX64_SIGBUS);
+static_assert(SIG_UNBLOCK == UNIX64_SIG_UNBLOCK && SIG_SETMASK == UNIX64_SIG_SETMASK);
+static_assert(SA_RESTART == UNIX64_SA_RESTART && SA_NOCLDSTOP == UNIX64_SA_NOCLDSTOP &&
+	SA_NOCLDWAIT == UNIX64_SA_NOCLDWAIT && SA_NODEFER == UNIX64_SA_NODEFER &&
+	SA_RESETHAND == UNIX64_SA_RESETHAND);
+constexpr unsigned long SA_ALL64 = SA_RESTART | SA_NOCLDSTOP | SA_NOCLDWAIT |
+	SA_NODEFER | SA_RESETHAND;
+
+/* As are termios bits, control characters and the window size. */
+static_assert(ICRNL == UNIX64_ICRNL && IXON == UNIX64_IXON && IUTF8 == UNIX64_IUTF8 &&
+	IXANY == UNIX64_IXANY && IXOFF == UNIX64_IXOFF && INLCR == UNIX64_INLCR &&
+	IGNCR == UNIX64_IGNCR && OPOST == UNIX64_OPOST && ONLCR == UNIX64_ONLCR);
+static_assert(ISIG == UNIX64_ISIG && ICANON == UNIX64_ICANON && ECHO == UNIX64_ECHO &&
+	ECHOE == UNIX64_ECHOE && ECHOK == UNIX64_ECHOK && ECHONL == UNIX64_ECHONL &&
+	NOFLSH == UNIX64_NOFLSH && TOSTOP == UNIX64_TOSTOP && ECHOCTL == UNIX64_ECHOCTL &&
+	IEXTEN == UNIX64_IEXTEN && CS8 == UNIX64_CS8 && CREAD == UNIX64_CREAD &&
+	CBAUD == UNIX64_CBAUD && B38400 == UNIX64_B38400);
+static_assert(VINTR == UNIX64_VINTR && VQUIT == UNIX64_VQUIT && VERASE == UNIX64_VERASE &&
+	VKILL == UNIX64_VKILL && VEOF == UNIX64_VEOF && VTIME == UNIX64_VTIME &&
+	VMIN == UNIX64_VMIN && VSTART == UNIX64_VSTART && VSTOP == UNIX64_VSTOP &&
+	VSUSP == UNIX64_VSUSP && VEOL == UNIX64_VEOL && NCCS == UNIX64_NCCS);
+static_assert(TCSAFLUSH == UNIX64_TCSAFLUSH && TCIOFLUSH == UNIX64_TCIOFLUSH &&
+	TCOOFF == UNIX64_TCOOFF && TCION == UNIX64_TCION &&
+	sizeof(struct winsize) == sizeof(UNIX_WINSIZE64));
+
+template<typename T> int tty_control64(int fd, int operation, T argument)
+{
+	return unix64_result_errno(call(UNIX64_SYS_TTY_CONTROL, fd, operation, (uintptr_t) argument));
 }
+
+/* Signals beyond 32 do not exist here, so their set bits are dropped. */
+uint32_t signal_set64(const sigset_t *set) { return (uint32_t) set->sig[0]; }
+
+void signal_unpack64(sigset_t *set, uint32_t wire)
+{
+	memset(set, 0, sizeof(*set));
+	set->sig[0] = wire;
+}
+}
+
+/* A handler returns here with its entry stack pointer. */
+extern "C" void mowkow_signal_restorer64(void);
+__asm__ (".text\n.globl mowkow_signal_restorer64\nmowkow_signal_restorer64:\n"
+#ifdef __aarch64__
+	"mov x8, #0x114\nsvc #0\nbrk #0\n");
+#else
+	"mov $0x114, %eax\nint $0x80\nud2\n");
+#endif
+static_assert(UNIX64_SYS_SIGNAL_RETURN == 0x114);
 
 namespace mlibc {
 void sys_libc_log(const char *message)
@@ -88,10 +146,173 @@ int sys_clock_get(int clock, time_t *seconds, long *nanoseconds)
 	return error;
 }
 
+/* Milliseconds for the kernel, rounded up; -1, no limit, also for huge times. */
+static int poll_time64(time_t seconds, long nanoseconds, int64_t *result)
+{
+	if (seconds < 0 || nanoseconds < 0 || nanoseconds >= 1000000000) { return EINVAL; }
+	*result = seconds > INT64_MAX / 1000 - 1 ? -1 :
+		(int64_t) seconds * 1000 + (nanoseconds + 999999) / 1000000;
+	return 0;
+}
+
+int sys_sleep(time_t *seconds, long *nanoseconds)
+{
+	int64_t limit;
+	struct UNIX_TIMESPEC64 start, now;
+	int error = poll_time64(*seconds, *nanoseconds, &limit);
+	if (error) { return error; }
+	(void) call(UNIX64_SYS_CLOCK_GET, (uintptr_t) &start);
+	error = unix64_result_errno(call(UNIX64_SYS_POLL, 0, 0, limit));
+	(void) call(UNIX64_SYS_CLOCK_GET, (uintptr_t) &now);
+	/* What a handler left of it. */
+	*seconds -= now.seconds - start.seconds;
+	*nanoseconds -= now.nanoseconds - start.nanoseconds;
+	if (*nanoseconds < 0) { *seconds -= 1; *nanoseconds += 1000000000; }
+	if (*nanoseconds >= 1000000000) { *seconds += 1; *nanoseconds -= 1000000000; }
+	if (!error || *seconds < 0) { *seconds = *nanoseconds = 0; }
+	return error;
+}
+
+static_assert(sizeof(struct pollfd) == sizeof(struct UNIX_POLL64) &&
+	POLLIN == UNIX64_POLLIN && POLLOUT == UNIX64_POLLOUT && POLLERR == UNIX64_POLLERR &&
+	POLLHUP == UNIX64_POLLHUP && POLLNVAL == UNIX64_POLLNVAL, "poll ABI");
+
+int sys_poll(struct pollfd *files, nfds_t count, int timeout, int *events)
+{
+	int64_t result = call(UNIX64_SYS_POLL, (uintptr_t) files, count, (int64_t) timeout);
+	int error = unix64_result_errno(result);
+	if (!error) { *events = (int) result; }
+	return error;
+}
+
+int sys_pselect(int count, fd_set *read_set, fd_set *write_set, fd_set *except_set,
+	const struct timespec *timeout, const sigset_t *mask, int *events)
+{
+	fd_set *sets[] = {read_set, write_set, except_set};
+	const short bits[] = {POLLIN | POLLHUP | POLLERR, POLLOUT | POLLERR, POLLPRI};
+	struct pollfd files[32];
+	uint64_t wire = 0;
+	int64_t limit = -1;
+	nfds_t used = 0;
+
+	if (count < 0 || count > FD_SETSIZE) { return EINVAL; }
+	if (timeout) {
+		int error = poll_time64(timeout->tv_sec, timeout->tv_nsec, &limit);
+		if (error) { return error; }
+	}
+	for (int fd = 0; fd < count; fd++) {
+		short wanted = 0;
+		for (int i = 0; i < 3; i++) {
+			if (sets[i] && FD_ISSET(fd, sets[i])) { wanted |= bits[i]; }
+		}
+		if (!wanted) { continue; }
+		if (used == 32) { return EBADF; }
+		files[used++] = {.fd = fd, .events = wanted, .revents = 0};
+	}
+	if (mask) { wire = signal_set64(mask); }
+	int error = unix64_result_errno(call(UNIX64_SYS_POLL, (uintptr_t) files, used, limit,
+		mask ? (uintptr_t) &wire : 0));
+	if (error) { return error; }
+	for (nfds_t i = 0; i < used; i++) {
+		if (files[i].revents & POLLNVAL) { return EBADF; }
+	}
+	*events = 0;
+	for (nfds_t i = 0; i < used; i++) {
+		for (int j = 0; j < 3; j++) {
+			if (!sets[j] || !FD_ISSET(files[i].fd, sets[j])) { continue; }
+			if (files[i].revents & bits[j]) { ++*events; }
+			else { FD_CLR(files[i].fd, sets[j]); }
+		}
+	}
+	return 0;
+}
+
 /* 6.3.1's PthreadSignalInstaller explicitly accepts ENOSYS to opt out of
  * cancellation. Do not accept a handler without a delivery/return protocol.
  */
-int sys_sigaction(int, const struct sigaction *, struct sigaction *) { return ENOSYS; }
+int sys_sigaction(int number, const struct sigaction *action, struct sigaction *old)
+{
+	struct UNIX_SIGACTION64 wire = {}, previous;
+
+	if (number == SIGCANCEL) { return ENOSYS; }
+	if (action) {
+		/* NOTE: no siginfo or alternate stack until B1. */
+		if (action->sa_flags & ~SA_ALL64) { return ENOTSUP; }
+		wire.handler = (uintptr_t) action->sa_handler;
+		wire.restorer = (uintptr_t) mowkow_signal_restorer64;
+		wire.mask = signal_set64(&action->sa_mask);
+		wire.flags = (uint32_t) action->sa_flags;
+	}
+	int error = unix64_result_errno(call(UNIX64_SYS_SIGACTION, number,
+		action ? (uintptr_t) &wire : 0, old ? (uintptr_t) &previous : 0));
+	if (!error && old) {
+		memset(old, 0, sizeof(*old));
+		old->sa_handler = (void (*)(int)) (uintptr_t) previous.handler;
+		old->sa_flags = previous.flags;
+		signal_unpack64(&old->sa_mask, previous.mask);
+	}
+	return error;
+}
+
+int sys_sigprocmask(int how, const sigset_t *set, sigset_t *old)
+{
+	/* Blocking nothing only reads. */
+	int64_t result = call(UNIX64_SYS_SIGMASK, set ? how : SIG_BLOCK,
+		set ? signal_set64(set) : 0);
+	int error = unix64_result_errno(result);
+	if (!error && old) { signal_unpack64(old, (uint32_t) result); }
+	return error;
+}
+
+int sys_thread_sigmask(int how, const sigset_t *set, sigset_t *old)
+{
+	return sys_sigprocmask(how, set, old);
+}
+
+int sys_sigpending(sigset_t *set)
+{
+	signal_unpack64(set, (uint32_t) call(UNIX64_SYS_SIGPENDING));
+	return 0;
+}
+
+int sys_sigsuspend(const sigset_t *set)
+{
+	return unix64_result_errno(call(UNIX64_SYS_SIGSUSPEND, signal_set64(set)));
+}
+
+int sys_pause()
+{
+	return unix64_result_errno(call(UNIX64_SYS_SIGSUSPEND, call(UNIX64_SYS_SIGMASK, SIG_BLOCK, 0)));
+}
+
+int sys_kill(int pid, int number)
+{
+	return unix64_result_errno(call(UNIX64_SYS_KILL, (int64_t) pid, (int64_t) number));
+}
+
+int sys_setpgid(pid_t pid, pid_t pgid)
+{
+	return unix64_result_errno(call(UNIX64_SYS_SETPGID, (int64_t) pid, (int64_t) pgid));
+}
+
+static int identity64(int64_t result, pid_t *output)
+{
+	int error = unix64_result_errno(result);
+	if (!error) { *output = (pid_t) result; }
+	return error;
+}
+
+int sys_getpgid(pid_t pid, pid_t *pgid)
+{
+	return identity64(call(UNIX64_SYS_GETPGID, (int64_t) pid), pgid);
+}
+
+int sys_getsid(pid_t pid, pid_t *sid)
+{
+	return identity64(call(UNIX64_SYS_GETSID, (int64_t) pid), sid);
+}
+
+int sys_setsid(pid_t *sid) { return identity64(call(UNIX64_SYS_SETSID), sid); }
 
 /* FAT has no permission bits, so mode is ignored. Other flags are unsupported
  * until the VFS; O_RDONLY with O_CREAT/O_TRUNC and O_EXCL without O_CREAT are
@@ -99,6 +320,8 @@ int sys_sigaction(int, const struct sigaction *, struct sigaction *) { return EN
  */
 int sys_open(const char *path, int flags, mode_t, int *fd)
 {
+	/* Opening never takes a terminal, so O_NOCTTY has nothing to add. */
+	flags &= ~O_NOCTTY;
 	if (flags & ~(O_CLOEXEC | O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND)) {
 		return ENOTSUP;
 	}
@@ -125,6 +348,18 @@ int sys_dup(int fd, int flags, int *newfd)
 		(flags & O_CLOEXEC) ? UNIX64_F_DUPFD_CLOEXEC : UNIX64_F_DUPFD, 0);
 	int error = unix64_result_errno(result);
 	if (!error) { *newfd = (int) result; }
+	return error;
+}
+
+int sys_pipe(int *fds, int flags)
+{
+	int32_t wire[2];
+
+	if (flags & ~(O_CLOEXEC | O_NONBLOCK)) { return EINVAL; }
+	int error = unix64_result_errno(call(UNIX64_SYS_PIPE, (uintptr_t) wire,
+		((flags & O_CLOEXEC) ? UNIX64_PIPE_CLOEXEC : 0) |
+		((flags & O_NONBLOCK) ? UNIX64_PIPE_NONBLOCK : 0)));
+	if (!error) { fds[0] = wire[0]; fds[1] = wire[1]; }
 	return error;
 }
 
@@ -210,6 +445,7 @@ int sys_stat(fsfd_target target, int fd, const char *path, int flags, struct sta
 	out->st_ino = wire.inode;
 	out->st_nlink = wire.links;
 	out->st_mode = (type == UNIX64_S_IFDIR ? S_IFDIR : type == UNIX64_S_IFCHR ? S_IFCHR :
+		type == UNIX64_S_IFIFO ? S_IFIFO :
 		type == UNIX64_S_IFREG ? S_IFREG : 0) | (wire.mode & 07777);
 	out->st_uid = wire.uid;
 	out->st_gid = wire.gid;
@@ -225,6 +461,95 @@ int sys_stat(fsfd_target target, int fd, const char *path, int flags, struct sta
 
 int sys_close(int fd) { return unix64_result_errno(call(UNIX64_SYS_CLOSE, fd)); }
 int sys_isatty(int fd) { return unix64_result_errno(call(UNIX64_SYS_ISATTY, fd)); }
+
+int sys_ptsname(int fd, char *buffer, size_t size)
+{
+	int64_t number = call(UNIX64_SYS_TTY_CONTROL, fd, UNIX64_TTY_NUMBER);
+	char name[] = "/dev/pts/00";
+	size_t length = sizeof(name) - 1;
+
+	if (number < 0) { return unix64_result_errno(number); }
+	name[length - 1] = static_cast<char>('0' + number % 10);
+	name[length - 2] = static_cast<char>('0' + number / 10);
+	if (number < 10) {
+		name[length - 2] = name[length - 1];
+		name[--length] = '\0';
+	}
+	if (size <= length) { return ERANGE; }
+	memcpy(buffer, name, length + 1);
+	return 0;
+}
+
+/* A pseudoterminal is usable from the start. */
+int sys_unlockpt(int fd)
+{
+	return call(UNIX64_SYS_TTY_CONTROL, fd, UNIX64_TTY_NUMBER) < 0 ? EINVAL : 0;
+}
+
+/* A console window has no other name; it is always its session's terminal. */
+int sys_ttyname(int fd, char *buffer, size_t size)
+{
+	static const char name[] = "/dev/tty";
+
+	if (int error = sys_isatty(fd); error != 0) { return error; }
+	if (int error = sys_ptsname(fd, buffer, size); error != ENOTTY) { return error; }
+	if (size < sizeof(name)) { return ERANGE; }
+	memcpy(buffer, name, sizeof(name));
+	return 0;
+}
+
+int sys_tcgetattr(int fd, struct termios *attributes)
+{
+	UNIX_TERMIOS64 wire;
+	int error = tty_control64(fd, UNIX64_TTY_GETATTR, &wire);
+
+	if (error != 0) { return error; }
+	memset(attributes, 0, sizeof(*attributes));
+	attributes->c_iflag = wire.iflag;
+	attributes->c_oflag = wire.oflag;
+	attributes->c_cflag = wire.cflag;
+	attributes->c_lflag = wire.lflag;
+	memcpy(attributes->c_cc, wire.cc, sizeof(wire.cc));
+	attributes->ibaud = attributes->obaud = wire.cflag & CBAUD;
+	return 0;
+}
+
+int sys_tcsetattr(int fd, int when, const struct termios *attributes)
+{
+	UNIX_TERMIOS64 wire = {attributes->c_iflag, attributes->c_oflag, attributes->c_cflag,
+		attributes->c_lflag, {}};
+
+	memcpy(wire.cc, attributes->c_cc, sizeof(wire.cc));
+	return unix64_result_errno(call(UNIX64_SYS_TTY_CONTROL, fd, UNIX64_TTY_SETATTR,
+		reinterpret_cast<uintptr_t>(&wire), static_cast<uintptr_t>(when)));
+}
+
+int sys_tcflush(int fd, int queue) { return tty_control64(fd, UNIX64_TTY_FLUSH, queue); }
+int sys_tcflow(int fd, int action) { return tty_control64(fd, UNIX64_TTY_FLOW, action); }
+int sys_tcdrain(int fd) { return tty_control64(fd, UNIX64_TTY_DRAIN, 0); }
+
+int sys_ioctl(int fd, unsigned long request, void *argument, int *result)
+{
+	*result = 0;
+	switch (request) {
+	case TIOCGPGRP:
+	case TIOCGSID: {
+		intptr_t value = call(UNIX64_SYS_TTY_CONTROL, fd, request == TIOCGSID ?
+			UNIX64_TTY_GETSID : UNIX64_TTY_GETPGRP);
+
+		if (value < 0) { return unix64_result_errno(value); }
+		*static_cast<pid_t *>(argument) = static_cast<pid_t>(value);
+		return 0;
+	}
+	case TIOCSPGRP:
+		return tty_control64(fd, UNIX64_TTY_SETPGRP, *static_cast<const pid_t *>(argument));
+	case TIOCGWINSZ: return tty_control64(fd, UNIX64_TTY_GETSIZE, argument);
+	case TIOCSCTTY: return tty_control64(fd, UNIX64_TTY_CONTROL_SET, 0);
+	case TIOCNOTTY: return tty_control64(fd, UNIX64_TTY_CONTROL_LEAVE, 0);
+	case TIOCSWINSZ: return tty_control64(fd, UNIX64_TTY_SETSIZE, argument);
+	default: return EINVAL;
+	}
+}
 
 int sys_read(int fd, void *buffer, size_t size, ssize_t *count)
 {
@@ -347,9 +672,11 @@ int sys_fork(pid_t *child)
 int sys_waitpid(pid_t pid, int *status, int flags, struct rusage *usage, pid_t *child)
 {
 	if (usage) { return ENOTSUP; }
-	if (flags & ~WNOHANG) { return EINVAL; }
+	if (flags & ~(WNOHANG | WUNTRACED | WCONTINUED)) { return EINVAL; }
 	int64_t result = call(UNIX64_SYS_WAITPID, (int64_t) pid, (uintptr_t) status,
-		(flags & WNOHANG) ? UNIX64_WAIT_NOHANG : 0);
+		((flags & WNOHANG) ? UNIX64_WAIT_NOHANG : 0) |
+		((flags & WUNTRACED) ? UNIX64_WAIT_UNTRACED : 0) |
+		((flags & WCONTINUED) ? UNIX64_WAIT_CONTINUED : 0));
 	int error = unix64_result_errno(result);
 	if (!error) { *child = (pid_t) result; }
 	return error;

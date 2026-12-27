@@ -4,8 +4,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MAX_TASKS64       32
-#define MAX_TASKS64_LV    16
+#define MAX_TASKS64       64
+/* Every task fits one level, so waking a sleeper never fails for room. */
+#define MAX_TASKS64_LV    MAX_TASKS64
 #define MAX_TASKLEVELS64  10
 #define TASK64_STACK_SIZE (64 * 1024)
 #define TASK64_STACK_MIN_SIZE 4096U

@@ -616,16 +616,20 @@ def main():
         for k, v in MAKE_VARS.items():
             print(f"{k}={v}")
         return 0
+    root = None
+    if len(sys.argv) >= 3 and sys.argv[1] == "--ext2-root":
+        root = Path(sys.argv[2])
+        del sys.argv[1:3]
     if len(sys.argv) < 7:
-        print("usage: mkfat32_64.py image mbr.bin boot.bin loader.bin kernel.bin h04.fnt "
-              "[NAME=path ...]",
+        print("usage: mkfat32_64.py [--ext2-root DIR] image mbr.bin boot.bin loader.bin "
+              "kernel.bin h04.fnt [NAME=path ...]",
               file=sys.stderr)
         return 2
     blobs = []
     for path in sys.argv[2:7]:
         with open(path, "rb") as f:
             blobs.append(f.read())
-    build(sys.argv[1], *blobs, sys.argv[7:])
+    build(sys.argv[1], *blobs, sys.argv[7:], ext2_root=root)
     return 0
 
 

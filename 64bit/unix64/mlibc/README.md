@@ -34,23 +34,33 @@ PYTHONDONTWRITEBYTECODE=1 make test64-unix-libc-ahci \
 이 선택적 외부 libc 빌드를 자동 실행하지 않는다. libc probe도 disposable image에만
 설치한다. AArch64 probe는 cross-link만 검사하며 Pi 5 실행 결과를 뜻하지 않는다.
 
-세 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
+네 패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
 오류 판정을 고친다. `0001-bare-metal-fast-types.patch`는 `__mowkow__`에서
 bare-metal GCC의 fast integer types와 libc 정의를 맞춘다.
 `0002-path-truncate.patch`는 6.3.1에서 abort하던 `truncate()`를 weak
-`sys_truncate` hook으로 연결한다. 버전·패치를 임의로
+`sys_truncate` hook으로 연결한다. `0003-nanosleep-remaining.patch`는 EINTR 때
+`nanosleep()`이 남은 시간을 돌려주게 한다. `0004-pty.patch`는 `TIOCNOTTY`를 더하고
+`forkpty()`의 자식이 master를 닫게 하여 끊김이 전달되게 한다. 버전·패치를 임의로
 갱신하거나 최신 mlibc sysdeps 인터페이스를 이 6.3.1 포트에 섞지 않는다.
 
 지원 범위는 단일 실행 흐름의 startup/exit, TLS/errno, allocation, console stdio,
-ext2 `/`, FAT `/boot`, tmpfs `/tmp`, 장치 `/dev`(null·tty·console) 경로(`/`, `.`, `..` 해석) file 읽기·쓰기(O_CREAT·O_EXCL·O_TRUNC·O_APPEND),
-ext2의 mkdir·rmdir·unlink·rename·link·remove(`unlinkat`은 AT_FDCWD만), fork/exec(VFS 경로, 디렉터리는 EACCES)/wait, 공유 OFD offset, stdio·FAT FD의
+ext2 `/`, FAT `/boot`, tmpfs `/tmp`, 장치 `/dev`(null·tty·console·ptmx·pts/N) 경로(`/`, `.`, `..` 해석) file 읽기·쓰기(O_CREAT·O_EXCL·O_TRUNC·O_APPEND),
+ext2의 mkdir·rmdir·unlink·rename·link·remove(`unlinkat`은 AT_FDCWD만), fork/exec(VFS 경로, 디렉터리는 EACCES)/wait, 공유 OFD offset, pipe·pipe2, stdio·FAT FD의
 fcntl(F_DUPFD·F_DUPFD_CLOEXEC·F_GETFD·F_SETFD·F_GETFL·F_SETFL)·dup·dup2, chdir·getcwd·fchdir(항상 ENOTDIR/EBADF), FAT 파일 pread·pwrite·ftruncate·truncate·fsync·fdatasync·stat·fstat와 sync, PID, private futex와
 monotonic clock이다. syscall 실패는 positive errno와 성공 out parameter라는
 mlibc 계약으로 변환한다.
-`sigaction=ENOSYS`로 upstream의 cancellation opt-out을 선택한다. pthread,
-POSIX signal, mmap/munmap, 일반 VFS를 제공하지 않는다. 내부 signal 32의
+sigaction·signal·sigprocmask·sigpending·sigsuspend·kill·raise와 setpgid·getpgid·
+setsid·getsid, waitpid의 WUNTRACED·WCONTINUED를 제공한다. SA_SIGINFO와
+SA_ONSTACK은 ENOTSUP이며 `longjmp`로 handler를 벗어날 수 있다.
+poll·select·pselect(최대 32개, 10 ms 단위로 올림)와 sleep·nanosleep·usleep을
+제공한다. 정지·재개는 남은 시간을 바꾸지 않는다. POLLPRI는 생기지 않는다.
+SIGCANCEL의 sigaction은 ENOSYS로 upstream의 cancellation opt-out을 선택한다. pthread,
+mmap/munmap, 일반 VFS를 제공하지 않는다. 내부 signal 32의
 등록·전달·커널 snapshot 복귀는 raw UAPI로 검증하며 libc cancellation과 구분한다.
-자식의 콘솔 stdin은 A3의 reader queue 전까지 ENOTSUP다. stdio는 콘솔 OFD이므로
-`dup()`·`dup2()`로 복제·리다이렉션할 수 있다. F_SETFL은 O_APPEND·O_NONBLOCK만
-바꾸며 콘솔의 O_NONBLOCK은 A3 전까지 ENOTSUP다.
+stdio는 창마다 하나인 터미널의 OFD다. posix_openpt·grantpt·unlockpt·ptsname·openpty·
+forkpty·login_tty로 가상 터미널을 만든다. 터미널을 열어도 세션의 제어 터미널이
+되지는 않으며 TIOCSCTTY가 필요하다(TIOCNOTTY는 세션 리더만). tcgetattr·tcsetattr·tcflush·tcflow·tcdrain,
+tcgetpgrp·tcsetpgrp·tcgetsid, TIOCGWINSZ·TIOCSWINSZ, ttyname(창은 `/dev/tty`, 가상 터미널은 `/dev/pts/N`)을
+제공한다. tcsendbreak은 upstream에서 abort한다. `dup()`·`dup2()`로 복제·리다이렉션할 수 있다. F_SETFL은 O_APPEND·O_NONBLOCK만
+바꾼다.
 8-MiB arena는 image 전체 수명에 매핑되며 free는 재사용을 뜻한다.

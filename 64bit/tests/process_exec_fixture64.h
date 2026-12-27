@@ -135,18 +135,25 @@ static void exec_transaction64(void)
 	assert(address_space_pin64(old->space) == 0);
 	assert(exec_fixture64(owner) == -16 && owner->memory == old);
 	assert(address_space_unpin64(old->space) == 0 && live_pages64 == baseline);
-	struct ADDRESS_SPACE64 *occupied[3] = {0};
+	struct ADDRESS_SPACE64 *occupied[USER_SPACE_LIMIT64 - 1] = {0};
+	const unsigned int others = USER_SPACE_LIMIT64 - 1;
 
-	for (unsigned int i = 0; i < 3; i++) { assert(address_space_create64(&occupied[i]) == 0); }
+	for (unsigned int i = 0; i < others; i++) {
+		assert(address_space_create64(&occupied[i]) == 0);
+	}
 	assert(exec_fixture64(owner) == -12 && owner->memory == old);
-	for (unsigned int i = 0; i < 3; i++) { assert(address_space_destroy64(&occupied[i]) == 0); }
+	for (unsigned int i = 0; i < others; i++) {
+		assert(address_space_destroy64(&occupied[i]) == 0);
+	}
 	owner->console = (struct CONSOLE64 *) &console_tokens64[0];
 	assert(process_file_stdio64(owner, owner->console) == 0);
 	assert(process_file_set_cloexec64(owner, 1, 1) == 0);
 	closing_console64 = owner->console;
 	assert(exec_fixture64(owner) == -4 && owner->memory == old && live_pages64 == baseline);
 	assert(owner->files[1].used && owner->files[1].cloexec == 1);
-	owner->console = NULL; closing_console64 = NULL;
+	assert(ttys64[0].references == 0 && attached_tty64 == NULL);
+	assert(process_file_terminal64(&owner->files[0]) == NULL);
+	closing_console64 = NULL;
 	/* A root/backing retirement error after commit cannot turn success into
 	 * failure or free the still-running supervisor continuation stack.
 	 */
@@ -167,6 +174,12 @@ static void exec_transaction64(void)
 	cwd_node64.references = 0;
 	assert(owner->files[0].used && owner->files[2].used);
 	assert(owner->files[2].shared->references == 1);
+	/* The first UNIX image, and no later one, brings a terminal. */
+	assert(attached_tty64 == &ttys64[0] && ttys64[0].references == 2);
+	assert(process_file_terminal64(&owner->files[0]) == attached_tty64);
+	assert(process_file_terminal64(&owner->files[2]) == attached_tty64);
+	assert(attached_tty64->session == owner->sid);
+	attached_tty64 = NULL;
 	assert(owner->memory != old && old->space != NULL && old->space->state == AS_REAP64);
 	free_fail64 = -1;
 	assert(process64_release_image(old) == 0);
@@ -200,10 +213,13 @@ static void exec_transaction64(void)
 	for (unsigned int i = 0; i < 8; i++) {
 		unix_fixture64(); assert(exec_fixture64(owner) == 0);
 		assert(live_pages64 == baseline && owner->pid == pid);
+		assert(attached_tty64 == NULL && ttys64[1].references == 0);
 	}
 	irq_off64 = 1; assert(address_space_activate64(NULL) == 0); irq_off64 = 0;
 	current_task64 = NULL; owner->thread.task = NULL; owner->state = PROCESS_READY64;
+	owner->console = NULL;
 	assert(process64_discard_prepared(&owner) == 0 && live_pages64 == empty);
+	assert(ttys64[0].references == 0);
 }
 
 #endif

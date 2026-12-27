@@ -1,7 +1,9 @@
 #include <arch/platform64.h>
 #include <console64.h>
 #include <kstring64.h>
+#include <pipe64.h>
 #include <process_file64.h>
+#include <pty64.h>
 #include <vfs64.h>
 
 static int64_t fat_read64(struct UNIX_FILE64 *file, void *buffer, size_t size);
@@ -40,10 +42,7 @@ static int seekable64(const struct UNIX_FILE64 *shared)
 	return shared->ops != NULL && shared->ops->seek != NULL;
 }
 
-/* OFDs are referenced only by file tables, so every process filling its whole
- * table with distinct OFDs still fits; -ENFILE is defensive.
- */
-static struct UNIX_FILE64 open_files64[PROCESS64_MAX * PROCESS64_MAX_FILES];
+static struct UNIX_FILE64 open_files64[PROCESS_FILE_POOL64];
 
 /* Caller holds irq-save. A reserved reference prevents reuse during open. */
 static struct UNIX_FILE64 *allocate_file64(unsigned int access)
@@ -249,6 +248,37 @@ int process_file_dup264(struct PROCESS64 *process, int oldfd, int newfd)
 	return status;
 }
 
+int process_file_pipe64(struct PROCESS64 *process, unsigned int flags, int cloexec,
+	int fds[2])
+{
+	struct UNIX_FILE64 *ends[2];
+	uint64_t irq = platform_irq_save64();
+	int slots[2], found = 0, status = -23;
+
+	for (int fd = 0; fd < PROCESS64_MAX_FILES && found < 2; fd++) {
+		if (!process->files[fd].used) { slots[found++] = fd; }
+	}
+	if (found < 2) {
+		platform_irq_restore64(irq);
+		return -24;
+	}
+	ends[0] = allocate_file64(PROCESS_FILE_READ64 | flags);
+	ends[1] = allocate_file64(PROCESS_FILE_WRITE64 | flags);
+	if (ends[0] != NULL && ends[1] != NULL) { status = pipe64_create(ends[0], ends[1]); }
+	for (int i = 0; i < 2; i++) {
+		if (status == 0) {
+			process->files[slots[i]] = (struct PROCESS64_FILE) {
+				.used = 1, .cloexec = cloexec, .shared = ends[i]
+			};
+			fds[i] = slots[i];
+		} else if (ends[i] != NULL) {
+			ends[i]->references = 0;
+		}
+	}
+	platform_irq_restore64(irq);
+	return status;
+}
+
 int process_file_get_cloexec64(struct PROCESS64 *process, int fd, int *cloexec)
 {
 	if (process == NULL || cloexec == NULL) { return -22; }
@@ -300,10 +330,9 @@ int process_file_set_status64(struct PROCESS64 *process, int fd, unsigned int fl
 	int status = -9;
 
 	if (shared != NULL) {
-		/* NOTE: streams block in console reads; A3's TTY adds EAGAIN. */
-		status = (flags & PROCESS_FILE_NONBLOCK64) && !seekable64(shared) ? -95 : 0;
+		shared->flags = (shared->flags & ~PROCESS_FILE_STATUS64) | flags;
+		status = 0;
 	}
-	if (status == 0) { shared->flags = (shared->flags & ~PROCESS_FILE_STATUS64) | flags; }
 	platform_irq_restore64(irq);
 	return status;
 }
@@ -336,9 +365,12 @@ void process_file_close64(struct PROCESS64_FILE *file)
 	uint64_t irq = platform_irq_save64();
 	struct UNIX_FILE64 *shared = file->shared;
 
-	/* Node release never sleeps (VFS_NODE_OPS64), so irq-save may cover it. */
-	if (shared != NULL && --shared->references == 0 && shared->node != NULL) {
-		vfs_node_put64(shared->node);
+	/* Neither release ever sleeps, so irq-save may cover them. */
+	if (shared != NULL && --shared->references == 0) {
+		if (shared->ops != NULL && shared->ops->release != NULL) {
+			shared->ops->release(shared);
+		}
+		if (shared->node != NULL) { vfs_node_put64(shared->node); }
 		shared->node = NULL;
 	}
 	memset(file, 0, sizeof(*file));
@@ -432,12 +464,6 @@ static int64_t fat_write_at64(struct UNIX_FILE64 *file, const void *buffer,
 
 static int64_t console_read64(struct UNIX_FILE64 *file, void *buffer, size_t size)
 {
-	struct PROCESS64 *process = process64_current();
-
-	/* The console FIFO wakes only its owner task. A fork child would sleep the
-	 * parent's reader; A3's TTY reader queue lifts this.
-	 */
-	if (process == NULL || process->fork_task != NULL) { return -95; }
 	int64_t count = (int64_t) console64_read_con(file->console, buffer, size);
 
 	return count < 0 ? -4 : count;
@@ -461,11 +487,10 @@ static int console_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info)
 
 int process_file_console64(struct UNIX_FILE64 *file)
 {
-	struct PROCESS64 *process = process64_current();
+	struct TTY64 *tty = tty64_controlling();
 
-	if (process == NULL || process->console == NULL) { return -6; }
-	file->ops = &console_ops64;
-	file->console = process->console;
+	if (tty == NULL) { return -6; }
+	tty64_stream(file, tty);
 	return 0;
 }
 
@@ -493,14 +518,33 @@ int process_file_stdio64(struct PROCESS64 *process, struct CONSOLE64 *console)
 	return status;
 }
 
+void process_file_set_terminal64(struct PROCESS64 *process, struct TTY64 *tty)
+{
+	for (size_t i = 0; i < PROCESS64_MAX_FILES; i++) {
+		struct UNIX_FILE64 *shared = process->files[i].shared;
+
+		/* Once for all descriptors of an OFD: they see the new kind. */
+		if (!process->files[i].used || shared->ops != &console_ops64) { continue; }
+		tty->references++;
+		tty64_stream(shared, tty);
+	}
+}
+
 int process_file_tty64(const struct PROCESS64_FILE *file)
 {
 	uint64_t irq = platform_irq_save64();
 	const struct UNIX_FILE64 *shared = file != NULL && file->used ? file->shared : NULL;
-	int tty = shared != NULL && shared->ops == &console_ops64;
+	int tty = shared != NULL &&
+		(shared->ops == &console_ops64 || process_file_terminal64(file) != NULL);
 
 	platform_irq_restore64(irq);
 	return tty;
+}
+
+struct TTY64 *process_file_terminal64(const struct PROCESS64_FILE *file)
+{
+	return file->used && (file->shared->ops == &tty_ops64 || file->shared->ops == &pty_ops64) ?
+		file->shared->tty : NULL;
 }
 
 /* Access bits are immutable, so callers may test them without irq-save. */

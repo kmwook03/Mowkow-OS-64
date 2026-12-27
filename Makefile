@@ -72,6 +72,9 @@ help :
 	@echo "    make test64-nano-storage[-ahci]  일회용 이미지 nano 저장 검증"
 	@echo "    make test64-shutdown[-ahci]  시스템 종료·재부팅 파일 보존 검사"
 	@echo "    make test64-ext2[-ahci]      ext2 재부팅 확인·디스크 오류 주입 검사"
+	@echo "    make test64-ipc[-ahci]       파이프·시그널·다단 실행·대기 중 창 닫기 검사"
+	@echo "    make test64-tty[-ahci]       터미널 입력·작업 제어·한글 조합·창 크기·끊김 검사"
+	@echo "    make test64-shell[-ahci]     UNIX 셸의 명령·파이프·작업 제어·창 닫기 검사"
 	@echo ""
 	@echo "  그 밖에"
 	@echo "    make info       찾아낸 소스와 앱 목록 보기"
@@ -92,7 +95,7 @@ style64 :
 test64-host :
 	$(PYTHON) -m unittest discover -s 64bit/tests -p 'test_*.py'
 
-check64 : style64 test64-host x86_64 aarch64 nano64-compat nano64-apps unix64-sdk
+check64 : style64 test64-host x86_64 aarch64 nano64-compat nano64-apps unix64-sdk unix64-bin
 
 test64-qemu : $(IMG64_FILE)
 	$(PYTHON) $(TOOL64PATH)/app_regression64.py --image $(IMG64_FILE)
@@ -116,6 +119,31 @@ test64-ext2 : $(IMG64_FILE) unix64-sdk
 
 test64-ext2-ahci : $(IMG64_FILE) unix64-sdk
 	$(PYTHON) $(TOOL64PATH)/ext2_regression64.py --ahci $(if $(EXT2_LOG64),--log $(EXT2_LOG64))
+
+# Pipes, signals and groups between processes, and closing one that waits.
+.PHONY : test64-ipc test64-ipc-ahci
+test64-ipc : $(IMG64_FILE) unix64-sdk
+	$(PYTHON) $(TOOL64PATH)/ipc_regression64.py $(if $(IPC_LOG64),--log $(IPC_LOG64))
+
+test64-ipc-ahci : $(IMG64_FILE) unix64-sdk
+	$(PYTHON) $(TOOL64PATH)/ipc_regression64.py --ahci $(if $(IPC_LOG64),--log $(IPC_LOG64))
+
+# The terminal of a UNIX program: line and raw input, jobs, Hangul, resize, hangup.
+.PHONY : test64-tty test64-tty-ahci
+test64-tty : $(IMG64_FILE) unix64-sdk
+	$(PYTHON) $(TOOL64PATH)/tty_regression64.py $(if $(TTY_LOG64),--log $(TTY_LOG64))
+
+test64-tty-ahci : $(IMG64_FILE) unix64-sdk
+	$(PYTHON) $(TOOL64PATH)/tty_regression64.py --ahci $(if $(TTY_LOG64),--log $(TTY_LOG64))
+
+# The bundled shell: commands, pipelines, job control and closed windows.
+.PHONY : test64-shell test64-shell-ahci
+test64-shell : $(IMG64_FILE) unix64-sdk
+	$(PYTHON) $(TOOL64PATH)/shell_regression64.py $(if $(SHELL_LOG64),--log $(SHELL_LOG64))
+
+test64-shell-ahci : $(IMG64_FILE) unix64-sdk
+	$(PYTHON) $(TOOL64PATH)/shell_regression64.py --ahci \
+		$(if $(SHELL_LOG64),--log $(SHELL_LOG64))
 
 # Concurrent private processes, user-copy boundaries and isolated protection faults.
 .PHONY : test64-process test64-process-ahci

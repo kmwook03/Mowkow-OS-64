@@ -1,8 +1,11 @@
 /* Temporary v1 FAT-root file and libc-arena boundary until VFS/VM. */
+#include <arch/platform64.h>
 #include <kstring64.h>
+#include <signal64.h>
 #include <process64.h>
 #include <process_file64.h>
 #include <syscall64.h>
+#include <tty64.h>
 #include <uapi/unix64.h>
 #include <unix_wait64.h>
 #include <user_access64.h>
@@ -86,7 +89,8 @@ static void unix_stat_fill64(struct UNIX_STAT64 *wire, const struct FILE_INFO64 
 	wire->size = info->size64;
 	wire->blocks = ((int64_t) info->size64 + 511) / 512;
 	wire->mode = info->flags64 & FILE_DIRECTORY64 ? UNIX64_S_IFDIR | 0755 :
-		info->flags64 & FILE_DEVICE64 ? UNIX64_S_IFCHR | 0666 : UNIX64_S_IFREG | 0644;
+		info->flags64 & FILE_DEVICE64 ? UNIX64_S_IFCHR | 0666 :
+		info->flags64 & FILE_PIPE64 ? UNIX64_S_IFIFO | 0600 : UNIX64_S_IFREG | 0644;
 	if (info->flags64 & FILE_DEVICE64) { wire->special_device = wire->inode; }
 	if (info->flags64 & FILE_READONLY64) { wire->mode &= ~0222U; }
 	wire->block_size = 512;
@@ -236,6 +240,94 @@ static int64_t unix_open64(struct PROCESS64 *process, const char *path, uint64_t
 	return status != 0 ? status : fd;
 }
 
+/* The lease proves the output writable before any descriptor exists. */
+static int64_t unix_pipe64(struct PROCESS64 *process, void *output, uint64_t flags)
+{
+	struct USER_ACCESS64 access = {0};
+	int fds[2];
+	int32_t wire[2];
+	int status;
+
+	if (flags & ~(uint64_t) (UNIX64_PIPE_CLOEXEC | UNIX64_PIPE_NONBLOCK)) { return -22; }
+	status = user_access_begin64(&access, output, sizeof(wire), USER_WRITE64);
+	if (status != 0) { return status; }
+	status = process_file_pipe64(process,
+		flags & UNIX64_PIPE_NONBLOCK ? PROCESS_FILE_NONBLOCK64 : 0,
+		!!(flags & UNIX64_PIPE_CLOEXEC), fds);
+	if (status == 0) {
+		wire[0] = fds[0];
+		wire[1] = fds[1];
+		status = copy_to_user_access64(&access, wire, sizeof(wire));
+	}
+	user_access_end64(&access);
+	return status;
+}
+
+/* Caller holds irq-save. */
+static int poll_ready64(const struct PROCESS64 *process, struct UNIX_POLL64 *entries,
+	uint64_t count)
+{
+	int ready = 0;
+
+	for (uint64_t i = 0; i < count; i++) {
+		int found = UNIX64_POLLNVAL;
+
+		entries[i].results = 0;
+		if (entries[i].fd < 0) { continue; }
+		if (valid_fd64(process, (uint64_t) entries[i].fd)) {
+			const struct UNIX_FILE64 *file = process->files[entries[i].fd].shared;
+
+			found = file->ops->poll != NULL ? file->ops->poll(file) :
+				UNIX64_POLLIN | UNIX64_POLLOUT;
+			found &= entries[i].events | UNIX64_POLLERR | UNIX64_POLLHUP;
+		}
+		entries[i].results = (int16_t) found;
+		ready += found != 0;
+	}
+	return ready;
+}
+
+static int64_t unix_poll64(struct PROCESS64 *process, void *user, uint64_t count,
+	int64_t timeout, const void *mask)
+{
+	struct UNIX_POLL64 entries[PROCESS64_MAX_FILES];
+	struct USER_ACCESS64 access = {0};
+	struct PROCESS64_SIGNALS *signals = &process->signals;
+	uint64_t set = 0, irq, elapsed, limit = 0;
+	int64_t status = 0;
+
+	if (!signals->poll_again) { signals->poll_start = unix_ticks64(); }
+	signals->poll_again = 0;
+	if (count > PROCESS64_MAX_FILES) { return -22; }
+	if (mask != NULL) { status = copy_from_user64(&set, mask, sizeof(set)); }
+	if (status == 0 && count != 0) {
+		status = user_access_begin64(&access, user, count * sizeof(entries[0]), USER_WRITE64);
+	}
+	if (status == 0 && count != 0) {
+		status = copy_from_user64(entries, user, count * sizeof(entries[0]));
+	}
+	if (status != 0) { goto out; }
+	/* The current tick is partly over, so one more. */
+	if (timeout > 0) { limit = (uint64_t) timeout / 10 + (timeout % 10 != 0) + 1; }
+	if (mask != NULL) { signal64_mask_begin64(set); }
+	irq = platform_irq_save64();
+	do {
+		status = poll_ready64(process, entries, count);
+		elapsed = unix_ticks64() - signals->poll_start;
+		if (status != 0 || (timeout >= 0 && elapsed >= limit)) { break; }
+		status = process64_wait_any64(timeout < 0 ? 0 : limit - elapsed);
+	} while (status == 0);
+	platform_irq_restore64(irq);
+	if (status != -4) { signal64_mask_end64(); }
+	if (status >= 0 && count != 0 &&
+		copy_to_user_access64(&access, entries, count * sizeof(entries[0])) != 0) {
+		status = -14;
+	}
+out:
+	user_access_end64(&access);
+	return status;
+}
+
 static int64_t unix_anon64(struct PROCESS_IMAGE64 *memory,
 	uint64_t pointer, uint64_t size, int freeing)
 {
@@ -282,6 +374,15 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	switch (number) {
 	case UNIX64_SYS_SIGNAL_SET: return process64_signal_set64(a0, a1);
 	case UNIX64_SYS_SIGNAL_SEND: return process64_signal_send64((int64_t) a0);
+	case UNIX64_SYS_SIGACTION: return signal64_action(a0, (const void *) a1, (void *) a2);
+	case UNIX64_SYS_SIGMASK: return signal64_mask(a0, a1);
+	case UNIX64_SYS_SIGPENDING: return process->signals.pending & process->signals.blocked;
+	case UNIX64_SYS_SIGSUSPEND: return signal64_suspend(a0);
+	case UNIX64_SYS_KILL: return signal64_kill((int64_t) a0, a1);
+	case UNIX64_SYS_SETPGID: return job64_setpgid((int64_t) a0, (int64_t) a1);
+	case UNIX64_SYS_GETPGID: return job64_getpgid((int64_t) a0);
+	case UNIX64_SYS_SETSID: return job64_setsid();
+	case UNIX64_SYS_GETSID: return job64_getsid((int64_t) a0);
 	case UNIX64_SYS_FUTEX_WAIT: return unix_futex_wait64(a0, (int32_t) a1, a2);
 	case UNIX64_SYS_FUTEX_WAKE: return unix_futex_wake64(a0);
 	case UNIX64_SYS_CLOCK_GET: return unix_clock_get64(a0);
@@ -305,6 +406,9 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 		return unix_change64(process, VFS_RENAME64, (const char *) a0, (const char *) a1);
 	case UNIX64_SYS_LINK:
 		return unix_change64(process, VFS_LINK64, (const char *) a0, (const char *) a1);
+	case UNIX64_SYS_PIPE: return unix_pipe64(process, (void *) a0, a1);
+	case UNIX64_SYS_POLL:
+		return unix_poll64(process, (void *) a0, a1, (int64_t) a2, (const void *) a3);
 	case UNIX64_SYS_DUP2:
 		if (!valid_fd64(process, a0) || a1 >= PROCESS64_MAX_FILES) { return -9; }
 		status = process_file_dup264(process, (int) a0, (int) a1);
@@ -336,6 +440,9 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_ISATTY:
 		if (!valid_fd64(process, a0)) { return -9; }
 		return process_file_tty64(&process->files[a0]) ? 0 : -25;
+	case UNIX64_SYS_TTY_CONTROL:
+		if (!valid_fd64(process, a0)) { return -9; }
+		return tty64_control(&process->files[a0], a1, a2, a3);
 	case UNIX64_SYS_SEEK:
 		if (!valid_fd64(process, a0)) { return -9; }
 		if (a2 > 2) { return -22; }
