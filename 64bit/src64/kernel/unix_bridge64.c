@@ -6,6 +6,7 @@
 #include <uapi/unix64.h>
 #include <unix_wait64.h>
 #include <user_access64.h>
+#include <vfs64.h>
 
 _Static_assert(UNIX_HEAP_SIZE64 / USER_PAGE_SIZE64 < UINT16_MAX,
 	"arena allocation lengths must not alias tail markers");
@@ -77,7 +78,9 @@ static void unix_stat_fill64(struct UNIX_STAT64 *wire, const struct FILE_INFO64 
 
 	memset(wire, 0, sizeof(*wire));
 	wire->device = 1;
-	/* FAT identities are directory slot positions (cluster >= 2); root is 0. */
+	/* FAT identities are directory slot positions (cluster >= 2) and its root
+	 * is 0; tmpfs identities set bit 63, so one device number suffices.
+	 */
 	wire->inode = info->identity64 != 0 ? info->identity64 : 1;
 	wire->links = 1;
 	wire->size = info->size64;
@@ -99,7 +102,7 @@ static int64_t unix_stat64(struct PROCESS64 *process, uint64_t fd,
 	struct USER_ACCESS64 access = {0};
 	struct FILE_INFO64 info;
 	struct UNIX_STAT64 wire;
-	char name[FD64_NAME_MAX];
+	char name[VFS_PATH_MAX64];
 	int64_t status;
 
 	if (by_path) {
@@ -117,7 +120,7 @@ static int64_t unix_stat64(struct PROCESS64 *process, uint64_t fd,
 		wire.mode = UNIX64_S_IFCHR | 0600;
 		wire.block_size = 512;
 	} else {
-		status = by_path ? fd64_stat_checked(NULL, name, &info) :
+		status = by_path ? vfs_stat_path64(process->cwd, name, &info) :
 			process_file_stat64(&process->files[fd], &info);
 		if (status == 0) { unix_stat_fill64(&wire, &info); }
 	}
@@ -130,17 +133,34 @@ static int64_t unix_stat64(struct PROCESS64 *process, uint64_t fd,
  * resize take the filesystem mutex separately; a slot reused in between
  * fails the resize's reload (EIO) rather than resizing another file.
  */
-static int64_t unix_truncate64(const char *path, int64_t size)
+static int64_t unix_truncate64(struct PROCESS64 *process, const char *path, int64_t size)
 {
-	struct FDHANDLE64 handle;
-	char name[FD64_NAME_MAX];
+	char name[VFS_PATH_MAX64];
 	int64_t status = copy_string_from_user64(name, sizeof(name), path);
 
 	if (status < 0) { return status; }
 	if (status == 0) { return -2; }
 	if (size < 0) { return -22; }
-	status = fd64_open_checked(&handle, name, FILE_WRITING64);
-	return status != 0 ? status : fd64_truncate_checked(&handle, size);
+	return process_file_truncate_path64(process, name, size);
+}
+
+static int64_t unix_chdir64(struct PROCESS64 *process, const char *path)
+{
+	char name[VFS_PATH_MAX64];
+	int64_t status = copy_string_from_user64(name, sizeof(name), path);
+
+	if (status < 0) { return status; }
+	if (status == 0) { return -2; }
+	return vfs_chdir64(&process->cwd, process->cwd_path, name);
+}
+
+static int64_t unix_getcwd64(struct PROCESS64 *process, void *buffer, uint64_t size)
+{
+	const char *text = process->cwd_path[0] != '\0' ? process->cwd_path : "/";
+	size_t length = strlen(text) + 1;
+
+	if (size < length) { return -34; }
+	return copy_to_user64(buffer, text, length) != 0 ? -14 : (int64_t) length;
 }
 
 /* Translate internal PROCESS_FILE_* bits to the wire status word. */
@@ -168,7 +188,7 @@ static int64_t unix_setfl64(struct PROCESS64 *process, int fd, uint64_t wire)
 
 static int64_t unix_open64(struct PROCESS64 *process, const char *path, uint64_t flags)
 {
-	char name[FD64_NAME_MAX];
+	char name[VFS_PATH_MAX64];
 	int64_t length;
 	int status;
 	int fd;
@@ -191,8 +211,8 @@ static int64_t unix_open64(struct PROCESS64 *process, const char *path, uint64_t
 	length = copy_string_from_user64(name, sizeof(name), path);
 	if (length < 0) { return length; }
 	if (length == 0) { return -2; }
-	/* fd64_open_checked validates UTF-8 and the bounded FAT root name. */
-	status = process_file_open64(process, name, backend, mode,
+	/* The VFS validates the path; FAT then bounds the final name. */
+	status = process_file_open_path64(process, name, backend, mode,
 		!!(flags & UNIX64_OPEN_CLOEXEC), &fd);
 	return status != 0 ? status : fd;
 }
@@ -256,7 +276,9 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_OPEN: return unix_open64(process, (const char *) a0, a1);
 	case UNIX64_SYS_FSTAT: return unix_stat64(process, a0, NULL, 0, (void *) a1);
 	case UNIX64_SYS_STAT: return unix_stat64(process, 0, (const char *) a0, 1, (void *) a1);
-	case UNIX64_SYS_TRUNCATE: return unix_truncate64((const char *) a0, (int64_t) a1);
+	case UNIX64_SYS_TRUNCATE: return unix_truncate64(process, (const char *) a0, (int64_t) a1);
+	case UNIX64_SYS_CHDIR: return unix_chdir64(process, (const char *) a0);
+	case UNIX64_SYS_GETCWD: return unix_getcwd64(process, (void *) a0, a1);
 	case UNIX64_SYS_DUP2:
 		if (!valid_fd64(process, a0) || a1 >= PROCESS64_MAX_FILES) { return -9; }
 		status = process_file_dup264(process, (int) a0, (int) a1);

@@ -1,0 +1,244 @@
+/* VFS nodes, mount table and component-by-component path walk. */
+#include <arch/platform64.h>
+#include <fd64.h>
+#include <kstring64.h>
+#include <vfs64.h>
+
+/* Filled at boot and never shrunk (no unmount), so walks read it unlocked. */
+static struct VFS_MOUNT64 *vfs_mounts64[VFS_MOUNTS64];
+
+void vfs_node_get64(struct VFS_NODE64 *node)
+{
+	uint64_t irq = platform_irq_save64();
+
+	node->references++;
+	platform_irq_restore64(irq);
+}
+
+void vfs_node_put64(struct VFS_NODE64 *node)
+{
+	uint64_t irq = platform_irq_save64();
+	unsigned int left = --node->references;
+
+	platform_irq_restore64(irq);
+	if (left == 0 && node->ops->release != NULL) { node->ops->release(node); }
+}
+
+int vfs_node_same64(const struct VFS_NODE64 *a, const struct VFS_NODE64 *b)
+{
+	return a->mount == b->mount && a->identity == b->identity;
+}
+
+static struct VFS_MOUNT64 *covering64(const struct VFS_NODE64 *node)
+{
+	for (size_t i = 0; i < VFS_MOUNTS64 && vfs_mounts64[i] != NULL; i++) {
+		struct VFS_NODE64 *covered = vfs_mounts64[i]->covered;
+
+		if (covered != NULL && vfs_node_same64(covered, node)) { return vfs_mounts64[i]; }
+	}
+	return NULL;
+}
+
+int vfs_mount64(struct VFS_MOUNT64 *mount, struct VFS_NODE64 *root,
+	struct VFS_NODE64 *covered)
+{
+	size_t slot;
+
+	if (mount == NULL || root == NULL || root->mount != mount) { return -22; }
+	if (root->type != VFS_NODE_DIR64 ||
+		(covered != NULL && covered->type != VFS_NODE_DIR64)) { return -20; }
+	for (slot = 0; slot < VFS_MOUNTS64 && vfs_mounts64[slot] != NULL; slot++) {
+		if (vfs_mounts64[slot] == mount) { return -16; }
+	}
+	if (covered == NULL) {
+		if (slot != 0) { return -16; }
+	} else {
+		size_t parent;
+
+		for (parent = 0; parent < slot && vfs_mounts64[parent] != covered->mount; parent++) { }
+		if (parent == slot) { return -22; }
+		/* No stacking: a mount root or an already covered directory is busy. */
+		if (vfs_node_same64(covered, covered->mount->root) ||
+			covering64(covered) != NULL) { return -16; }
+	}
+	if (slot == VFS_MOUNTS64) { return -12; }
+	vfs_node_get64(root);
+	if (covered != NULL) { vfs_node_get64(covered); }
+	mount->root = root;
+	mount->covered = covered;
+	vfs_mounts64[slot] = mount;
+	return 0;
+}
+
+struct VFS_NODE64 *vfs_root64(void)
+{
+	struct VFS_NODE64 *root = vfs_mounts64[0] != NULL ? vfs_mounts64[0]->root : NULL;
+
+	if (root != NULL) { vfs_node_get64(root); }
+	return root;
+}
+
+/* Replace *node with the root of every mount stacked on it. */
+static void enter_mounts64(struct VFS_NODE64 **node)
+{
+	struct VFS_MOUNT64 *mount;
+
+	while ((mount = covering64(*node)) != NULL) {
+		vfs_node_get64(mount->root);
+		vfs_node_put64(*node);
+		*node = mount->root;
+	}
+}
+
+/* "..": stay at the caller's root or "/", climb out of mount roots, then ask
+ * the backend. Borrows node; returns a new reference.
+ */
+static int parent64(struct VFS_NODE64 *root, struct VFS_NODE64 *node,
+	struct VFS_NODE64 **out)
+{
+	for (;;) {
+		if (vfs_node_same64(node, root) ||
+			(vfs_node_same64(node, node->mount->root) && node->mount->covered == NULL)) {
+			vfs_node_get64(node);
+			*out = node;
+			return 0;
+		}
+		if (!vfs_node_same64(node, node->mount->root)) {
+			return node->ops->lookup(node, "..", out);
+		}
+		node = node->mount->covered;
+	}
+}
+
+/* `last` selects vfs_walk_parent64(): stop before the final plain name. */
+static int walk64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text,
+	struct VFS_NODE64 **out, char *last)
+{
+	struct VFS_PATH64 path;
+	struct VFS_NODE64 *node;
+	struct VFS_NODE64 *next;
+	char name[VFS_NAME_MAX64 + 1];
+	const char *part;
+	size_t length;
+	int final;
+	int status;
+
+	if (root == NULL || cwd == NULL || out == NULL) { return -22; }
+	status = vfs_path_begin64(&path, text);
+	if (status != 0) { return status; }
+	node = path.absolute ? root : cwd;
+	vfs_node_get64(node);
+	/* A path with no components ("/") has no last name. */
+	status = last != NULL ? -21 : 0;
+	while (vfs_path_next64(&path, &part, &length, &final) == 1) {
+		int dot = length == 1 && part[0] == '.';
+		int dotdot = length == 2 && part[0] == '.' && part[1] == '.';
+
+		if (node->type != VFS_NODE_DIR64) { status = -20; break; }
+		if (last != NULL && final) {
+			status = dot || dotdot || path.directory ? -21 : 0;
+			if (status == 0) {
+				memcpy(last, part, length);
+				last[length] = '\0';
+			}
+			break;
+		}
+		if (dot) { continue; }
+		if (dotdot) {
+			status = parent64(root, node, &next);
+		} else {
+			memcpy(name, part, length);
+			name[length] = '\0';
+			status = node->ops->lookup(node, name, &next);
+			if (status == 0) { enter_mounts64(&next); }
+		}
+		if (status != 0) { break; }
+		vfs_node_put64(node);
+		node = next;
+	}
+	if (status == 0 && path.directory && node->type != VFS_NODE_DIR64) { status = -20; }
+	if (status != 0) {
+		vfs_node_put64(node);
+		return status;
+	}
+	*out = node;
+	return 0;
+}
+
+int vfs_walk64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text,
+	struct VFS_NODE64 **out)
+{
+	return walk64(root, cwd, text, out, NULL);
+}
+
+int vfs_walk_parent64(struct VFS_NODE64 *root, struct VFS_NODE64 *cwd, const char *text,
+	struct VFS_NODE64 **parent, char *name)
+{
+	if (name == NULL) { return -22; }
+	return walk64(root, cwd, text, parent, name);
+}
+
+int vfs_stat_path64(struct VFS_NODE64 *cwd, const char *text, struct FILE_INFO64 *info)
+{
+	struct VFS_NODE64 *root = vfs_root64();
+	struct VFS_NODE64 *node;
+	int status;
+
+	if (root == NULL) { return -5; }
+	status = vfs_walk64(root, cwd != NULL ? cwd : root, text, &node);
+	vfs_node_put64(root);
+	if (status != 0) { return status; }
+	status = node->ops->stat(node, info);
+	vfs_node_put64(node);
+	return status;
+}
+
+int vfs_chdir64(struct VFS_NODE64 **cwd, char *cwd_path, const char *text)
+{
+	struct VFS_NODE64 *root = vfs_root64();
+	struct VFS_NODE64 *node;
+	char canonical[VFS_PATH_MAX64];
+	int status;
+
+	if (root == NULL) { return -5; }
+	status = vfs_walk64(root, *cwd != NULL ? *cwd : root, text, &node);
+	vfs_node_put64(root);
+	if (status != 0) { return status; }
+	status = node->type != VFS_NODE_DIR64 ? -20 : vfs_path_join64(canonical, cwd_path, text);
+	if (status != 0) {
+		vfs_node_put64(node);
+		return status;
+	}
+	if (*cwd != NULL) { vfs_node_put64(*cwd); }
+	*cwd = node;
+	memcpy(cwd_path, canonical, strlen(canonical) + 1);
+	return 0;
+}
+
+int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char *text,
+	unsigned int flags)
+{
+	struct VFS_NODE64 *root = vfs_root64();
+	struct VFS_NODE64 *node;
+	char name[VFS_NAME_MAX64 + 1];
+	int status;
+
+	if (root == NULL) { return -5; }
+	if (cwd == NULL) { cwd = root; }
+	status = vfs_walk_parent64(root, cwd, text, &node, name);
+	if (status == 0) {
+		status = node->ops->open != NULL ? node->ops->open(node, name, flags, file) : -95;
+		vfs_node_put64(node);
+	} else if (status == -21) {
+		/* No plain last name: whatever exists there is a directory. */
+		status = vfs_walk64(root, cwd, text, &node);
+		if (status == 0) {
+			vfs_node_put64(node);
+			status = flags & FD64_OPEN_EXCL ? -17 : -21;
+		} else if (status == -2 && (flags & FILE_CREATE64)) {
+			status = -21;
+		}
+	}
+	vfs_node_put64(root);
+	return status;
+}

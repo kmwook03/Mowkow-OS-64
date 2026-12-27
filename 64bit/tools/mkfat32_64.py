@@ -138,6 +138,7 @@ LFN_LAST = 0x40
 LFN_UNITS_PER_ENTRY = 13
 NT_LOWER_BASE = 0x08
 NT_LOWER_EXT = 0x10
+TMP_DIRECTORY = "tmp"
 
 
 def utf16_name_units(name: str) -> list[int]:
@@ -336,6 +337,14 @@ class Volume:
         self.write_cluster_data(first, data)
         return b"".join(name_entries(name, first, len(data)))
 
+    def add_directory(self, name: str) -> bytes:
+        """Empty root subdirectory; its ".." names the root as cluster 0."""
+        first = self.alloc_chain(1)
+        self.write_cluster_data(first, dir_entry(b".          ", 0x10, first, 0) +
+                                dir_entry(b"..         ", 0x10, 0, 0))
+        name11, _ = make_shortname(name)
+        return dir_entry(name11, 0x10, first, 0, case_flags(name))
+
     def put_sectors(self, lba, data):
         self.image[lba * SECTOR_SIZE:lba * SECTOR_SIZE + len(data)] = data
 
@@ -453,7 +462,9 @@ def build(image_path: str | Path, boot: bytes, loader: bytes, kernel: bytes,
             raise SystemExit(f"bad app spec: {spec}")
         with open(path, "rb") as f:
             files.append((name, f.read()))
-    root_clusters = validate_files(files)
+    # The kernel mounts tmpfs on it. A directory costs what an empty file
+    # does (one entry, one cluster), and the name collides like one.
+    root_clusters = validate_files(files + [(TMP_DIRECTORY, b"")])
 
     # No image allocation or mutation until names and total capacity pass.
     vol = Volume()
@@ -474,6 +485,7 @@ def build(image_path: str | Path, boot: bytes, loader: bytes, kernel: bytes,
     root += dir_entry(VOLUME_LABEL, 0x08, 0, 0)
     for name, data in files:
         root += vol.add_file(name, data)
+    root += vol.add_directory(TMP_DIRECTORY)
     root = root.ljust(root_clusters * SECTOR_SIZE * SECTORS_PER_CLUSTER, b"\0")
     vol.finish(root_first, root)
 

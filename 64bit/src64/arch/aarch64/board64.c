@@ -7,6 +7,7 @@
 #include <block64.h>
 #include <console64.h>
 #include <fd64.h>
+#include <vfs64.h>
 #include <fifo64.h>
 #include <graphic64.h>
 #include <gui64.h>
@@ -220,6 +221,20 @@ void aarch64_high_main(void)
 		aarch64_boot_log_hex64((uint32_t) status);
 		arch64_dbg_puts("\n");
 		arch64_panic_blink(7);
+	}
+	status = vfs_fat_mount_root64();
+	if (status != 0) {
+		arch64_dbg_puts("M4a: VFS root mount failed, status=");
+		aarch64_boot_log_hex64((uint32_t) status);
+		arch64_dbg_puts("\n");
+		arch64_panic_blink(7);
+	}
+	status = vfs_tmpfs_mount64();
+	if (status != 0) {
+		/* An SD card without a FAT "tmp" directory boots without /tmp. */
+		arch64_dbg_puts("M4a: tmpfs not mounted on /tmp, status=");
+		aarch64_boot_log_hex64((uint32_t) status);
+		arch64_dbg_puts("\n");
 	}
 #if MOWKOW64_BOOT_TESTS
 	arch64_dbg_puts("destructive boot tests=enabled\n");

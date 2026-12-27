@@ -193,7 +193,7 @@ class Fat32LayoutTest(unittest.TestCase):
             payload = base / "payload"
             output = base / "image"
             payload.write_bytes(b"x" * 513)
-            # 16 short entries plus the label occupy two root clusters.
+            # 16 short entries, the label and tmp occupy two root clusters.
             specs = [f"F{i:02}.TXT={payload}" for i in range(14)]
             BUILDER.build(output, bytes(512), b"loader", b"kernel", b"", specs)
             image = output.read_bytes()
@@ -214,8 +214,28 @@ class Fat32LayoutTest(unittest.TestCase):
             self.assertEqual(entry[:11], name)
             self.assertEqual(struct.unpack_from("<H", entry, 26)[0], cluster)
             self.assertEqual(struct.unpack_from("<I", entry, 28)[0], size)
-        self.assertEqual(root[17 * 32:], bytes(1024 - 17 * 32))
+        # tmp follows the files: lowercase 8.3 directory in cluster 34.
+        tmp = root[17 * 32:18 * 32]
+        self.assertEqual((tmp[:11], tmp[11], tmp[12]), (b"TMP        ", 0x10, 0x18))
+        self.assertEqual(struct.unpack_from("<HI", tmp, 26), (34, 0))
+        self.assertEqual(root[18 * 32:], bytes(1024 - 18 * 32))
+        self.assertEqual(struct.unpack_from("<I", fat, 34 * 4)[0], 0x0FFFFFFF)
+        directory = image[(3026 + 32) * 512:(3026 + 33) * 512]
+        self.assertEqual((directory[:11], directory[11], directory[26]), (b".          ", 0x10, 34))
+        self.assertEqual((directory[32:43], directory[43], directory[58]),
+                         (b"..         ", 0x10, 0))
+        self.assertEqual(directory[64:], bytes(512 - 64))
         self.assertEqual(image[3030 * 512:3030 * 512 + 513], b"x" * 513)
+
+    def test_reserves_tmp_directory_name(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            payload = Path(directory) / "payload"
+            payload.write_bytes(b"")
+            with patch.object(BUILDER, "Volume") as volume, \
+                    self.assertRaisesRegex(SystemExit, "대소문자"):
+                BUILDER.build(Path(directory) / "image", bytes(512), b"", b"", b"",
+                              [f"TMP={payload}"])
+            volume.assert_not_called()
 
     def test_rejects_file_larger_than_fat_entry(self) -> None:
         BUILDER.validate_file_size(BUILDER.FAT_FILE_SIZE_MAX)

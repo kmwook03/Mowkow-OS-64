@@ -360,7 +360,7 @@ static int fd64_seek_unlocked(struct FDHANDLE64 *fh, int64_t offset,
 /* Reload a handle from its directory entry; see struct FDHANDLE64. A changed
  * size, first cluster or chain epoch recomputes the cursor cluster. A position
  * beyond a shrunken EOF is clamped to EOF.
- * ponytail: clamp instead of a POSIX hole, because seeking beyond EOF is
+ * NOTE: clamp instead of a POSIX hole, because seeking beyond EOF is
  * unsupported; zero-filled gaps belong with ftruncate extension.
  */
 static int fd64_refresh_unlocked(struct FDHANDLE64 *fh)
@@ -651,7 +651,7 @@ static int fd64_truncate_unlocked(struct FDHANDLE64 *fh, uint32_t size)
 /* Zero-fill from EOF to `size` through checked writes on a handle copy. A
  * failure shrinks back to the old size, so the caller sees no partial growth;
  * if that rollback fails too, the volume is read-only and the result is -EIO.
- * ponytail: one synced sector write at a time, each walking the chain from
+ * NOTE: one synced sector write at a time, each walking the chain from
  * its start; add a bulk zero-cluster path if large growth becomes common.
  */
 static int fd64_extend_unlocked(struct FDHANDLE64 *fh, uint32_t size)
@@ -969,6 +969,17 @@ int fd64_stat_checked(struct FDHANDLE64 *fh, const char *name,
 		if (fd64_read_only) { result.flags64 |= FILE_VOLUME_READONLY64; }
 		*info = result;
 	}
+	mutex64_unlock(&fd64_mutex);
+	return status;
+}
+
+int fd64_lookup_entry_checked(struct FDHANDLE64 *fh, const char *name)
+{
+	int status;
+
+	if (fh == NULL || name == NULL) { return -22; }
+	if (mutex64_lock(&fd64_mutex) != 0) { return -5; }
+	status = fd64_lookup_checked(fh, name);
 	mutex64_unlock(&fd64_mutex);
 	return status;
 }

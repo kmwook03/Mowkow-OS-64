@@ -360,6 +360,37 @@ int main(int argc, char **argv)
 	REQUIRE(truncate("absent", 0) == -1 && errno == ENOENT);
 	REQUIRE(truncate("", 0) == -1 && errno == ENOENT);
 	REQUIRE(truncate("/", 0) == -1 && errno == EISDIR);
+	/* chdir/getcwd over the FAT root. */
+	char cwd[8];
+
+	REQUIRE(getcwd(cwd, sizeof(cwd)) == cwd && strcmp(cwd, "/") == 0);
+	REQUIRE(chdir("libc.out") == -1 && errno == ENOTDIR);
+	REQUIRE(chdir("absent") == -1 && errno == ENOENT);
+	REQUIRE(chdir("/./") == 0 && getcwd(cwd, 1) == NULL && errno == ERANGE);
+	fd = open("./libc.out", O_RDONLY);
+	REQUIRE(fd >= 0 && stat("../libc.out", &other) == 0 && close(fd) == 0);
+	REQUIRE(fchdir(0) == -1 && errno == ENOTDIR);
+	REQUIRE(fchdir(99) == -1 && errno == EBADF);
+	/* tmpfs on /tmp: holes, path and fd truncate, cwd across the mount. */
+	char temporary[16];
+
+	REQUIRE(snprintf(temporary, sizeof(temporary), "/tmp/p%d-%d", identifier, round) > 0);
+	fd = open(temporary, O_RDWR | O_CREAT | O_EXCL, 0600);
+	REQUIRE(fd >= 0 && write(fd, "hello", 5) == 5);
+	REQUIRE(open(temporary, O_RDWR | O_CREAT | O_EXCL, 0600) == -1 && errno == EEXIST);
+	REQUIRE(pwrite(fd, "x", 1, 10) == 1 && lseek(fd, 0, SEEK_CUR) == 5);
+	REQUIRE(pread(fd, buffer, sizeof(buffer), 3) == 8);
+	REQUIRE(memcmp(buffer, "lo\0\0\0\0\0x", 8) == 0);
+	REQUIRE(lseek(fd, 20, SEEK_SET) == 20 && read(fd, buffer, 1) == 0);
+	REQUIRE(fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size == 11);
+	REQUIRE(stat("/tmp", &other) == 0 && S_ISDIR(other.st_mode) && other.st_ino != 1);
+	REQUIRE(ftruncate(fd, 2) == 0 && truncate(temporary, 4) == 0 && fsync(fd) == 0);
+	REQUIRE(pread(fd, buffer, sizeof(buffer), 0) == 4 && memcmp(buffer, "he\0\0", 4) == 0);
+	REQUIRE(chdir("/tmp") == 0 && getcwd(cwd, sizeof(cwd)) == cwd);
+	REQUIRE(strcmp(cwd, "/tmp") == 0 && stat(temporary + 5, &other) == 0);
+	REQUIRE(other.st_ino == info.st_ino && stat("../libc.out", &other) == 0);
+	REQUIRE(open("absent", O_RDONLY) == -1 && errno == ENOENT && close(fd) == 0);
+	REQUIRE(chdir("..") == 0 && getcwd(cwd, sizeof(cwd)) == cwd && strcmp(cwd, "/") == 0);
 	/* fsync/fdatasync flush the device for any access mode; streams cannot. */
 	reader = open("libc.out", O_RDONLY);
 	REQUIRE(reader >= 0 && fsync(reader) == 0 && fdatasync(reader) == 0);

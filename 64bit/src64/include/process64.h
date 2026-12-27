@@ -6,6 +6,7 @@
 #include <fd64.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <vfs64.h>
 
 #define PROCESS64_MAX_FILES 8
 #define PROCESS64_MAX_ARGS 8
@@ -113,6 +114,15 @@ struct PROCESS64 {
 	int signal_active;
 	int signal_pending;
 	struct PROCESS64_FILE files[PROCESS64_MAX_FILES];
+	/* Working directory, NULL and "" meaning "/". Owned like files[] by the
+	 * single execution flow: chdir replaces it, fork takes a reference, exec
+	 * keeps it, process_files_close64(process, 0) releases it. cwd_path is
+	 * the canonical text getcwd reports.
+	 * NOTE: text, not a name chain, so a rename of an ancestor would leave
+	 * it stale; derive it from dentries once rename exists.
+	 */
+	struct VFS_NODE64 *cwd;
+	char cwd_path[VFS_PATH_MAX64];
 	/* stdin/stdout이 향할 콘솔. 앱을 띄운 콘솔이지 그때그때 활성인 콘솔이
 	   아니다 -- 콘솔 2에서 띄운 앱이 콘솔 1에 찍으면 안 된다. */
 	struct CONSOLE64 *console;
