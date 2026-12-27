@@ -131,6 +131,21 @@ class Ext2Test(unittest.TestCase):
         self.assertIn("Links: 2", debugfs(image, "stat /big2"))
         self.assertIn("Links: 1", debugfs(image, "stat /dir/note.txt"))
 
+    def test_owners_modes_and_times_reach_the_disk(self) -> None:
+        image = self.run_case("owners")
+        check = subprocess.run(["e2fsck", "-fn", str(image)], capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        for path, mode, uid, gid in (("/open/a", "0040", 70001, 80000),
+                                     ("/shared/d", "02700", 70001, 80000),
+                                     ("/sticky/b2", "0600", 502, 502),
+                                     ("/root", "0100", 0, 0)):
+            stat = debugfs(image, "stat " + path)
+            self.assertRegex(stat, rf"Mode:\s+{mode}\s")
+            self.assertRegex(stat, rf"User:\s+{uid}\s+Group:\s+{gid}\s")
+        stat = debugfs(image, "stat /open/a")
+        self.assertRegex(stat, r"ctime: 0x0*bb8 ")
+        self.assertRegex(stat, r"mtime: 0x0*7d0 ")
+
     def test_each_failed_name_change_leaves_names_on_live_inodes(self) -> None:
         number = 0
         while number < 200:

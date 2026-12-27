@@ -1,0 +1,870 @@
+--- a/options/posix/generic/grp.cpp
++++ b/options/posix/generic/grp.cpp
+@@ -1,6 +1,7 @@
+ 
+ #include <grp.h>
+ #include <errno.h>
++#include <limits.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -14,7 +15,7 @@ namespace {
+ 
+ 	bool open_global_file() {
+ 		if(!global_file) {
+-			global_file = fopen("/etc/group", "r");
++			global_file = fopen("/etc/group", "re");
+ 			if(!global_file) {
+ 				errno = EIO;
+ 				return false;
+@@ -31,154 +32,156 @@ namespace {
+ 		}
+ 	}
+ 
++	// Only a whole decimal number is an ID: an empty or wrapped one would
++	// name somebody else.
++	bool parse_id(frg::string_view text, unsigned int *id) {
++		unsigned long value = 0;
++		for(size_t i = 0; i < text.size(); i++) {
++			if(text[i] < '0' || text[i] > '9')
++				return false;
++			value = value * 10 + (text[i] - '0');
++			if(value >= 0xFFFFFFFFUL)
++				return false;
++		}
++		*id = value;
++		return text.size() > 0;
++	}
++
++	// Call fn for each member in a list, but not for empty names.
+ 	template<typename F>
+-	void walk_segments(frg::string_view line, char delimiter, F fn) {
+-		size_t s = 0;
+-		while(true) {
+-			size_t d = line.find_first(delimiter, s);
++	void walk_members(frg::string_view list, F fn) {
++		for(size_t s = 0; s < list.size();) {
++			size_t d = list.find_first(',', s);
+ 			if(d == size_t(-1))
+-				break;
+-			auto chunk = line.sub_string(s, d - s);
+-			fn(chunk);
++				d = list.size();
++			if(d > s)
++				fn(list.sub_string(s, d - s));
+ 			s = d + 1;
+ 		}
+-		if(line[s]) {
+-			auto chunk = line.sub_string(s, line.size() - s);
+-
+-			if (chunk.size() > 0) {
+-				// Remove trailing newline
+-				if (chunk[chunk.size() - 1] == '\n')
+-					chunk = chunk.sub_string(0, chunk.size() - 1);
+-
+-				fn(chunk);
+-			}
+-		}
+ 	}
+ 
+ 	bool extract_entry(frg::string_view line, group *entry) {
+-		frg::string_view segments[5];
+-
+-		// Parse the line into 3 or 4 segments (depending if the group has members or not)
+-		int n = 0;
+-		walk_segments(line, ':', [&] (frg::string_view s) {
+-			__ensure(n < 4);
+-			segments[n++] = s;
+-		});
++		frg::string_view segments[4];
+ 
+-		if(n < 3) // n can be 3 when there are no members in the group
++		if(line.size() > 0 && line[line.size() - 1] == '\n')
++			line = line.sub_string(0, line.size() - 1);
++		size_t s = 0;
++		for(int n = 0; n < 4; n++) {
++			size_t d = line.find_first(':', s);
++			if((d == size_t(-1)) != (n == 3))
++				return false;
++			if(n == 3)
++				d = line.size();
++			segments[n] = line.sub_string(s, d - s);
++			s = d + 1;
++		}
++		if(segments[0].size() == 0 || !parse_id(segments[2], &entry->gr_gid))
+ 			return false;
+ 
+ 		// TODO: Handle strndup() and malloc() failure.
+-		auto name = strndup(segments[0].data(), segments[0].size());
+-		__ensure(name);
+-
+-		auto passwd = strndup(segments[1].data(), segments[1].size());
+-
+-		auto gid = segments[2].to_number<int>();
+-		if(!gid)
+-			return false;
+-
+-		size_t n_members = 0;
+-		walk_segments(segments[3], ',', [&] (frg::string_view) {
+-			n_members++;
+-		});
+-
+-		auto members = reinterpret_cast<char **>(malloc(sizeof(char *) * (n_members + 1)));
+-		__ensure(members);
+-		size_t k = 0;
+-		walk_segments(segments[3], ',', [&] (frg::string_view m) {
+-			members[k] = strndup(m.data(), m.size());
+-			__ensure(members[k]);
+-			k++;
+-		});
+-		members[k] = nullptr;
+-
+-		entry->gr_name = name;
+-		entry->gr_passwd = passwd;
+-		entry->gr_gid = *gid;
+-		entry->gr_mem = members;
++		auto copy = [] (frg::string_view text) {
++			auto string = strndup(text.data(), text.size());
++			__ensure(string);
++			return string;
++		};
++		size_t n_members = 0, k = 0;
++		walk_members(segments[3], [&] (frg::string_view) { n_members++; });
++		entry->gr_mem = reinterpret_cast<char **>(malloc(sizeof(char *) * (n_members + 1)));
++		__ensure(entry->gr_mem);
++		walk_members(segments[3], [&] (frg::string_view m) { entry->gr_mem[k++] = copy(m); });
++		entry->gr_mem[k] = nullptr;
++		entry->gr_name = copy(segments[0]);
++		entry->gr_passwd = copy(segments[1]);
+ 		return true;
+ 	}
+ 
+ 	void clear_entry(group *entry) {
+ 		free(entry->gr_name);
+-		if(entry->gr_mem) {
+-			for(size_t i = 0; entry->gr_mem[i]; i++)
+-				free(entry->gr_mem[i]);
+-			free(entry->gr_mem);
+-		}
+-		entry->gr_name = nullptr;
+-		entry->gr_mem = nullptr;
++		free(entry->gr_passwd);
++		for(size_t i = 0; entry->gr_mem && entry->gr_mem[i]; i++)
++			free(entry->gr_mem[i]);
++		free(entry->gr_mem);
++		*entry = {};
+ 	}
+ 
+-	template<typename C>
+-	int walk_file(struct group *entry, C cond) {
+-		auto file = fopen("/etc/group", "r");
+-		if(!file) {
+-			return EIO;
+-		}
++	int copy_to_buffer(const group *entry, group *output, char *buffer, size_t size) {
++		// The gr_mem array comes first, where it can be aligned.
++		size_t offset = -reinterpret_cast<uintptr_t>(buffer) % sizeof(char *);
++		size_t nmemb = 0, required_size = offset + sizeof(char *) +
++				strlen(entry->gr_name) + 1 + strlen(entry->gr_passwd) + 1;
+ 
+-		char line[512];
+-		while(fgets(line, 512, file)) {
+-			if(!extract_entry(line, entry))
+-				continue;
+-			if(cond(entry)) {
+-				fclose(file);
+-				return 0;
+-			}
+-		}
++		for(; entry->gr_mem[nmemb]; nmemb++)
++			required_size += sizeof(char *) + strlen(entry->gr_mem[nmemb]) + 1;
++		if(size < required_size)
++			return ERANGE;
+ 
+-		int err = ESRCH;
+-		if(ferror(file)) {
+-			err = EIO;
++		auto members = reinterpret_cast<char **>(buffer + offset);
++		char *string = reinterpret_cast<char *>(members + nmemb + 1);
++		for(size_t i = 0; i < nmemb; i++) {
++			members[i] = string;
++			string = stpcpy(string, entry->gr_mem[i]) + 1;
+ 		}
+-
+-		fclose(file);
+-		return err;
++		members[nmemb] = nullptr;
++		*output = *entry;
++		output->gr_mem = members;
++		output->gr_name = string;
++		string = stpcpy(string, entry->gr_name) + 1;
++		output->gr_passwd = string;
++		strcpy(string, entry->gr_passwd);
++		return 0;
+ 	}
+ 
+-	int copy_to_buffer(struct group *grp, char *buffer, size_t size) {
+-		// Adjust to correct alignment so that we can put gr_mem first in buffer
+-		uintptr_t mask = sizeof(char *) - 1;
+-		size_t offset = (reinterpret_cast<uintptr_t>(buffer) % sizeof(char *) + mask) & ~mask;
+-		if (size < offset)
+-			return ERANGE;
+-
+-		buffer += offset;
+-		size -= offset;
++	// Read the next valid line: 0, -1 at the end of the file, or an error.
++	int next_entry(FILE *file, group *entry) {
++		char *line = nullptr;
++		size_t room = 0;
++		int err = -1;
+ 
+-		// Calculate the amount of space we need
+-		size_t nmemb, required_size = 0;
+-		for (nmemb = 0; grp->gr_mem[nmemb] != nullptr; nmemb++) {
+-			// One for the string's null terminator and one for the pointer in gr_mem
+-			required_size += strlen(grp->gr_mem[nmemb]) + 1 + sizeof(char *);
++		while(getline(&line, &room, file) >= 0) {
++			clear_entry(entry);
++			if(extract_entry(line, entry)) {
++				err = 0;
++				break;
++			}
+ 		}
++		if(err && ferror(file))
++			err = EIO;
++		free(line);
++		return err;
++	}
+ 
+-		// One for null terminator of gr_name, plus sizeof(char *) for nullptr terminator of gr_mem
+-		required_size += strlen(grp->gr_name) + 1 + sizeof(char *);
+-		if (size < required_size)
+-			return ERANGE;
+-
+-		// Put the gr_mem array first in the buffer as we are guaranteed
+-		// that the pointer is aligned correctly
+-		char *string_data = buffer + (nmemb + 1) * sizeof(char *);
+-
+-		for (size_t i = 0; i < nmemb; i++) {
+-			reinterpret_cast<char **>(buffer)[i] = string_data;
+-			string_data = stpcpy(string_data, grp->gr_mem[i]) + 1;
+-			free(grp->gr_mem[i]);
+-		}
++	template<typename C>
++	int walk_file(group *entry, C cond) {
++		auto file = fopen("/etc/group", "re");
++		if(!file)
++			return EIO;
+ 
+-		reinterpret_cast<char **>(buffer)[nmemb] = nullptr;
+-		free(grp->gr_mem);
+-		grp->gr_mem = reinterpret_cast<char **>(buffer);
++		int err;
++		while(!(err = next_entry(file, entry)) && !cond(entry))
++			;
++		fclose(file);
++		return err;
++	}
+ 
+-		char *gr_name = stpcpy(string_data, grp->gr_name) + 1;
+-		free(grp->gr_name);
+-		grp->gr_name = string_data;
++	// The static results: null with errno untouched if there is no such entry.
++	group *found(group *entry, int err) {
++		if(err > 0)
++			errno = err;
++		return err ? nullptr : entry;
++	}
+ 
+-		__ensure(gr_name <= buffer + size);
+-		return 0;
++	template<typename C>
++	int walk_file_r(group *output, char *buffer, size_t size, group **result, C cond) {
++		group entry{};
++
++		*result = nullptr;
++		int err = walk_file(&entry, cond);
++		if(!err)
++			err = copy_to_buffer(&entry, output, buffer, size);
++		if(!err)
++			*result = output;
++		clear_entry(&entry);
++		return err < 0 ? 0 : err;
+ 	}
+ } // namespace
+ 
+@@ -188,95 +191,35 @@ void endgrent(void) {
+ 
+ struct group *getgrent(void) {
+ 	static group entry;
+-	char line[512];
+-
+-	if(!open_global_file()) {
++	if(!open_global_file())
+ 		return nullptr;
+-	}
+-
+-	if(fgets(line, 512, global_file)) {
+-		clear_entry(&entry);
+-		if(!extract_entry(line, &entry)) {
+-			errno = EINVAL;
+-			return nullptr;
+-		}
+-		return &entry;
+-	}
+-
+-	if(ferror(global_file)) {
+-		errno = EIO;
+-	}
+-
+-	return nullptr;
++	return found(&entry, next_entry(global_file, &entry));
+ }
+ 
+-struct group *getgrgid(gid_t gid) {
++struct group *getgrnam(const char *name) {
+ 	static group entry;
+-
+-	int err = walk_file(&entry, [&] (group *entry) {
+-		return entry->gr_gid == gid;
+-	});
+-
+-	if (err) {
+-		errno = err;
+-		return nullptr;
+-	}
+-
+-	return &entry;
++	return found(&entry, walk_file(&entry, [&] (group *entry) {
++		return !strcmp(entry->gr_name, name);
++	}));
+ }
+ 
+-int getgrgid_r(gid_t gid, struct group *grp, char *buffer, size_t size, struct group **result) {
+-	*result = nullptr;
+-	int err = walk_file(grp, [&] (group *entry) {
+-		return entry->gr_gid == gid;
++int getgrnam_r(const char *name, struct group *output, char *buffer, size_t size, struct group **result) {
++	return walk_file_r(output, buffer, size, result, [&] (group *entry) {
++		return !strcmp(entry->gr_name, name);
+ 	});
+-
+-	if (err) {
+-		return err;
+-	}
+-
+-	err = copy_to_buffer(grp, buffer, size);
+-	if (err) {
+-		return err;
+-	}
+-
+-	*result = grp;
+-	return 0;
+ }
+ 
+-struct group *getgrnam(const char *name) {
++struct group *getgrgid(gid_t gid) {
+ 	static group entry;
+-
+-	int err = walk_file(&entry, [&] (group *entry) {
+-		return !strcmp(entry->gr_name, name);
+-	});
+-
+-	if (err) {
+-		errno = err;
+-		return nullptr;
+-	}
+-
+-	return &entry;
++	return found(&entry, walk_file(&entry, [&] (group *entry) {
++		return entry->gr_gid == gid;
++	}));
+ }
+ 
+-int getgrnam_r(const char *name, struct group *grp, char *buffer, size_t size, struct group **result) {
+-	*result = nullptr;
+-
+-	int err = walk_file(grp, [&] (group *entry) {
+-		return !strcmp(entry->gr_name, name);
++int getgrgid_r(gid_t gid, struct group *output, char *buffer, size_t size, struct group **result) {
++	return walk_file_r(output, buffer, size, result, [&] (group *entry) {
++		return entry->gr_gid == gid;
+ 	});
+-
+-	if (err) {
+-		return err;
+-	}
+-
+-	err = copy_to_buffer(grp, buffer, size);
+-	if (err) {
+-		return err;
+-	}
+-
+-	*result = grp;
+-	return 0;
+ }
+ 
+ void setgrent(void) {
+@@ -295,9 +238,17 @@ int setgroups(size_t size, const gid_t *list) {
+ 	return 0;
+ }
+ 
+-int initgroups(const char *, gid_t) {
+-	mlibc::infoLogger() << "mlibc: initgroups is a stub" << frg::endlog;
+-	return 0;
++int initgroups(const char *user, gid_t gid) {
++	gid_t groups[NGROUPS_MAX];
++	int count = NGROUPS_MAX;
++
++	if(getgrouplist(user, gid, groups, &count) < 0) {
++		// Rather none than some of them.
++		if(count > NGROUPS_MAX)
++			errno = E2BIG;
++		return -1;
++	}
++	return setgroups(count, groups);
+ }
+ 
+ int putgrent(const struct group *g, FILE *f) {
+@@ -339,28 +290,13 @@ leave:
+ 
+ struct group *fgetgrent(FILE *file) {
+ 	static group entry;
+-	char line[512];
+-
+-	if(fgets(line, 512, file)) {
+-		clear_entry(&entry);
+-		if(!extract_entry(line, &entry)) {
+-			errno = EINVAL;
+-			return nullptr;
+-		}
+-		return &entry;
+-	}
+-
+-	if(ferror(file)) {
+-		errno = EIO;
+-	}
+-
+-	return nullptr;
++	return found(&entry, next_entry(file, &entry));
+ }
+ 
+ int getgrouplist(const char *user, gid_t gid, gid_t *groups, int *ngroups) {
+ 	int n = 1;
+ 	int n_limit = *ngroups;
+-	struct group grp;
++	struct group grp{};
+ 
+ 	if(n_limit >= 1)
+ 		*groups++ = gid;
+@@ -368,14 +304,15 @@ int getgrouplist(const char *user, gid_t gid, gid_t *groups, int *ngroups) {
+ 	int err = walk_file(&grp, [&] (group *entry) {
+ 		size_t i = 0;
+ 		for(; entry->gr_mem[i] && strcmp(user, entry->gr_mem[i]); i++);
+-		if(!entry->gr_mem[i])
++		if(!entry->gr_mem[i] || entry->gr_gid == gid)
+ 			return false;
+ 		if(++n <= n_limit)
+ 			*groups++ = entry->gr_gid;
+ 		return false;
+ 	});
++	clear_entry(&grp);
+ 
+-	if(err != ESRCH) {
++	if(err > 0) {
+ 		errno = err;
+ 		return -1;
+ 	}
+--- a/options/posix/generic/pwd.cpp
++++ b/options/posix/generic/pwd.cpp
+@@ -12,7 +12,7 @@ namespace {
+ 
+ 	bool open_global_file() {
+ 		if(!global_file) {
+-			global_file = fopen("/etc/passwd", "r");
++			global_file = fopen("/etc/passwd", "re");
+ 			if(!global_file) {
+ 				errno = EIO;
+ 				return false;
+@@ -29,237 +29,165 @@ namespace {
+ 		}
+ 	}
+ 
++	// Only a whole decimal number is an ID: an empty or wrapped one would
++	// name somebody else.
++	bool parse_id(frg::string_view text, unsigned int *id) {
++		unsigned long value = 0;
++		for(size_t i = 0; i < text.size(); i++) {
++			if(text[i] < '0' || text[i] > '9')
++				return false;
++			value = value * 10 + (text[i] - '0');
++			if(value >= 0xFFFFFFFFUL)
++				return false;
++		}
++		*id = value;
++		return text.size() > 0;
++	}
++
+ 	bool extract_entry(frg::string_view line, passwd *entry) {
+-		frg::string_view segments[8];
++		frg::string_view segments[7];
+ 
+-		// Parse the line into 7 or 8 segments.
++		if(line.size() > 0 && line[line.size() - 1] == '\n')
++			line = line.sub_string(0, line.size() - 1);
+ 		size_t s = 0;
+-		int n;
+-		for(n = 0; n < 7; n++) {
++		for(int n = 0; n < 7; n++) {
+ 			size_t d = line.find_first(':', s);
+-			if(d == size_t(-1))
+-				break;
++			if((d == size_t(-1)) != (n == 6))
++				return false;
++			if(n == 6)
++				d = line.size();
+ 			segments[n] = line.sub_string(s, d - s);
+ 			s = d + 1;
+ 		}
+-		if(line.find_first(':', s) != size_t(-1))
+-			return false;
+-		segments[n] = line.sub_string(s, line.size() - s);
+-		n++;
+-
+-		if(n < 7)
++		if(segments[0].size() == 0 || !parse_id(segments[2], &entry->pw_uid) ||
++				!parse_id(segments[3], &entry->pw_gid))
+ 			return false;
+ 
+ 		// TODO: Handle strndup() failure.
+-		auto name = strndup(segments[0].data(), segments[0].size());
+-		__ensure(name);
+-
+-		auto passwd = strndup(segments[1].data(), segments[1].size());
+-		__ensure(passwd);
+-
+-		auto uid = segments[2].to_number<int>();
+-		if(!uid)
+-			return false;
+-		auto gid = segments[3].to_number<int>();
+-		if(!gid)
+-			return false;
+-
+-		auto real_name = strndup(segments[4].data(), segments[4].size());
+-		__ensure(real_name);
+-		auto dir = strndup(segments[5].data(), segments[5].size());
+-		__ensure(dir);
+-		auto shell = strndup(segments[6].data(), segments[6].size());
+-		__ensure(shell);
+-
+-		// Chop the newline off the end of shell
+-		__ensure(strlen(shell) > 0);
+-		shell[strlen(shell) - 1] = '\0';
+-
+-		entry->pw_name = name;
+-		entry->pw_passwd = passwd;
+-		entry->pw_uid = *uid;
+-		entry->pw_gid = *gid;
+-		entry->pw_dir = dir;
+-		entry->pw_shell = shell;
+-		entry->pw_gecos = real_name;
++		auto copy = [] (frg::string_view text) {
++			auto string = strndup(text.data(), text.size());
++			__ensure(string);
++			return string;
++		};
++		entry->pw_name = copy(segments[0]);
++		entry->pw_passwd = copy(segments[1]);
++		entry->pw_gecos = copy(segments[4]);
++		entry->pw_dir = copy(segments[5]);
++		entry->pw_shell = copy(segments[6]);
+ 		return true;
+ 	}
+ 
+-	void copy_to_buffer(passwd *pwd, char *buffer, size_t size) {
+-		char *pw_dir = stpcpy(buffer, pwd->pw_name) + 1;
+-		free(pwd->pw_name);
+-		pwd->pw_name = buffer;
+-
+-		char *pw_shell = stpcpy(pw_dir, pwd->pw_dir) + 1;
+-		free(pwd->pw_dir);
+-		pwd->pw_dir = pw_dir;
+-
+-		char *pw_passwd = stpcpy(pw_shell, pwd->pw_shell) + 1;
+-		free(pwd->pw_shell);
+-		pwd->pw_shell = pw_shell;
++	int copy_to_buffer(const passwd *entry, passwd *output, char *buffer, size_t size) {
++		char *passwd::*const strings[] = {&passwd::pw_name, &passwd::pw_passwd,
++				&passwd::pw_gecos, &passwd::pw_dir, &passwd::pw_shell};
++		size_t required_size = 0;
+ 
+-		char *end = stpcpy(pw_passwd, pwd->pw_passwd);
+-		__ensure(end <= buffer + size);
+-		free(pwd->pw_passwd);
+-		pwd->pw_passwd = pw_passwd;
++		for(auto string : strings)
++			required_size += strlen(entry->*string) + 1;
++		if(size < required_size)
++			return ERANGE;
++		*output = *entry;
++		for(auto string : strings) {
++			output->*string = buffer;
++			buffer = stpcpy(buffer, entry->*string) + 1;
++		}
++		return 0;
+ 	}
+ 
+ 	void clear_entry(passwd *entry) {
+ 		free(entry->pw_name);
+-		free(entry->pw_dir);
+ 		free(entry->pw_passwd);
++		free(entry->pw_gecos);
++		free(entry->pw_dir);
+ 		free(entry->pw_shell);
+-		entry->pw_name = nullptr;
+-		entry->pw_dir = nullptr;
+-		entry->pw_passwd = nullptr;
+-		entry->pw_shell = nullptr;
++		*entry = {};
+ 	}
+-} // namespace
+-
+-struct passwd *getpwent(void) {
+-	static passwd entry;
+-	char line[NSS_BUFLEN_PASSWD];
+ 
+-	if(!open_global_file()) {
+-		return nullptr;
+-	}
++	// Read the next valid line: 0, -1 at the end of the file, or an error.
++	int next_entry(FILE *file, passwd *entry) {
++		char *line = nullptr;
++		size_t room = 0;
++		int err = -1;
+ 
+-	if (fgets(line, NSS_BUFLEN_PASSWD, global_file)) {
+-		clear_entry(&entry);
+-		if(!extract_entry(line, &entry)) {
+-			errno = EINVAL;	// I suppose this can be a valid errno?
+-			return nullptr;
++		while(getline(&line, &room, file) >= 0) {
++			clear_entry(entry);
++			if(extract_entry(line, entry)) {
++				err = 0;
++				break;
++			}
+ 		}
+-		return &entry;
+-	}
+-
+-	if(ferror(global_file)) {
+-		errno = EIO;
++		if(err && ferror(file))
++			err = EIO;
++		free(line);
++		return err;
++	}
++
++	template<typename C>
++	int walk_file(passwd *entry, C cond) {
++		auto file = fopen("/etc/passwd", "re");
++		if(!file)
++			return EIO;
++
++		int err;
++		while(!(err = next_entry(file, entry)) && !cond(entry))
++			;
++		fclose(file);
++		return err;
++	}
++
++	// The static results: null with errno untouched if there is no such entry.
++	passwd *found(passwd *entry, int err) {
++		if(err > 0)
++			errno = err;
++		return err ? nullptr : entry;
++	}
++
++	template<typename C>
++	int walk_file_r(passwd *output, char *buffer, size_t size, passwd **result, C cond) {
++		passwd entry{};
++
++		*result = nullptr;
++		int err = walk_file(&entry, cond);
++		if(!err)
++			err = copy_to_buffer(&entry, output, buffer, size);
++		if(!err)
++			*result = output;
++		clear_entry(&entry);
++		return err < 0 ? 0 : err;
+ 	}
++} // namespace
+ 
+-	return nullptr;
++struct passwd *getpwent(void) {
++	static passwd entry;
++	if(!open_global_file())
++		return nullptr;
++	return found(&entry, next_entry(global_file, &entry));
+ }
+ 
+ struct passwd *getpwnam(const char *name) {
+ 	static passwd entry;
+-	auto file = fopen("/etc/passwd", "r");
+-	if(!file)
+-		return nullptr;
+-
+-	char line[NSS_BUFLEN_PASSWD];
+-	while(fgets(line, NSS_BUFLEN_PASSWD, file)) {
+-		clear_entry(&entry);
+-		if(!extract_entry(line, &entry))
+-			continue;
+-		if(!strcmp(entry.pw_name, name)) {
+-			fclose(file);
+-			return &entry;
+-		}
+-	}
+-
+-	int err = errno;
+-	if(ferror(file)) {
+-		err = EIO;
+-	}
+-
+-	fclose(file);
+-	errno = err;
+-	return nullptr;
++	return found(&entry, walk_file(&entry, [&] (passwd *entry) {
++		return !strcmp(entry->pw_name, name);
++	}));
+ }
+ 
+-int getpwnam_r(const char *name, struct passwd *pwd, char *buffer, size_t size, struct passwd **result) {
+-	*result = nullptr;
+-	auto file = fopen("/etc/passwd", "r");
+-	if(!file) {
+-		return EIO;
+-	}
+-
+-	char line[NSS_BUFLEN_PASSWD];
+-	while(fgets(line, NSS_BUFLEN_PASSWD, file)) {
+-		if(!extract_entry(line, pwd))
+-			continue;
+-		if(!strcmp(pwd->pw_name, name)) {
+-			fclose(file);
+-
+-			size_t required_size = strlen(pwd->pw_name) + strlen(pwd->pw_dir)
+-				+ strlen(pwd->pw_shell) + strlen(pwd->pw_passwd) + 4;
+-			if (size < required_size)
+-				return ERANGE;
+-
+-			copy_to_buffer(pwd, buffer, size);
+-			*result = pwd;
+-			return 0;
+-		}
+-	}
+-
+-	int ret = 0;
+-	if(ferror(file)) {
+-		ret = EIO;
+-	}
+-
+-	fclose(file);
+-	return ret;
++int getpwnam_r(const char *name, struct passwd *output, char *buffer, size_t size, struct passwd **result) {
++	return walk_file_r(output, buffer, size, result, [&] (passwd *entry) {
++		return !strcmp(entry->pw_name, name);
++	});
+ }
+ 
+ struct passwd *getpwuid(uid_t uid) {
+ 	static passwd entry;
+-	auto file = fopen("/etc/passwd", "r");
+-	if(!file)
+-		return nullptr;
+-
+-	char line[NSS_BUFLEN_PASSWD];
+-	while(fgets(line, NSS_BUFLEN_PASSWD, file)) {
+-		clear_entry(&entry);
+-		if(!extract_entry(line, &entry))
+-			continue;
+-		if(entry.pw_uid == uid) {
+-			fclose(file);
+-			return &entry;
+-		}
+-	}
+-
+-	int err = ESRCH;
+-	if(ferror(file)) {
+-		err = EIO;
+-	}
+-
+-	fclose(file);
+-	errno = err;
+-	return nullptr;
++	return found(&entry, walk_file(&entry, [&] (passwd *entry) {
++		return entry->pw_uid == uid;
++	}));
+ }
+ 
+-int getpwuid_r(uid_t uid, struct passwd *pwd, char *buffer, size_t size, struct passwd **result) {
+-	*result = nullptr;
+-	auto file = fopen("/etc/passwd", "r");
+-	if(!file) {
+-		return EIO;
+-	}
+-
+-	char line[NSS_BUFLEN_PASSWD];
+-	while(fgets(line, NSS_BUFLEN_PASSWD, file)) {
+-		if(!extract_entry(line, pwd))
+-			continue;
+-		if(pwd->pw_uid == uid) {
+-			fclose(file);
+-
+-			size_t required_size = strlen(pwd->pw_name) + strlen(pwd->pw_dir)
+-				+ strlen(pwd->pw_shell) + + strlen(pwd->pw_passwd) + 4;
+-			if (size < required_size)
+-				return ERANGE;
+-
+-			copy_to_buffer(pwd, buffer, size);
+-			*result = pwd;
+-			return 0;
+-		}
+-	}
+-
+-	int ret = 0;
+-	if(ferror(file)) {
+-		ret = EIO;
+-	}
+-
+-	fclose(file);
+-	return ret;
++int getpwuid_r(uid_t uid, struct passwd *output, char *buffer, size_t size, struct passwd **result) {
++	return walk_file_r(output, buffer, size, result, [&] (passwd *entry) {
++		return entry->pw_uid == uid;
++	});
+ }
+ 
+ void setpwent(void) {
+@@ -289,21 +217,5 @@ int putpwent(const struct passwd *p, FILE *f) {
+ 
+ struct passwd *fgetpwent(FILE *file) {
+ 	static passwd entry;
+-	char line[NSS_BUFLEN_PASSWD];
+-
+-
+-	if (fgets(line, NSS_BUFLEN_PASSWD, file)) {
+-		clear_entry(&entry);
+-		if(!extract_entry(line, &entry)) {
+-			errno = EINVAL;	// I suppose this can be a valid errno?
+-			return nullptr;
+-		}
+-		return &entry;
+-	}
+-
+-	if(ferror(file)) {
+-		errno = EIO;
+-	}
+-
+-	return nullptr;
++	return found(&entry, next_entry(file, &entry));
+ }

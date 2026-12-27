@@ -51,12 +51,13 @@ static int each(char **argv, int64_t (*use)(const char *, size_t))
 	return status;
 }
 
+/* The mode is mkdir's; the others take none. */
 static int each_path(char **argv, uint64_t operation)
 {
 	int status = 0;
 
 	for (int i = 1; argv[i] != NULL; i++) {
-		int64_t error = call(operation, ADDRESS(argv[i]), 0, 0, 0);
+		int64_t error = call(operation, ADDRESS(argv[i]), 0777, 0, 0);
 
 		if (error != 0) {
 			complain(argv[0], argv[i], error);

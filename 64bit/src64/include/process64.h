@@ -3,6 +3,7 @@
 
 #include <address_space64.h>
 #include <arch/user_context64.h>
+#include <credentials64.h>
 #include <fd64.h>
 #include <mutex64.h>
 #include <signal64.h>
@@ -92,6 +93,8 @@ struct PROCESS_THREAD64 {
 	/* When that sleep began and how long it may last, 0 without limit. */
 	uint64_t channel_start;
 	uint64_t channel_ticks;
+	/* See credentials64_begin(). */
+	struct UNIX_CREDENTIALS64 credentials;
 	struct THREAD64_SIGNALS signals;
 };
 
@@ -159,6 +162,8 @@ struct PROCESS64 {
 	int job_status;
 	int exited;
 	int exit_status;
+	/* irq-save */
+	struct UNIX_CREDENTIALS64 credentials;
 	struct PROCESS64_SIGNALS signals;
 	/* All threads share these. irq-save guards the table; whoever sleeps in
 	 * an operation holds its own reference, see process_file_hold64().
@@ -172,6 +177,8 @@ struct PROCESS64 {
 	 * it stale; derive it from dentries once rename exists.
 	 */
 	struct VFS_NODE64 *cwd;
+	/* Set under irq-save, UNIX64_SYS_UMASK. */
+	uint32_t umask;
 	char cwd_path[VFS_PATH_MAX64];
 	/* stdin/stdout이 향할 콘솔. 앱을 띄운 콘솔이지 그때그때 활성인 콘솔이
 	   아니다 -- 콘솔 2에서 띄운 앱이 콘솔 1에 찍으면 안 된다. */

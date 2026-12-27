@@ -120,6 +120,34 @@ class MigrateTest(unittest.TestCase):
         start = layout.EXT2_PARTITION_LBA * layout.SECTOR_SIZE
         self.assertEqual(image[:start], self.base.read_bytes()[:start])
 
+    def test_keeps_the_new_system(self) -> None:
+        root = self.folder / "system"
+        for name, mode in (("bin", 0o755), ("etc", 0o755), ("home", 0o755), ("home/me", 0o700)):
+            (root / name).mkdir(parents=True)
+            (root / name).chmod(mode)
+        for name, text, mode in (("bin/sh", "sh", 0o755), ("etc/shadow", "secret", 0o600),
+                                 ("etc/passwd", "me:x:1000:1000::/home/me:/bin/sh\n", 0o644)):
+            (root / name).write_text(text)
+            (root / name).chmod(mode)
+        self.base = self.image("system", {"SAME.TXT": b"same"}, root)
+        self.run_tool()
+        directories, files = migrate.ext2_tree(migrate.ext2_bytes(self.output.read_bytes()))
+        self.assertEqual({name: files[name] for name in ("bin/sh", "etc/shadow", "home/OLD.TXT")},
+                         {"bin/sh": b"sh", "etc/shadow": b"secret", "home/OLD.TXT": b"old"})
+        self.assertIn("home/me", directories)
+        partition = self.folder / "ext2.img"
+        partition.write_bytes(migrate.ext2_bytes(self.output.read_bytes()))
+        for name, mode, owner in (("/bin/sh", "0755", 0), ("/etc/shadow", "0600", 0),
+                                  ("/home", "0755", 0), ("/home/me", "0700", 1000),
+                                  ("/home/OLD.TXT", "0644", 0)):
+            text = subprocess.run(["debugfs", "-R", f"stat {name}", str(partition)],
+                                  capture_output=True, text=True, check=True).stdout
+            self.assertRegex(text, rf"Mode:  {mode}[^U]*User: +{owner} ", name)
+        # A file where the new system has a directory.
+        self.output.unlink()
+        self.source = self.image("clash", {"me": b"x"})
+        self.refuse("/home과 충돌")
+
     def test_refuses_existing_output_and_used_ext2(self) -> None:
         self.output.write_bytes(b"keep")
         self.refuse("출력이 이미 있습니다")

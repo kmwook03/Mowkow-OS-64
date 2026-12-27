@@ -177,6 +177,7 @@ int process64_reserve_child(struct PROCESS64 *parent, struct PROCESS64 **result)
 		/* A program the kernel starts leads its own session. */
 		process->pgid = parent == &init_process64 ? pid : parent->pgid;
 		process->sid = parent == &init_process64 ? pid : parent->sid;
+		process->umask = parent == &init_process64 ? 022 : parent->umask;
 		signal64_init(process);
 		process->state = PROCESS_LOADING64;
 		*result = process;
@@ -1168,6 +1169,9 @@ int64_t process64_fork_user64(const void *frame, const void *fp)
 	status = process64_reserve_child(parent, &child);
 	if (status != 0) { return status; }
 	child->console = parent->console;
+	irq = platform_irq_save64();
+	child->credentials = parent->credentials;
+	platform_irq_restore64(irq);
 	signal64_fork(parent, child);
 	source = parent->memory; target = child->memory;
 	platform_user_capture64(&child->thread.fork_context, frame, fp, 1);

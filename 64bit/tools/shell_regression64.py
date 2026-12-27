@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import argparse
+import subprocess
 import tempfile
 import time
 from pathlib import Path
 
 import mkfat32_64 as layout
-from ext2_regression64 import build_image
+from ext2_regression64 import build_image, debugfs
 from process_regression64 import ProcessConsole
 
 ROOT = Path(__file__).resolve().parents[2]
+# Two users with a group in common, and one whose name starts like another.
+ACCOUNTS = {
+    "etc/passwd": b"root:x:0:0:root:/home:/bin/sh\na:x:1001:1001::/home/a:/bin/sh\n"
+                  b"ab:x:1003:1003::/:\nb:x:1002:1002::/home/b:",
+    "etc/group": b"root:x:0:\na:x:1001:\nb:x:1002:\nteam:x:2000:b,a\nother:x:2001:ab\n",
+    "home/a/seed": b"", "home/b/seed": b"",
+}
 
 
 class ShellConsole(ProcessConsole):
@@ -46,8 +54,11 @@ class ShellConsole(ProcessConsole):
         self.wait_seen(before, "\n", 10)
         return before + self.text()[before:].index("\n") + 1
 
-    def expect(self, command: str, wanted: str) -> None:
-        output = self.ready(self.begin(command), command)
+    def expect(self, command: str, wanted: str, cwd: str | None = None) -> None:
+        """`cwd` is where the prompt is afterwards, if elsewhere."""
+        before = self.begin(command)
+        self.cwd = cwd or self.cwd
+        output = self.ready(before, command)
         if output != wanted:
             raise AssertionError(f"{command}: {output!r}, want {wanted!r}; see {self.log_path}")
 
@@ -185,6 +196,80 @@ class ShellConsole(ProcessConsole):
         self.wait_seen(before, "종료 코드: 0\n", 20)
         self._ready_input()
 
+    def answer(self, before: int, question: str, text: str) -> int:
+        self.wait_seen(before, question, 20)
+        before = len(self.text())
+        self.type(text)
+        self._send(["ret"])
+        return before
+
+    def set_password(self, name: str, password: str, again: str, result: str) -> None:
+        before = self.answer(self.begin(f"passwd {name}"), "새 비밀번호: ", password)
+        before = self.answer(before, "다시: ", again)
+        output = self.ready(before, "passwd")
+        # Nothing typed shows.
+        if output != f"\n{result}\n":
+            raise AssertionError(f"passwd {name}: {output!r}")
+
+    def log_in(self, name: str, password: str, home: str) -> None:
+        self.cwd = home
+        before = self.answer(self.begin_login(), "사용자: ", name)
+        before = self.answer(before, "비밀번호: ", password)
+        output = self.ready(before, f"login of {name}")
+        if output != "\n머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n":
+            raise AssertionError(f"login of {name}: {output!r}")
+
+    def begin_login(self) -> int:
+        before = len(self.text())
+        self.type("sh")
+        self._send(["ret"])
+        return before
+
+    def users(self) -> None:
+        """Passwords, and what root, a and b may do to each other's files."""
+        denied, refused = "권한이 없습니다", "허용되지 않습니다"
+        self.expect("id", "uid=0(root) gid=0(root) groups=0(root)\n")
+        self.set_password("ab", "cherry", "cherry", "비밀번호를 바꿨습니다.")
+        self.set_password("a", "apple", "apply", "passwd: 비밀번호가 서로 다릅니다")
+        self.set_password("a", "apple", "apple", "비밀번호를 바꿨습니다.")
+        self.set_password("b", "berry", "berry", "비밀번호를 바꿨습니다.")
+        self.set_password("b", "banana", "banana", "비밀번호를 바꿨습니다.")
+        self.expect("passwd c", "passwd: 그런 사용자가 없습니다\n")
+        self.expect("echo root > rootfile", "")
+        self.expect("su b", "머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n", "/home/b")
+        self.expect("id", "uid=1002(b) gid=1002(b) groups=1002(b),2000(team)\n")
+        self.expect("exit", "", "/home")
+        self.leave()
+
+        # Not root, whose account is still locked, nor a with b's or the old password.
+        before = self.begin_login()
+        for name, password in (("root", "apple"), ("a", "banana"), ("b", "berry")):
+            before = self.answer(before, "사용자: ", name)
+            before = self.answer(before, "비밀번호: ", password)
+            self.wait_seen(before, "로그인할 수 없습니다.\n", 20)
+        self.wait_seen(before, "종료 코드: 1\n", 20)
+        self._ready_input()
+
+        self.log_in("a", "apple", "/home/a")
+        self.expect("id", "uid=1001(a) gid=1001(a) groups=1001(a),2000(team)\n")
+        self.expect("echo mine > note && echo mine > /tmp/note && cat note /home/rootfile",
+                    "mine\nroot\n")
+        self.expect("cat /etc/shadow", f"cat: /etc/shadow: {denied}\n")
+        self.expect("echo x > /etc/passwd", f"sh: /etc/passwd: {denied}\n")
+        self.expect("rm /home/rootfile", f"rm: /home/rootfile: {denied}\n")
+        for command in ("su", "su b", "login", "passwd a"):
+            self.expect(command, f"{command.split()[0]}: root만 할 수 있습니다. "
+                        "exit로 나가 다시 로그인하십시오\n")
+        self.leave()
+
+        self.log_in("b", "banana", "/home/b")
+        self.expect("cat /home/a/note", "mine\n")
+        self.expect("echo x >> /home/a/note", f"sh: /home/a/note: {denied}\n")
+        self.expect("rm /home/a/note", f"rm: /home/a/note: {denied}\n")
+        self.expect("rm /tmp/note", f"rm: /tmp/note: {refused}\n")
+        self.expect("cat /home/user/x", f"cat: /home/user/x: {denied}\n")
+        self.leave()
+
     def windows(self) -> None:
         """Independent shells; closing one takes its jobs along."""
         self.setup_windows()
@@ -209,19 +294,44 @@ PARTS = {
     "jobs": (ShellConsole.interrupts, ShellConsole.hasty, ShellConsole.recovery),
     "windows": (ShellConsole.pseudoterminal, ShellConsole.leave, ShellConsole.crashes,
                 ShellConsole.windows),
+    "users": (ShellConsole.users,),
 }
+
+
+def check_accounts(image: Path) -> None:
+    """The passwords on disk, as the host's crypt sees them, for root's eyes only."""
+    lines = debugfs(image, "cat /etc/shadow").splitlines()
+    hashes = {line.split(":")[0]: line.split(":")[1] for line in lines}
+    if list(hashes) != ["root", "user", "ab", "a", "b"] or hashes["root"] != "*":
+        raise AssertionError(f"accounts on disk: {lines}")
+    for name, password in (("a", "apple"), ("b", "banana"), ("ab", "cherry")):
+        salt = hashes[name].split("$")[2]
+        made = subprocess.run(["openssl", "passwd", "-5", "-salt", salt, password],
+                              capture_output=True, text=True, check=True, timeout=30).stdout
+        if made.strip() != hashes[name]:
+            raise AssertionError(f"hash of {name}: {hashes[name]}")
+    if hashes["a"].split("$")[2] == hashes["b"].split("$")[2]:
+        raise AssertionError("two passwords share a salt")
+    text = debugfs(image, "stat /etc/shadow")
+    if "Mode:  0600" not in text or "User:     0   Group:     0 " not in text:
+        raise AssertionError(text)
+    if "shadow." in debugfs(image, "ls /etc"):
+        raise AssertionError("a draft of the shadow file is left")
 
 
 def run(part: str, ahci: bool, log: str) -> None:
     with tempfile.TemporaryDirectory(prefix="shell-regression64-") as temporary:
         lines = "하나 둘셋넷\n".encode() * 4000
-        image = build_image(Path(temporary), "unix_tty_probe64.c", {"home/hangul.txt": lines})
+        files = {"home/hangul.txt": lines, **(ACCOUNTS if part == "users" else {})}
+        image = build_image(Path(temporary), "unix_tty_probe64.c", files)
         with ShellConsole(str(image), ahci, log) as console:
             console._ready_input()
             console.enter()
             for step in PARTS[part]:
                 step(console)
                 print(f"{part}: {step.__name__}: PASS", flush=True)
+        if part == "users":
+            check_accounts(image)
         if part == "commands":
             found = layout.verify_ext2(image, "not clean", ("/home/n",))
             if found["/home/n"] != b"1\n2\n":

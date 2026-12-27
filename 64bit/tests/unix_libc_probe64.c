@@ -1,10 +1,13 @@
 /* Real mlibc fixture: no replacement entry, allocator, stdio, TLS or errno. */
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
+#include <limits.h>
 #include <mowkow/syscall64.h>
 #include <setjmp.h>
 #include <poll.h>
 #include <pty.h>
+#include <pwd.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -341,6 +344,272 @@ static void maps64(void)
 	}
 }
 
+static int ended64(pid_t child)
+{
+	int status;
+
+	REQUIRE(waitpid(child, &status, 0) == child);
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
+}
+
+/* A process of `user`, which sleeps until a signal ends it. */
+static pid_t sleeper64(uid_t user)
+{
+	int ready[2];
+	char byte;
+
+	REQUIRE(pipe(ready) == 0);
+	pid_t child = fork();
+	REQUIRE(child >= 0);
+	if (child == 0) {
+		REQUIRE(setsid() == getpid() && setuid(user) == 0 && write(ready[1], "r", 1) == 1);
+		for (;;) { pause(); }
+	}
+	REQUIRE(read(ready[0], &byte, 1) == 1 && close(ready[0]) == 0 && close(ready[1]) == 0);
+	return child;
+}
+
+/* Root, user A and user B: changing IDs and signalling each other. */
+static void users64(void)
+{
+	enum { A64 = 1000, B64 = 1001 };
+	const gid_t groups[2] = {7, 8};
+	gid_t seen[NGROUPS_MAX];
+
+	REQUIRE(getuid() == 0 && geteuid() == 0 && getgid() == 0 && getegid() == 0);
+	REQUIRE(getgroups(0, NULL) == 0);
+	pid_t mine = sleeper64(A64), other = sleeper64(B64), root = sleeper64(0);
+	pid_t child = fork();
+	REQUIRE(child >= 0);
+	if (child == 0) {
+		/* A reaches only A. */
+		REQUIRE(setgroups(2, groups) == 0 && setgid(100) == 0 && setuid(A64) == 0);
+		REQUIRE(getuid() == A64 && geteuid() == A64 && getegid() == 100);
+		REQUIRE(getgroups(NGROUPS_MAX, seen) == 2 && seen[0] == 7 && seen[1] == 8);
+		REQUIRE(getgroups(1, seen) == -1 && errno == EINVAL);
+		REQUIRE(setuid(0) == -1 && errno == EPERM && setuid(B64) == -1 && errno == EPERM);
+		REQUIRE(setgid(0) == -1 && errno == EPERM && setgroups(0, NULL) == -1 && errno == EPERM);
+		REQUIRE(setreuid(0, -1) == -1 && setresgid(-1, -1, 0) == -1 && geteuid() == A64);
+		REQUIRE(kill(root, SIGTERM) == -1 && errno == EPERM);
+		REQUIRE(kill(other, 0) == -1 && errno == EPERM);
+		REQUIRE(kill(-other, SIGKILL) == -1 && errno == EPERM);
+		REQUIRE(kill(other, SIGCONT) == -1 && errno == EPERM);
+		REQUIRE(kill(mine, 0) == 0 && kill(mine, SIGTERM) == 0);
+		_exit(9);
+	}
+	REQUIRE(ended64(child) == 9 && ended64(mine) == -SIGTERM);
+	REQUIRE(kill(other, 0) == 0 && kill(root, 0) == 0);
+	child = fork();
+	REQUIRE(child >= 0);
+	if (child == 0) {
+		char *args[] = {"libcprobe", "user", NULL};
+		char *env[] = {NULL};
+
+		/* A saved ID allows the way back, exec forgets it. */
+		REQUIRE(setgroups(2, groups) == 0 && setgid(100) == 0);
+		REQUIRE(seteuid(B64) == 0 && getuid() == 0 && kill(other, 0) == 0);
+		REQUIRE(kill(root, 0) == 0);
+		REQUIRE(seteuid(0) == 0 && setreuid(A64, B64) == 0);
+		REQUIRE(seteuid(A64) == 0 && kill(other, 0) == -1 && seteuid(B64) == 0);
+		REQUIRE(seteuid(0) == -1 && kill(root, 0) == -1 && kill(other, 0) == 0);
+		execve("/bin/libcprobe", args, env);
+		REQUIRE(0);
+	}
+	REQUIRE(ended64(child) == 43);
+	REQUIRE(kill(other, SIGKILL) == 0 && kill(root, SIGKILL) == 0);
+	REQUIRE(ended64(other) == -SIGKILL && ended64(root) == -SIGKILL);
+}
+
+/* The user and group files that the runner made, bad lines and all. */
+static void accounts64(void)
+{
+	static char room[8192];
+	const gid_t before = 77;
+	struct passwd user, *found;
+	struct group group, *team;
+	gid_t list[NGROUPS_MAX];
+	int count = NGROUPS_MAX, entries = 0;
+
+	found = getpwuid(0);
+	REQUIRE(found != NULL && strcmp(found->pw_name, "root") == 0 && found->pw_gid == 0);
+	REQUIRE(strcmp(found->pw_shell, "/bin/sh") == 0);
+	/* No bad line counts, least of all as root. */
+	setpwent();
+	while ((found = getpwent()) != NULL) { entries++; }
+	endpwent();
+	REQUIRE(entries == 5);
+	errno = 0;
+	REQUIRE(getpwnam("blank") == NULL && getpwnam("wrapped") == NULL && errno == 0);
+	REQUIRE(getpwnam("tail") == NULL && getpwuid(5) == NULL && getpwuid(-1) == NULL);
+	found = getpwuid(4294967294U);
+	REQUIRE(found != NULL && strcmp(found->pw_name, "highest") == 0 && found->pw_shell[0] == 0);
+	/* The last line lacks its newline. */
+	found = getpwnam("last");
+	REQUIRE(found != NULL && found->pw_uid == 1004 && strcmp(found->pw_shell, "/bin/zsh") == 0);
+	REQUIRE(getpwnam_r("last", &user, room, sizeof(room), &found) == 0 && found == &user);
+	REQUIRE(strcmp(user.pw_gecos, "The Last") == 0 && strcmp(user.pw_dir, "/home/last") == 0);
+	REQUIRE(user.pw_gecos >= room && user.pw_gecos < room + sizeof(room));
+	/* "last", "x", "The Last", "/home/last" and "/bin/zsh" exactly. */
+	memset(room, '#', sizeof(room));
+	REQUIRE(getpwuid_r(1004, &user, room, 35, &found) == ERANGE && found == NULL);
+	REQUIRE(room[0] == '#' && getpwuid_r(1004, &user, room, 36, &found) == 0 && found == &user);
+	REQUIRE(room[36] == '#' && strcmp(user.pw_name, "last") == 0);
+	REQUIRE(getpwnam_r("nobody", &user, room, sizeof(room), &found) == 0 && found == NULL);
+	REQUIRE(getpwnam_r("long", &user, room, sizeof(room), &found) == 0 && found == &user);
+	REQUIRE(strlen(user.pw_gecos) == 3000);
+
+	team = getgrnam("team");
+	REQUIRE(team != NULL && team->gr_gid == 2000 && strcmp(team->gr_mem[0], "last") == 0);
+	REQUIRE(strcmp(team->gr_mem[1], "other") == 0 && team->gr_mem[2] == NULL);
+	/* At every alignment: three pointers, "last", "other", "team" and "x". */
+	for (size_t i = 0; i < 8; i++) {
+		size_t need = -(uintptr_t) (room + i) % 8 + 42;
+
+		REQUIRE(getgrnam_r("team", &group, room + i, need - 1, &team) == ERANGE && team == NULL);
+		REQUIRE(getgrgid_r(2000, &group, room + i, need, &team) == 0 && team == &group);
+		REQUIRE((uintptr_t) group.gr_mem % 8 == 0 && strcmp(group.gr_mem[1], "other") == 0);
+		REQUIRE(strcmp(group.gr_name, "team") == 0 && strcmp(group.gr_passwd, "x") == 0);
+	}
+	REQUIRE(getgrgid_r(9, &group, room, sizeof(room), &team) == 0 && team == NULL);
+	errno = 0;
+	REQUIRE(getgrnam("bare") == NULL && errno == 0 && getgrgid(0)->gr_mem[0] == NULL);
+
+	REQUIRE(getgrouplist("last", 3000, list, &count) == 2 && count == 2);
+	REQUIRE(list[0] == 3000 && list[1] == 2000);
+	pid_t child = fork();
+	REQUIRE(child >= 0);
+	if (child == 0) {
+		REQUIRE(initgroups("last", 1004) == 0 && getgroups(NGROUPS_MAX, list) == 3);
+		REQUIRE(list[0] == 1004 && list[1] == 2000 && list[2] == 3000);
+		/* Too many groups change none. */
+		REQUIRE(setgroups(1, &before) == 0 && initgroups("many", 1) == -1 && errno == E2BIG);
+		REQUIRE(getgroups(NGROUPS_MAX, list) == 1 && list[0] == before);
+		REQUIRE(setuid(1004) == 0 && initgroups("last", 1004) == -1 && errno == EPERM);
+		_exit(24);
+	}
+	REQUIRE(ended64(child) == 24);
+}
+
+static int mode_is64(const char *path, mode_t mode, uid_t uid, gid_t gid)
+{
+	struct stat info;
+
+	return stat(path, &info) == 0 && (info.st_mode & 07777) == mode && info.st_uid == uid &&
+		info.st_gid == gid;
+}
+
+/* open() fails with `error`, or works if that is 0. */
+static int opens64(const char *path, int flags, int error)
+{
+	int fd = open(path, flags, 0666);
+
+	return fd >= 0 ? close(fd) == 0 && error == 0 : errno == error;
+}
+
+static void become64(uid_t user, gid_t group)
+{
+	const gid_t shared = 50;
+
+	REQUIRE(setgroups(1, &shared) == 0 && setgid(group) == 0 && setuid(user) == 0);
+}
+
+/* Root, A and B (both in group 50) on files of ext2 and /tmp. */
+static void files64(void)
+{
+	enum { A64 = 1000, B64 = 1001 };
+	struct stat info;
+	struct timespec now;
+	pid_t child;
+	int fd, ends[2];
+
+	REQUIRE(umask(027) == 022 && mkdir("/perm", 01777) == 0 && mode_is64("/perm", 01750, 0, 0));
+	REQUIRE(chmod("/perm", 01777) == 0 && mkdir("/perm/shut", 0700) == 0);
+	REQUIRE(close(open("/perm/root", O_WRONLY | O_CREAT, 0666)) == 0);
+	REQUIRE(mode_is64("/perm/root", 0640, 0, 0));
+	REQUIRE(access("/perm/root", R_OK | W_OK) == 0 && access("/perm/root", X_OK) == -1);
+	REQUIRE(errno == EACCES && access("/perm/none", F_OK) == -1 && errno == ENOENT);
+	child = fork();
+	REQUIRE(child >= 0);
+	if (child == 0) {
+		char *args[] = {"libcprobe", "user", NULL};
+		char *env[] = {NULL};
+
+		/* A: what is root's, then A's own. */
+		REQUIRE(umask(077) == 027);
+		become64(A64, 100);
+		REQUIRE(opens64("/perm/root", O_RDONLY, EACCES) && opens64("/perm/root", O_WRONLY, EACCES));
+		REQUIRE(opens64("/perm/shut/x", O_RDONLY, EACCES) && chdir("/perm/shut") == -1);
+		REQUIRE(opens64("/new", O_WRONLY | O_CREAT, EACCES) && opens64("/boot/new", O_WRONLY |
+			O_CREAT, EACCES) && opens64("/hello.txt", O_RDONLY, 0));
+		REQUIRE(mkdir("/new", 0777) == -1 && errno == EACCES && truncate("/hello.txt", 0) == -1);
+		REQUIRE(unlink("/perm/root") == -1 && errno == EPERM && unlink("/hello.txt") == -1);
+		REQUIRE(errno == EACCES && rename("/hello.txt", "/perm/h") == -1 && errno == EACCES);
+		REQUIRE(chmod("/perm/root", 0777) == -1 && errno == EPERM);
+		REQUIRE(chown("/perm/root", A64, -1) == -1 && errno == EPERM);
+		fd = open("/perm/a", O_RDWR | O_CREAT | O_EXCL, 0666);
+		REQUIRE(fd >= 0 && mode_is64("/perm/a", 0600, A64, 100));
+		REQUIRE(fchown(fd, -1, 50) == 0 && fchmod(fd, 0640) == 0 && fstat(fd, &info) == 0);
+		REQUIRE(info.st_uid == A64 && info.st_gid == 50 && (info.st_mode & 07777) == 0640);
+		REQUIRE(clock_gettime(CLOCK_REALTIME, &now) == 0 && info.st_mtim.tv_sec <= now.tv_sec);
+		REQUIRE(now.tv_sec - info.st_mtim.tv_sec < 60 && now.tv_sec > 1000000000);
+		REQUIRE(fchown(fd, B64, -1) == -1 && errno == EPERM && fchown(fd, -1, 0) == -1);
+		REQUIRE(write(fd, "a's\n", 4) == 4 && close(fd) == 0);
+		REQUIRE(fchmodat(AT_FDCWD, "/perm/a", 0640, 0) == 0 && lchown("/perm/a", -1, 50) == 0);
+		REQUIRE(close(open("/tmp/a", O_WRONLY | O_CREAT, 0600)) == 0);
+		REQUIRE(mode_is64("/tmp/a", 0600, A64, 100) && mode_is64("/tmp", 01777, 0, 0));
+		/* Running takes execute permission, not reading; FAT is for all. */
+		REQUIRE(execve("/perm/a", args, env) == -1 && errno == EACCES);
+		REQUIRE(execve("/perm", args, env) == -1 && errno == EACCES);
+		REQUIRE(access("/bin/libcprobe", R_OK | X_OK) == 0 && access("/bin/sh", W_OK) == -1);
+		_exit(21);
+	}
+	REQUIRE(ended64(child) == 21 && umask(022) == 027);
+	child = fork();
+	REQUIRE(child >= 0);
+	if (child == 0) {
+		/* B: A's file through the group, and never its name. */
+		become64(B64, 101);
+		REQUIRE(opens64("/perm/a", O_RDONLY, 0) && opens64("/perm/a", O_RDWR, EACCES));
+		REQUIRE(chmod("/perm/a", 0666) == -1 && errno == EPERM && unlink("/perm/a") == -1);
+		REQUIRE(errno == EPERM && rename("/perm/a", "/perm/b") == -1 && errno == EPERM);
+		REQUIRE(opens64("/tmp/a", O_RDONLY, EACCES) && unlink("/tmp/a") == -1 && errno == EPERM);
+		REQUIRE(close(open("/perm/b", O_WRONLY | O_CREAT, 0666)) == 0);
+		REQUIRE(mode_is64("/perm/b", 0644, B64, 101) && unlink("/perm/b") == 0);
+		_exit(22);
+	}
+	REQUIRE(ended64(child) == 22);
+	child = fork();
+	REQUIRE(child >= 0);
+	if (child == 0) {
+		/* access() asks for the real user, open() for the effective one. */
+		REQUIRE(setegid(100) == 0 && seteuid(A64) == 0);
+		REQUIRE(access("/perm/root", R_OK) == 0 && opens64("/perm/root", O_RDONLY, EACCES));
+		REQUIRE(faccessat(AT_FDCWD, "/perm/root", R_OK, AT_EACCESS) == -1 && errno == EACCES);
+		REQUIRE(opens64("/tmp/a", O_RDONLY, 0) && unlink("/tmp/a") == 0);
+		_exit(23);
+	}
+	REQUIRE(ended64(child) == 23);
+	child = fork();
+	REQUIRE(child >= 0);
+	if (child == 0) {
+		char *args[] = {"probe", NULL};
+		char *env[] = {NULL};
+
+		/* A set-ID program is refused to whom it would change. */
+		REQUIRE(chown("/perm/a", B64, 0) == 0 && chmod("/perm/a", 04755) == 0);
+		REQUIRE(execve("/perm/a", args, env) == -1 && errno == ENOTSUP);
+		REQUIRE(seteuid(B64) == 0 && execve("/perm/a", args, env) == -1 && errno == ENOEXEC);
+		_exit(24);
+	}
+	REQUIRE(ended64(child) == 24);
+	/* Root takes anything away; what has no modes says so. */
+	REQUIRE(unlink("/perm/a") == 0 && unlink("/perm/root") == 0 && rmdir("/perm/shut") == 0);
+	REQUIRE(rmdir("/perm") == 0 && mode_is64("/boot", 0755, 0, 0));
+	REQUIRE(chmod("/boot/libcprobe", 0700) == -1 && errno == ENOTSUP && pipe(ends) == 0);
+	REQUIRE(fchmod(ends[0], 0600) == -1 && errno == ENOTSUP);
+	REQUIRE(close(ends[0]) == 0 && close(ends[1]) == 0);
+}
+
 static void waits64(void)
 {
 	const struct timespec nap = {0, 200000000};
@@ -512,6 +781,16 @@ int main(int argc, char **argv)
 	int32_t futex = 7;
 	pid_t pid = getpid();
 
+	if (argc == 2 && strcmp(argv[1], "user") == 0) {
+		uid_t ids[3];
+
+		REQUIRE(getresuid(&ids[0], &ids[1], &ids[2]) == 0);
+		REQUIRE(ids[0] == 1000 && ids[1] == 1001 && ids[2] == 1001);
+		REQUIRE(getauxval(AT_UID) == 1000 && getauxval(AT_EUID) == 1001);
+		REQUIRE(getauxval(AT_GID) == 100 && getauxval(AT_EGID) == 100);
+		REQUIRE(seteuid(0) == -1 && errno == EPERM && getgroups(0, NULL) == 2);
+		_exit(43);
+	}
 	if (argc == 2 && strcmp(argv[1], "child") == 0) {
 		REQUIRE(constructor_ran && initialized == 0x12345678 && zeroed == 0);
 		REQUIRE(read(3, buffer, 1) == 1 && buffer[0] == 'i');
@@ -679,7 +958,7 @@ int main(int argc, char **argv)
 	/* stat/fstat translate FAT metadata; dirfds wait for the VFS. */
 	fd = open("libc.out", O_RDONLY);
 	REQUIRE(fd >= 0 && fstat(fd, &info) == 0 && stat("libc.out", &other) == 0);
-	REQUIRE(S_ISREG(info.st_mode) && (info.st_mode & 0777) == 0644 && info.st_size == 3);
+	REQUIRE(S_ISREG(info.st_mode) && (info.st_mode & 0777) == 0755 && info.st_size == 3);
 	REQUIRE(info.st_ino == other.st_ino && info.st_dev == other.st_dev && info.st_nlink == 1);
 	REQUIRE(info.st_mtim.tv_sec == 1767225600 && info.st_blocks == 1);
 	REQUIRE(fstatat(AT_FDCWD, "libc.out", &other, 0) == 0 && other.st_ino == info.st_ino);
@@ -810,7 +1089,9 @@ int main(int argc, char **argv)
 		REQUIRE(lseek(3, 0, SEEK_CUR) == 5 && lseek(4, 0, SEEK_CUR) == 0);
 		REQUIRE(initialized == (unsigned int) identifier && zeroed == (unsigned int) pid);
 		REQUIRE(execve("/dir", args, env) == -1 && errno == EACCES);
-		REQUIRE(execve("/hello.txt", args, env) == -1 && errno == ENOEXEC);
+		REQUIRE(execve("/hello.txt", args, env) == -1 && errno == EACCES);
+		REQUIRE(chmod("/hello.txt", 0744) == 0 && execve("/hello.txt", args, env) == -1);
+		REQUIRE(errno == ENOEXEC && chmod("/hello.txt", 0644) == 0);
 		/* One round runs from ext2 by a relative path, the other from FAT. */
 		if (round == 1) { REQUIRE(chdir("/dir") == 0); }
 		execve(round == 1 ? "../bin/libcprobe" : "libcprobe", args, env);
@@ -821,6 +1102,9 @@ int main(int argc, char **argv)
 	pseudo64();
 	clocks64();
 	maps64();
+	users64();
+	accounts64();
+	files64();
 	waits64();
 	fork_probe64();
 	REQUIRE(atexit(finished) == 0);

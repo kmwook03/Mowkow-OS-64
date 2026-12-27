@@ -45,13 +45,14 @@ $(eval $(call UNIX64_SDK_RULES,aarch64,A64_CC,-mgeneral-regs-only))
 unix64-sdk : unix64-sdk-x86_64 unix64-sdk-aarch64
 
 # Programs of the system itself: no libc, only the SDK seed above.
-UNIX64_BIN_NAMES = init sh tools
+UNIX64_BIN_NAMES = init sh tools login
 UNIX64_TOOL_NAMES = cat wc sleep mkdir rmdir rm
+UNIX64_LOGIN_NAMES = login su passwd id
 UNIX64_BIN_FLAGS = $(UNIX64_FLAGS) -fno-tree-loop-distribute-patterns
 
 define UNIX64_BIN_RULES
 $(UNIX64_BUILD)/$(1)/bin/%.elf : $(UNIX64_DIR)/bin/%.c $(UNIX64_DIR)/bin/lib.c \
-	$(UNIX64_DIR)/bin/lib.h $$(UNIX64_$(1)_LIB)/crt1.o \
+	$(UNIX64_DIR)/bin/lib.h $(UNIX64_DIR)/bin/sha256crypt.h $$(UNIX64_$(1)_LIB)/crt1.o \
 	$$(UNIX64_$(1)_LIB)/syscall64.o $$(UNIX64_$(1)_LIB)/unix64.ld
 	@$$(MKDIR) $$(dir $$@)
 	$$($(2)) $$(UNIX64_BIN_FLAGS) $(3) -I$$(UNIX64_$(1)_INCLUDE) -nostdlib -static \
@@ -68,13 +69,24 @@ unix64-bin : $(foreach a,x86_64 aarch64,$(UNIX64_BIN_NAMES:%=$(UNIX64_BUILD)/$(a
 
 # What the x86_64 image's ext2 root starts with, besides empty directories.
 ROOTFS64 = $(BUILD64_DIR)/rootfs
-ROOTFS64_FILES = $(addprefix $(ROOTFS64)/bin/,init sh $(UNIX64_TOOL_NAMES))
+# Modes go into the image, so they do not depend on the builder's umask. The
+# image builder gives /home/NAME to NAME.
+ROOTFS64_FILES = $(addprefix $(ROOTFS64)/bin/,init sh $(UNIX64_TOOL_NAMES) \
+	$(UNIX64_LOGIN_NAMES)) $(addprefix $(ROOTFS64)/etc/,passwd group shadow)
 $(ROOTFS64)/bin/init $(ROOTFS64)/bin/sh : $(ROOTFS64)/bin/% : $(UNIX64_BUILD)/x86_64/bin/%.elf
-	@$(MKDIR) $(dir $@)
-	cp $< $@
+	install -D -m 0755 $< $@
 $(addprefix $(ROOTFS64)/bin/,$(UNIX64_TOOL_NAMES)) : $(UNIX64_BUILD)/x86_64/bin/tools.elf
-	@$(MKDIR) $(dir $@)
-	cp $< $@
+	install -D -m 0755 $< $@
+$(addprefix $(ROOTFS64)/bin/,$(UNIX64_LOGIN_NAMES)) : $(UNIX64_BUILD)/x86_64/bin/login.elf
+	install -D -m 0755 $< $@
+$(ROOTFS64)/etc/group : $(UNIX64_DIR)/etc/group
+	install -D -m 0644 $< $@
+$(ROOTFS64)/etc/passwd : $(UNIX64_DIR)/etc/passwd
+	install -d -m 0755 $(ROOTFS64)/home
+	install -d -m 0700 $(ROOTFS64)/home/user
+	install -D -m 0644 $< $@
+$(ROOTFS64)/etc/shadow : $(UNIX64_DIR)/etc/shadow
+	install -D -m 0600 $< $@
 $(IMG64_FILE) : $(ROOTFS64_FILES)
 
 .PHONY : test64-unix-exec test64-unix-exec-ahci

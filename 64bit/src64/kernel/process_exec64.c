@@ -70,9 +70,12 @@ static int initial_stack64(struct PROCESS_IMAGE64 *image, const struct EXEC_ARGS
 	random = execfn + path_size;
 	sp = (strings - words * 8) & ~(uintptr_t) 15;
 	if (sp < image->stack.base) { return -7; }
+	const struct UNIX_CREDENTIALS64 *user = credentials64_current();
 	uint64_t aux[][2] = {
 		{3, image->phdr}, {4, 56}, {5, image->phnum}, {6, USER_PAGE_SIZE64},
-		{7, 0}, {9, image->entry}, {11, 0}, {12, 0}, {13, 0}, {14, 0},
+		{7, 0}, {9, image->entry}, {11, user->uid[UNIX64_ID_REAL]},
+		{12, user->uid[UNIX64_ID_EFFECTIVE]}, {13, user->gid[UNIX64_ID_REAL]},
+		{14, user->gid[UNIX64_ID_EFFECTIVE]},
 		{16, 0}, {23, 0}, {25, random}, {26, 0}, {31, execfn}, {0, 0}
 	};
 
@@ -103,17 +106,24 @@ static int initial_stack64(struct PROCESS_IMAGE64 *image, const struct EXEC_ARGS
 
 /* The image is copied whole, so the file closes before the switch and a
  * later write or unlink cannot change the running program.
- * NOTE: no execute-permission check until B1 adds credentials.
+ * A set-ID program that would change an ID is refused rather than run without.
  */
 static int load_image64(struct PROCESS64 *process, struct PROCESS_IMAGE64 *image,
 	const char *path)
 {
+	const struct UNIX_CREDENTIALS64 *self = credentials64_current();
 	struct UNIX_FILE64 file;
-	int status = process_file_open_private64(process, &file, path, 0);
+	struct VFS_ATTR64 attr = {0};
+	int status = process_file_open_private64(process, &file, path, FD64_OPEN_EXEC64);
 
 	/* exec reports a directory as EACCES. */
 	if (status != 0) { return status == -21 ? -13 : status; }
-	status = elf64_prepare_unix64(&file, image);
+	if (file.node != NULL) { status = vfs_attr64(file.node, &attr); }
+	if (((attr.mode & UNIX64_S_ISUID) && attr.uid != self->uid[UNIX64_ID_EFFECTIVE]) ||
+		((attr.mode & UNIX64_S_ISGID) && attr.gid != self->gid[UNIX64_ID_EFFECTIVE])) {
+		status = -95;
+	}
+	if (status == 0) { status = elf64_prepare_unix64(&file, image); }
 	process_file_close_private64(&file);
 	return status;
 }
@@ -185,6 +195,10 @@ int process64_exec_commit64(struct PROCESS_IMAGE64 *next, struct TTY64 *tty)
 		process->thread.exited = 0;
 		process->thread.signals.blocked = process->exec_blocked;
 		signal64_exec(process);
+		process->credentials.uid[UNIX64_ID_SAVED] =
+			process->credentials.uid[UNIX64_ID_EFFECTIVE];
+		process->credentials.gid[UNIX64_ID_SAVED] =
+			process->credentials.gid[UNIX64_ID_EFFECTIVE];
 		process->execed = 1;
 		process->thread.initial_rsp = next->initial_rsp;
 		process->thread.initial_argc = 0;

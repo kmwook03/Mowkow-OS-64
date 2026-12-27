@@ -20,6 +20,7 @@
 #include <kstring64.h>
 #include <mutex64.h>
 #include <process_file64.h>
+#include <unix_wait64.h>
 #include <vfs64.h>
 
 #define EXT2_BLOCK64 4096U
@@ -38,9 +39,6 @@
 #define EXT2_TYPE_MASK64 0xf000U
 #define EXT2_REGULAR64 0x8000U
 #define EXT2_DIRECTORY64 0x4000U
-/* New files are 0644, new directories 0755. */
-#define EXT2_NEW_FILE_MODE64 (EXT2_REGULAR64 | 0644U)
-#define EXT2_NEW_DIR_MODE64 (EXT2_DIRECTORY64 | 0755U)
 #define EXT2_LINK_MAX64 32000U
 /* s_state: cleanly unmounted, or errors seen. 0 means mounted read-write. */
 #define EXT2_STATE_CLEAN64 1U
@@ -48,8 +46,7 @@
 
 struct EXT2_INODE64 {
 	uint32_t ino;
-	uint16_t mode;
-	uint16_t links;
+	struct VFS_ATTR64 attr;
 	/* i_blocks: 512-byte units of data and indirect blocks. */
 	uint32_t sectors;
 	uint64_t size;
@@ -76,7 +73,10 @@ static int ext2_lookup64(struct VFS_NODE64 *dir, const char *name,
 static int ext2_stat64(struct VFS_NODE64 *node, struct FILE_INFO64 *info);
 static int ext2_open64(struct VFS_NODE64 *dir, const char *name, unsigned int flags,
 	struct UNIX_FILE64 *file);
-static int ext2_mkdir64(struct VFS_NODE64 *dir, const char *name);
+static int ext2_mkdir64(struct VFS_NODE64 *dir, const char *name, uint32_t mode);
+static int ext2_attr64(struct VFS_NODE64 *node, struct VFS_ATTR64 *attr);
+static int ext2_change_attr64(struct VFS_NODE64 *node, uint32_t mode, uint32_t uid,
+	uint32_t gid);
 static int ext2_remove64(struct VFS_NODE64 *dir, const char *name, int directory);
 static int ext2_link64(struct VFS_NODE64 *node, struct VFS_NODE64 *dir, const char *name);
 static int ext2_rename64(struct VFS_NODE64 *dir, const char *name, struct VFS_NODE64 *to,
@@ -89,6 +89,8 @@ static const struct VFS_NODE_OPS64 ext2_ops64 = {
 	.remove = ext2_remove64,
 	.link = ext2_link64,
 	.rename = ext2_rename64,
+	.attr = ext2_attr64,
+	.change_attr = ext2_change_attr64,
 };
 
 static int64_t ext2_read64(struct UNIX_FILE64 *file, void *buffer, size_t size);
@@ -367,12 +369,17 @@ static int read_inode64(uint32_t ino, struct EXT2_INODE64 *inode)
 
 	if (status != 0) { return status; }
 	inode->ino = ino;
-	inode->mode = le16(raw);
-	inode->links = le16(raw + 26);
+	inode->attr.mode = le16(raw);
+	inode->attr.links = le16(raw + 26);
+	inode->attr.uid = le16(raw + 2) | (uint32_t) le16(raw + 120) << 16;
+	inode->attr.gid = le16(raw + 24) | (uint32_t) le16(raw + 122) << 16;
+	inode->attr.accessed = (int32_t) le32(raw + 8);
+	inode->attr.changed = (int32_t) le32(raw + 12);
+	inode->attr.modified = (int32_t) le32(raw + 16);
 	inode->sectors = le32(raw + 28);
 	inode->size = le32(raw + 4);
 	for (int i = 0; i < 15; i++) { inode->block[i] = le32(raw + 40 + i * 4); }
-	switch (inode->mode & EXT2_TYPE_MASK64) {
+	switch (inode->attr.mode & EXT2_TYPE_MASK64) {
 	case EXT2_REGULAR64:
 		inode->size |= (uint64_t) le32(raw + 108) << 32;
 		if (inode->size > EXT2_FILE_MAX64) { return -95; }
@@ -388,9 +395,10 @@ static int read_inode64(uint32_t ino, struct EXT2_INODE64 *inode)
 	return inode->block[14] != 0 ? -95 : 0;
 }
 
-/* Store the fields this driver owns. `fresh` first clears the rest (owners,
- * times, dtime) for a new or rolled-back inode.
- * NOTE: times stay 0 until the kernel has a wall clock.
+/* Store the fields this driver owns. `fresh` first clears the rest (dtime,
+ * generation) for a new or rolled-back inode.
+ * NOTE: 128-byte inodes have signed 32-bit times, which end in 2038; reading
+ * never updates the access time.
  */
 static int write_inode64(const struct EXT2_INODE64 *inode, int fresh)
 {
@@ -401,12 +409,19 @@ static int write_inode64(const struct EXT2_INODE64 *inode, int fresh)
 	if (status == 0) { status = inode_raw64(inode->ino, &raw, &block); }
 	if (status != 0) { return status; }
 	if (fresh) { memset(raw, 0, EXT2_INODE_SIZE64); }
-	put16(raw, inode->mode);
+	put16(raw, (uint16_t) inode->attr.mode);
+	put16(raw + 2, (uint16_t) inode->attr.uid);
+	put16(raw + 120, (uint16_t) (inode->attr.uid >> 16));
+	put16(raw + 24, (uint16_t) inode->attr.gid);
+	put16(raw + 122, (uint16_t) (inode->attr.gid >> 16));
+	put32(raw + 8, (uint32_t) inode->attr.accessed);
+	put32(raw + 12, (uint32_t) inode->attr.changed);
+	put32(raw + 16, (uint32_t) inode->attr.modified);
 	put32(raw + 4, (uint32_t) inode->size);
-	put16(raw + 26, inode->links);
+	put16(raw + 26, (uint16_t) inode->attr.links);
 	put32(raw + 28, inode->sectors);
 	for (int i = 0; i < 15; i++) { put32(raw + 40 + i * 4, inode->block[i]); }
-	if ((inode->mode & EXT2_TYPE_MASK64) == EXT2_REGULAR64) {
+	if ((inode->attr.mode & EXT2_TYPE_MASK64) == EXT2_REGULAR64) {
 		put32(raw + 108, (uint32_t) (inode->size >> 32));
 	}
 	return write_block64(block, ext2_meta64);
@@ -735,7 +750,7 @@ static int find_entry64(uint32_t dir, const char *name, struct EXT2_PLACE64 *pla
 /* Directory entry file type, when the FILETYPE feature stores one; without
  * it the byte is the high half of the name length.
  */
-static uint8_t entry_type64(uint16_t mode)
+static uint8_t entry_type64(uint32_t mode)
 {
 	if (!(le32(ext2_super64 + 96) & 2U)) { return 0; }
 	return (mode & EXT2_TYPE_MASK64) == EXT2_DIRECTORY64 ? 2 : 1;
@@ -825,28 +840,42 @@ static int add_entry64(uint32_t dir, const char *name, uint32_t ino, uint8_t typ
 	return status != 0 ? status : stored;
 }
 
+/* A name in directory `ino` came or went. */
+static int touch64(uint32_t ino)
+{
+	struct EXT2_INODE64 inode;
+	int status = read_inode64(ino, &inode);
+
+	if (status != 0) { return status; }
+	inode.attr.modified = inode.attr.changed = unix_seconds64();
+	return write_inode64(&inode, 0);
+}
+
 /* Make an empty regular file `name` in directory `dir`: inode bit, inode,
  * then entry. A failed entry unwinds the inode, then its bit; on a failed
  * volume both stay for host fsck.
  */
-static int create64(uint32_t dir, const char *name, uint32_t *ino)
+static int create64(uint32_t dir, const char *name, uint32_t mode, uint32_t *ino)
 {
-	struct EXT2_INODE64 inode = {.mode = EXT2_NEW_FILE_MODE64, .links = 1};
-	int status = alloc64(1, &inode.ino);
+	struct EXT2_INODE64 inode = {0}, up;
+	int status = read_inode64(dir, &up);
 
+	if (status == 0) { status = vfs_permit64(&up.attr, VFS_WRITE64 | VFS_EXEC64); }
+	if (status != 0) { return status; }
+	vfs_attr_new64(&inode.attr, &up.attr, EXT2_REGULAR64 | mode);
+	status = alloc64(1, &inode.ino);
 	if (status != 0) { return status; }
 	status = write_inode64(&inode, 1);
 	if (status == 0) {
-		status = add_entry64(dir, name, inode.ino, entry_type64(EXT2_NEW_FILE_MODE64));
+		status = add_entry64(dir, name, inode.ino, entry_type64(EXT2_REGULAR64));
 	}
 	if (status != 0) {
-		inode.mode = 0;
-		inode.links = 0;
+		inode.attr = (struct VFS_ATTR64) {0};
 		if (write_inode64(&inode, 1) == 0) { (void) free64(1, inode.ino); }
 		return status;
 	}
 	*ino = inode.ino;
-	return 0;
+	return touch64(dir);
 }
 
 /* Add `delta` to inode `ino`'s link count and store it in *inode. A name
@@ -857,10 +886,11 @@ static int relink64(uint32_t ino, int delta, struct EXT2_INODE64 *inode)
 	int status = read_inode64(ino, inode);
 
 	if (status != 0) { return status; }
-	if (delta > 0 && inode->links == 0) { return -2; }
-	if (delta > 0 && inode->links >= EXT2_LINK_MAX64) { return -31; }
-	if (delta < 0 && inode->links == 0) { return -5; }
-	inode->links = (uint16_t) (inode->links + delta);
+	if (delta > 0 && inode->attr.links == 0) { return -2; }
+	if (delta > 0 && inode->attr.links >= EXT2_LINK_MAX64) { return -31; }
+	if (delta < 0 && inode->attr.links == 0) { return -5; }
+	inode->attr.links += (uint32_t) delta;
+	inode->attr.changed = unix_seconds64();
 	return write_inode64(inode, 0);
 }
 
@@ -879,12 +909,11 @@ static int dirs64(uint32_t ino, int delta)
 /* Free an inode with no name and no node left: blocks, the inode, its bit. */
 static int destroy64(struct EXT2_INODE64 *inode)
 {
-	int directory = (inode->mode & EXT2_TYPE_MASK64) == EXT2_DIRECTORY64;
+	int directory = (inode->attr.mode & EXT2_TYPE_MASK64) == EXT2_DIRECTORY64;
 	int status = truncate_locked64(inode, 0);
 
 	if (status == 0) {
-		inode->mode = 0;
-		inode->links = 0;
+		inode->attr = (struct VFS_ATTR64) {0};
 		status = write_inode64(inode, 1);
 	}
 	if (status == 0) { status = free64(1, inode->ino); }
@@ -909,7 +938,7 @@ static int busy64(uint32_t ino)
  */
 static int drop64(struct EXT2_INODE64 *inode)
 {
-	if (inode->links != 0) { return 0; }
+	if (inode->attr.links != 0) { return 0; }
 	if (!busy64(inode->ino)) { return destroy64(inode); }
 	for (size_t i = 0;; i++) {
 		if (ext2_orphans64[i] == 0) {
@@ -944,7 +973,7 @@ static int lock64(void)
 	return 0;
 }
 
-static struct EXT2_NODE64 *node_for64(uint32_t ino, uint16_t mode)
+static struct EXT2_NODE64 *node_for64(uint32_t ino, uint32_t mode)
 {
 	struct EXT2_NODE64 *found = NULL;
 	uint64_t irq = platform_irq_save64();
@@ -975,7 +1004,7 @@ static int lookup_locked64(struct VFS_NODE64 *dir, const char *name, struct EXT2
 
 	if (status == 0 && place.ino == 0) { status = -2; }
 	if (status == 0) { status = read_inode64(place.ino, &inode); }
-	if (status == 0 && (*out = node_for64(place.ino, inode.mode)) == NULL) { status = -23; }
+	if (status == 0 && (*out = node_for64(place.ino, inode.attr.mode)) == NULL) { status = -23; }
 	return status;
 }
 
@@ -1002,7 +1031,6 @@ static int ext2_stat64(struct VFS_NODE64 *node, struct FILE_INFO64 *info)
 	writable = ext2_writable64;
 	(void) mutex64_unlock(&ext2_mutex64);
 	if (status != 0) { return status; }
-	/* NOTE: FILE_INFO64 is FAT-shaped: no ext2 times, owners or modes yet. */
 	*info = (struct FILE_INFO64) {
 		.identity64 = node->identity,
 		.size64 = (uint32_t) inode.size,
@@ -1012,14 +1040,43 @@ static int ext2_stat64(struct VFS_NODE64 *node, struct FILE_INFO64 *info)
 	return 0;
 }
 
+static int ext2_attr64(struct VFS_NODE64 *node, struct VFS_ATTR64 *attr)
+{
+	struct EXT2_INODE64 inode;
+	int status = lock64();
+
+	if (status != 0) { return status; }
+	status = read_inode64(((struct EXT2_NODE64 *) node)->ino, &inode);
+	(void) mutex64_unlock(&ext2_mutex64);
+	if (status == 0) { *attr = inode.attr; }
+	return status;
+}
+
+static int ext2_change_attr64(struct VFS_NODE64 *node, uint32_t mode, uint32_t uid,
+	uint32_t gid)
+{
+	struct EXT2_INODE64 inode;
+	int status = lock64();
+
+	if (status != 0) { return status; }
+	status = writable_status64();
+	if (status == 0) { status = read_inode64(((struct EXT2_NODE64 *) node)->ino, &inode); }
+	if (status == 0) { status = vfs_attr_change64(&inode.attr, mode, uid, gid); }
+	if (status == 0) { status = write_inode64(&inode, 0); }
+	(void) mutex64_unlock(&ext2_mutex64);
+	return status;
+}
+
 static int ext2_open64(struct VFS_NODE64 *dir, const char *name, unsigned int flags,
 	struct UNIX_FILE64 *file)
 {
 	struct EXT2_NODE64 *node = NULL;
+	uint32_t mode = flags >> 16;
 	struct EXT2_INODE64 inode;
 	int status;
 
-	if ((flags & ~15U) || ((flags & 3U) && !(flags & FILE_WRITING64)) ||
+	flags &= 0xffff;
+	if ((flags & ~31U) || ((flags & 3U) && !(flags & FILE_WRITING64)) ||
 		((flags & FD64_OPEN_EXCL) && !(flags & FILE_CREATE64))) { return -22; }
 	if (lock64() != 0) { return -5; }
 	status = lookup_locked64(dir, name, &node);
@@ -1027,16 +1084,18 @@ static int ext2_open64(struct VFS_NODE64 *dir, const char *name, unsigned int fl
 		uint32_t ino;
 
 		status = writable_status64();
-		if (status == 0) { status = create64(((struct EXT2_NODE64 *) dir)->ino, name, &ino); }
-		if (status == 0 && (node = node_for64(ino, EXT2_NEW_FILE_MODE64)) == NULL) {
+		if (status == 0) { status = create64(((struct EXT2_NODE64 *) dir)->ino, name, mode, &ino); }
+		if (status == 0 && (node = node_for64(ino, EXT2_REGULAR64)) == NULL) {
 			status = -23;
 		}
 	} else if (status == 0) {
 		status = flags & FD64_OPEN_EXCL ? -17 : node->node.type == VFS_NODE_DIR64 ? -21 :
 			flags & FILE_WRITING64 ? writable_status64() : 0;
+		if (status == 0) { status = read_inode64(node->ino, &inode); }
+		if (status == 0) { status = vfs_permit_open64(&inode.attr, file, flags); }
 		if (status == 0 && (flags & FILE_TRUNCATE64)) {
-			status = read_inode64(node->ino, &inode);
-			if (status == 0) { status = truncate_locked64(&inode, 0); }
+			vfs_attr_written64(&inode.attr);
+			status = truncate_locked64(&inode, 0);
 		}
 		if (status != 0) { vfs_node_put64(&node->node); }
 	}
@@ -1061,7 +1120,7 @@ static int removable64(const struct EXT2_INODE64 *inode, int directory)
 	struct EXT2_PLACE64 any;
 	int status;
 
-	if (((inode->mode & EXT2_TYPE_MASK64) == EXT2_DIRECTORY64) != directory) {
+	if (((inode->attr.mode & EXT2_TYPE_MASK64) == EXT2_DIRECTORY64) != directory) {
 		return directory ? -20 : -21;
 	}
 	if (!directory) { return 0; }
@@ -1095,23 +1154,25 @@ static int below64(uint32_t dir, uint32_t ino)
  * free inode. ENOSPC and EMLINK unwind; a failure after the first name
  * change fails the volume.
  */
-static int mkdir_locked64(uint32_t parent, const char *name)
+static int mkdir_locked64(uint32_t parent, const char *name, uint32_t mode)
 {
 	struct EXT2_INODE64 inode = {
-		.mode = EXT2_NEW_DIR_MODE64,
-		.links = 2,
 		.sectors = EXT2_SECTORS64,
 		.size = EXT2_BLOCK64,
 	};
 	struct EXT2_INODE64 up;
 	struct EXT2_PLACE64 place;
-	uint8_t type = entry_type64(EXT2_NEW_DIR_MODE64);
+	uint8_t type = entry_type64(EXT2_DIRECTORY64);
 	int status = writable_status64();
 
 	if (status == 0) { status = find_entry64(parent, name, &place); }
 	if (status == 0 && place.ino != 0) { status = -17; }
+	if (status == 0) { status = read_inode64(parent, &up); }
+	if (status == 0) { status = vfs_permit64(&up.attr, VFS_WRITE64 | VFS_EXEC64); }
 	if (status == 0) { status = relink64(parent, 1, &up); }
 	if (status != 0) { return status; }
+	vfs_attr_new64(&inode.attr, &up.attr, EXT2_DIRECTORY64 | mode);
+	inode.attr.links = 2;
 	status = alloc64(1, &inode.ino);
 	if (status == 0) {
 		status = alloc64(0, &inode.block[0]);
@@ -1138,7 +1199,11 @@ static int mkdir_locked64(uint32_t parent, const char *name)
 			if (status != 0) { (void) destroy64(&inode); }
 		}
 	}
-	if (status != 0) { (void) relink64(parent, -1, &up); }
+	if (status != 0) {
+		(void) relink64(parent, -1, &up);
+	} else {
+		status = touch64(parent);
+	}
 	return status;
 }
 
@@ -1151,6 +1216,8 @@ static int remove_locked64(uint32_t parent, const char *name, int directory)
 	if (status == 0) { status = find_entry64(parent, name, &place); }
 	if (status == 0 && place.ino == 0) { status = -2; }
 	if (status == 0) { status = read_inode64(place.ino, &inode); }
+	if (status == 0) { status = read_inode64(parent, &up); }
+	if (status == 0) { status = vfs_may_remove64(&up.attr, &inode.attr); }
 	if (status == 0) { status = removable64(&inode, directory); }
 	if (status != 0) { return status; }
 	status = remove_entry64(&place);
@@ -1161,21 +1228,28 @@ static int remove_locked64(uint32_t parent, const char *name, int directory)
 		status = relink64(inode.ino, -1, &inode);
 		if (status == 0) { status = drop64(&inode); }
 	}
+	if (status == 0) { status = touch64(parent); }
 	return status != 0 ? fail64() : 0;
 }
 
 static int link_locked64(uint32_t ino, uint32_t parent, const char *name)
 {
-	struct EXT2_INODE64 inode;
+	struct EXT2_INODE64 inode, up;
 	struct EXT2_PLACE64 place;
 	int status = writable_status64();
 
 	if (status == 0) { status = find_entry64(parent, name, &place); }
 	if (status == 0 && place.ino != 0) { status = -17; }
+	if (status == 0) { status = read_inode64(parent, &up); }
+	if (status == 0) { status = vfs_permit64(&up.attr, VFS_WRITE64 | VFS_EXEC64); }
 	if (status == 0) { status = relink64(ino, 1, &inode); }
 	if (status != 0) { return status; }
-	status = add_entry64(parent, name, ino, entry_type64(inode.mode));
-	if (status != 0) { (void) relink64(ino, -1, &inode); }
+	status = add_entry64(parent, name, ino, entry_type64(inode.attr.mode));
+	if (status != 0) {
+		(void) relink64(ino, -1, &inode);
+	} else {
+		status = touch64(parent);
+	}
 	return status;
 }
 
@@ -1191,21 +1265,28 @@ static int rename_locked64(uint32_t from, const char *name, uint32_t into, const
 	if (status == 0) { status = find_entry64(from, name, &source); }
 	if (status == 0 && source.ino == 0) { status = -2; }
 	if (status == 0) { status = read_inode64(source.ino, &moved); }
+	if (status == 0) { status = read_inode64(from, &up); }
+	if (status == 0) { status = vfs_may_remove64(&up.attr, &moved.attr); }
+	if (status == 0) { status = read_inode64(into, &up); }
+	if (status == 0) { status = vfs_permit64(&up.attr, VFS_WRITE64 | VFS_EXEC64); }
 	if (status != 0) { return status; }
-	directory = (moved.mode & EXT2_TYPE_MASK64) == EXT2_DIRECTORY64;
+	directory = (moved.attr.mode & EXT2_TYPE_MASK64) == EXT2_DIRECTORY64;
 	grow = directory && from != into;
-	if (grow) { status = below64(into, source.ino); }
+	/* Its ".." is written. */
+	if (grow) { status = vfs_permit64(&moved.attr, VFS_WRITE64); }
+	if (status == 0 && grow) { status = below64(into, source.ino); }
 	if (status == 0) { status = find_entry64(into, target, &place); }
 	/* Another name of the same file: nothing to do. */
 	if (status != 0 || place.ino == source.ino) { return status; }
 	if (place.ino != 0) {
 		status = read_inode64(place.ino, &old);
+		if (status == 0) { status = vfs_may_remove64(&up.attr, &old.attr); }
 		if (status == 0) { status = removable64(&old, directory); }
 	}
 	if (status == 0 && grow) { status = relink64(into, 1, &up); }
 	if (status != 0) { return status; }
-	status = place.ino != 0 ? set_entry64(&place, moved.ino, entry_type64(moved.mode)) :
-		add_entry64(into, target, moved.ino, entry_type64(moved.mode));
+	status = place.ino != 0 ? set_entry64(&place, moved.ino, entry_type64(moved.attr.mode)) :
+		add_entry64(into, target, moved.ino, entry_type64(moved.attr.mode));
 	if (status != 0) {
 		if (grow) { (void) relink64(into, -1, &up); }
 		return status;
@@ -1216,7 +1297,7 @@ static int rename_locked64(uint32_t from, const char *name, uint32_t into, const
 	if (status == 0 && grow) {
 		status = find_entry64(moved.ino, "..", &source);
 		if (status == 0 && source.ino != from) { status = -5; }
-		if (status == 0) { status = set_entry64(&source, into, entry_type64(moved.mode)); }
+		if (status == 0) { status = set_entry64(&source, into, entry_type64(moved.attr.mode)); }
 		if (status == 0) { status = relink64(from, -1, &up); }
 	}
 	if (status == 0 && place.ino != 0 && directory) {
@@ -1227,15 +1308,17 @@ static int rename_locked64(uint32_t from, const char *name, uint32_t into, const
 		status = relink64(old.ino, -1, &old);
 		if (status == 0) { status = drop64(&old); }
 	}
+	if (status == 0) { status = touch64(from); }
+	if (status == 0 && into != from) { status = touch64(into); }
 	return status != 0 ? fail64() : 0;
 }
 
-static int ext2_mkdir64(struct VFS_NODE64 *dir, const char *name)
+static int ext2_mkdir64(struct VFS_NODE64 *dir, const char *name, uint32_t mode)
 {
 	int status = lock64();
 
 	if (status != 0) { return status; }
-	status = mkdir_locked64(ino64(dir), name);
+	status = mkdir_locked64(ino64(dir), name, mode);
 	(void) mutex64_unlock(&ext2_mutex64);
 	return status;
 }
@@ -1307,6 +1390,7 @@ static int64_t write_file64(struct UNIX_FILE64 *file, const void *buffer, size_t
 	if (result == 0) { result = read_inode64(((struct EXT2_NODE64 *) file->node)->ino, &inode); }
 	if (result == 0) {
 		result = write_data64(&inode, buffer, size, (uint64_t) offset);
+		if (result > 0) { vfs_attr_written64(&inode.attr); }
 		status = write_inode64(&inode, 0);
 		if (status != 0 && result > 0) { result = status; }
 	}
@@ -1375,7 +1459,10 @@ static int ext2_truncate64(struct UNIX_FILE64 *file, int64_t size)
 	if (lock64() != 0) { return -5; }
 	status = writable_status64();
 	if (status == 0) { status = read_inode64(((struct EXT2_NODE64 *) file->node)->ino, &inode); }
-	if (status == 0) { status = truncate_locked64(&inode, (uint64_t) size); }
+	if (status == 0) {
+		vfs_attr_written64(&inode.attr);
+		status = truncate_locked64(&inode, (uint64_t) size);
+	}
 	(void) mutex64_unlock(&ext2_mutex64);
 	return status;
 }
@@ -1446,7 +1533,7 @@ int vfs_ext2_mount64(const char *path)
 	if (mutex64_lock(&ext2_mutex64) != 0) { return -5; }
 	status = load_super64(&slice);
 	if (status == 0) { status = read_inode64(EXT2_ROOT_INO64, &inode); }
-	if (status == 0 && (inode.mode & EXT2_TYPE_MASK64) != EXT2_DIRECTORY64) { status = -5; }
+	if (status == 0 && (inode.attr.mode & EXT2_TYPE_MASK64) != EXT2_DIRECTORY64) { status = -5; }
 	(void) mutex64_unlock(&ext2_mutex64);
 	if (status != 0) { return status; }
 	status = vfs_mount_at64(&ext2_mount64, &ext2_root64.node, path);

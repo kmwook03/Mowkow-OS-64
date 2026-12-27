@@ -304,6 +304,19 @@ void file_map_write64(struct FILE_MAP64 *map, const void *buffer, size_t size, u
 }
 void file_map_resize64(struct FILE_MAP64 *map, uint64_t size) { (void) map; (void) size; }
 int file_map_sync64(struct FILE_MAP64 *map) { (void) map; return 0; }
+static unsigned int credentials_begun64;
+void credentials64_begin(void) { credentials_begun64++; }
+int64_t credentials64_get(void *output) { return signal_call64((uintptr_t) output, 0, 16); }
+int64_t credentials64_set_ids(uint64_t which, uint64_t real, uint64_t effective,
+	uint64_t saved)
+{
+	assert(effective == 33 && saved == 44);
+	return signal_call64(which, real, 17);
+}
+int64_t credentials64_set_groups(uint64_t count, const void *input)
+{
+	return signal_call64(count, (uintptr_t) input, 18);
+}
 static uintptr_t thread_flag64;
 void process64_thread_exit64(uintptr_t flag) { thread_flag64 = flag; }
 int64_t job64_setpgid(int64_t pid, int64_t pgid)
@@ -536,7 +549,7 @@ int vfs_chdir64(struct VFS_NODE64 **cwd, char *cwd_path, const char *text)
 }
 
 /* vfs_change_path64() is covered by ext2_64_host; this records the call. */
-static unsigned int change_op64;
+static unsigned int change_op64, change_mode64;
 static char change_target64[FD64_NAME_MAX];
 static int change_calls64, change_error64;
 int vfs_change_path64(struct VFS_NODE64 *cwd, unsigned int op, const char *text,
@@ -546,7 +559,8 @@ int vfs_change_path64(struct VFS_NODE64 *cwd, unsigned int op, const char *text,
 	capture_name64(opened_name, text);
 	change_target64[0] = '\0';
 	if (target != NULL) { capture_name64(change_target64, target); }
-	change_op64 = op;
+	change_op64 = op & 0xffff;
+	change_mode64 = op >> 16;
 	change_calls64++;
 	return change_error64;
 }
@@ -555,6 +569,7 @@ int vfs_change_path64(struct VFS_NODE64 *cwd, unsigned int op, const char *text,
  * so these forward to the FAT stubs and count which layer was used.
  */
 static int vfs_opens64, vfs_stats64, node_open64;
+static unsigned int opened_mode64;
 /* node_open64 makes the next opens node-backed, as tmpfs does. */
 static struct VFS_NODE64 file_node64;
 static void (*opening64)(void);
@@ -564,19 +579,57 @@ int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char
 	assert(cwd == process.cwd && file->references == 1 && file->node == NULL);
 	vfs_opens64++;
 	if (opening64 != NULL) { opening64(); }
-	int status = fd64_open_checked(&file->handle, path, flags);
+	int status = fd64_open_checked(&file->handle, path, flags & 0xffff);
 
+	opened_mode64 = flags >> 16;
 	if (status == 0 && node_open64) {
 		vfs_node_get64(&file_node64);
 		file->node = &file_node64;
 	}
 	return status;
 }
-int vfs_stat_path64(struct VFS_NODE64 *cwd, const char *path, struct FILE_INFO64 *info)
+static struct VFS_ATTR64 stat_attr64;
+int vfs_stat_path64(struct VFS_NODE64 *cwd, const char *path, struct FILE_INFO64 *info,
+	struct VFS_ATTR64 *attr)
 {
 	assert(cwd == process.cwd);
 	vfs_stats64++;
-	return fd64_stat_checked(NULL, path, info);
+	*attr = stat_attr64;
+	/* ACCESS has no output to pin. */
+	int pinned = pins64, status;
+
+	pins64 = 1;
+	status = fd64_stat_checked(NULL, path, info);
+	pins64 = pinned;
+	return status;
+}
+
+/* The rules are the VFS fixtures' business; these record what is asked. */
+static uint32_t attr_args64[3];
+static int real_ids64;
+int vfs_change_attr64(struct VFS_NODE64 *node, uint32_t mode, uint32_t uid, uint32_t gid)
+{
+	assert(node == &file_node64);
+	attr_args64[0] = mode; attr_args64[1] = uid; attr_args64[2] = gid;
+	return -1;
+}
+int vfs_change_attr_path64(struct VFS_NODE64 *cwd, const char *text, uint32_t mode,
+	uint32_t uid, uint32_t gid)
+{
+	assert(cwd == process.cwd);
+	capture_name64(opened_name, text);
+	return vfs_change_attr64(&file_node64, mode, uid, gid);
+}
+void vfs_attr_new64(struct VFS_ATTR64 *attr, const struct VFS_ATTR64 *dir, uint32_t mode)
+{
+	(void) dir;
+	*attr = (struct VFS_ATTR64) {.mode = mode};
+}
+void credentials64_use_real64(void) { real_ids64++; }
+int vfs_permit64(const struct VFS_ATTR64 *attr, unsigned int want)
+{
+	attr_args64[0] = attr->mode; attr_args64[1] = attr->uid; attr_args64[2] = want;
+	return -13;
 }
 int64_t fd64_read_checked(struct FDHANDLE64 *fh, void *dst, size_t size)
 {
@@ -1887,7 +1940,7 @@ static int test_unix_stat64(void)
 	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 3, &wire) == 0);
 	CHECK64(wire.device == 1 && wire.inode == 0x200000040UL && wire.links == 1);
 	CHECK64(wire.size == 123 && wire.blocks == 1 && wire.block_size == 512);
-	CHECK64(wire.mode == (UNIX64_S_IFREG | 0644) && wire.uid == 0 && wire.gid == 0);
+	CHECK64(wire.mode == (UNIX64_S_IFREG | 0755) && wire.uid == 0 && wire.gid == 0);
 	CHECK64(wire.special_device == 0 && wire.reserved[0] == 0 && wire.reserved[1] == 0);
 	CHECK64(wire.modify_time.nanoseconds == 0 && wire.access_time.seconds == 0);
 	/* FAT date/time is read as UTC; absent or invalid fields are 0. */
@@ -1900,7 +1953,7 @@ static int test_unix_stat64(void)
 		CHECK64(wire.change_time.seconds == times[i].seconds);
 	}
 	stat_flags64 = FILE_READONLY64;
-	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 3, &wire) == 0 && wire.mode == (UNIX64_S_IFREG | 0444));
+	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 3, &wire) == 0 && wire.mode == (UNIX64_S_IFREG | 0555));
 	stat_flags64 = FILE_DIRECTORY64 | FILE_VOLUME_READONLY64;
 	stat_identity64 = 0;
 	CHECK64(stat_call64(UNIX64_SYS_STAT, (uintptr_t) user_buffer, &wire) == 0);
@@ -1909,6 +1962,34 @@ static int test_unix_stat64(void)
 	stat_flags64 = FILE_DIRECTORY64 | FILE_READONLY64;
 	CHECK64(stat_call64(UNIX64_SYS_STAT, (uintptr_t) user_buffer, &wire) == 0);
 	CHECK64(wire.mode == (UNIX64_S_IFDIR | 0555));
+	/* What the backend keeps wins; a read-only volume still takes write bits. */
+	stat_attr64 = (struct VFS_ATTR64) {UNIX64_S_IFDIR | 02775, 501, 502, 3, 4, 5, 6};
+	CHECK64(stat_call64(UNIX64_SYS_STAT, (uintptr_t) user_buffer, &wire) == 0);
+	CHECK64(wire.mode == (UNIX64_S_IFDIR | 02555) && wire.uid == 501 && wire.gid == 502);
+	CHECK64(wire.links == 3 && wire.access_time.seconds == 4);
+	CHECK64(wire.modify_time.seconds == 5 && wire.change_time.seconds == 6);
+	/* ACCESS: real IDs unless asked, EROFS first, defaults for FAT. */
+	real_ids64 = 0;
+	CHECK64((int64_t) call64(UNIX64_SYS_ACCESS, (uintptr_t) user_buffer, 5, 0, 0, 0) == -13);
+	CHECK64(real_ids64 == 1 && attr_args64[0] == (UNIX64_S_IFDIR | 02775));
+	CHECK64(attr_args64[1] == 501 && attr_args64[2] == 5);
+	CHECK64((int64_t) call64(UNIX64_SYS_ACCESS, (uintptr_t) user_buffer,
+		UNIX64_ACCESS_EFFECTIVE | 1, 0, 0, 0) == -13 && real_ids64 == 1 && attr_args64[2] == 1);
+	CHECK64((int64_t) call64(UNIX64_SYS_ACCESS, (uintptr_t) user_buffer, 8, 0, 0, 0) == -22);
+	stat_attr64.mode = 0;
+	CHECK64((int64_t) call64(UNIX64_SYS_ACCESS, (uintptr_t) user_buffer, 2, 0, 0, 0) == -13);
+	CHECK64(attr_args64[0] == (UNIX64_S_IFDIR | 0755) && attr_args64[1] == 0);
+	stat_flags64 = FILE_VOLUME_READONLY64;
+	CHECK64((int64_t) call64(UNIX64_SYS_ACCESS, (uintptr_t) user_buffer, 2, 0, 0, 0) == -30);
+	/* CHMOD and CHOWN by path and descriptor; a file without a node has none. */
+	CHECK64((int64_t) call64(UNIX64_SYS_CHMOD, (uintptr_t) user_buffer, 04711, 0, 0, 0) == -1);
+	CHECK64(attr_args64[0] == 04711 && attr_args64[1] == VFS_KEEP64 && attr_args64[2] == VFS_KEEP64);
+	CHECK64((int64_t) call64(UNIX64_SYS_CHOWN, (uintptr_t) user_buffer, 7, UINT32_MAX, 0, 0) == -1);
+	CHECK64(attr_args64[0] == VFS_KEEP64 && attr_args64[1] == 7 && attr_args64[2] == VFS_KEEP64);
+	CHECK64((int64_t) call64(UNIX64_SYS_CHMOD, (uintptr_t) user_buffer, 010000, 0, 0, 0) == -22);
+	CHECK64((int64_t) call64(UNIX64_SYS_CHOWN, (uintptr_t) user_buffer, 1ULL << 32, 0, 0, 0) == -22);
+	CHECK64((int64_t) call64(UNIX64_SYS_FCHMOD, 3, 0600, 0, 0, 0) == -95);
+	CHECK64((int64_t) call64(UNIX64_SYS_FCHOWN, 63, 0, 0, 0, 0) == -9);
 	/* Consoles report a character device without a backend call. */
 	int calls = checked_calls64;
 
@@ -2036,6 +2117,18 @@ static int test_unix_names64(void)
 	memcpy(user_buffer, "d//", 4);
 	CHECK64(call64(UNIX64_SYS_MKDIR, (uintptr_t) user_buffer, 0777, 0, 0, 0) == 0);
 	CHECK64(change_op64 == VFS_MKDIR64 && strcmp(opened_name, "d") == 0 && name_error == 0);
+	CHECK64(change_mode64 == 0777);
+	/* The umask takes bits off what is created, whatever asks for it. */
+	CHECK64(call64(UNIX64_SYS_UMASK, 07027, 0, 0, 0, 0) == 0);
+	CHECK64(call64(UNIX64_SYS_MKDIR, (uintptr_t) user_buffer, 01777, 0, 0, 0) == 0);
+	CHECK64(change_mode64 == 01750);
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, UNIX64_OPEN_WRONLY |
+		UNIX64_OPEN_CREAT, 0777, 0, 0) == 3 && opened_mode64 == 0640);
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, UNIX64_OPEN_WRONLY |
+		UNIX64_OPEN_CREAT | UNIX64_OPEN_MODE, 0777, 0, 0) == 4 && opened_mode64 == 0750);
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, UNIX64_OPEN_MODE, 0777, 0, 0) == 5);
+	CHECK64(opened_mode64 == 0 && call64(UNIX64_SYS_UMASK, 0, 0, 0, 0, 0) == 027);
+	capture_name64(opened_name, "d");
 	CHECK64(change_target64[0] == '\0' && strcmp((char *) user_buffer, "d//") == 0);
 	CHECK64(call64(UNIX64_SYS_RMDIR, (uintptr_t) user_buffer, 0, 0, 0, 0) == 0);
 	CHECK64(change_op64 == VFS_RMDIR64 && strcmp(opened_name, "d") == 0);
@@ -2063,7 +2156,7 @@ static int test_unix_names64(void)
 		0, 0, 0) == -2);
 	user_buffer[0] = 0;
 	CHECK64((int64_t) call64(UNIX64_SYS_MKDIR, (uintptr_t) user_buffer, 0, 0, 0, 0) == -2);
-	CHECK64(change_calls64 == 7);
+	CHECK64(change_calls64 == 8);
 	CHECK64(held_mutex64 == NULL && !irq_off64 && abi_error == 0 && pins64 == 0);
 	return 0;
 }
@@ -2119,13 +2212,16 @@ static int test_unix_signals64(void)
 		{UNIX64_SYS_SIGPENDING, {0, 0, 9}}, {UNIX64_SYS_MMAP, {11, 22, 11}},
 		{UNIX64_SYS_MUNMAP, {11, 22, 12}}, {UNIX64_SYS_MPROTECT, {11, 22, 13}},
 		{UNIX64_SYS_ITIMER, {11, 22, 14}}, {UNIX64_SYS_MSYNC, {11, 22, 15}},
+		{UNIX64_SYS_CREDENTIALS, {11, 0, 16}}, {UNIX64_SYS_SET_IDS, {11, 22, 17}},
+		{UNIX64_SYS_SET_GROUPS, {11, 22, 18}},
 	};
 
 	reset64();
 	process.state = PROCESS_RUNNING64;
 	process.memory->abi = UNIX64_ABI_VERSION;
 	for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
-		CHECK64(call64(calls[i].number, 11, 22, 33, 44, 55) == 5);
+		credentials_begun64 = 0;
+		CHECK64(call64(calls[i].number, 11, 22, 33, 44, 55) == 5 && credentials_begun64 == 1);
 		CHECK64(memcmp(signal_args64, calls[i].expected, sizeof(signal_args64)) == 0);
 	}
 	interrupted64[0] = 0;

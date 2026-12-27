@@ -10,6 +10,8 @@
 #include <process_file64.h>
 #include <vfs64.h>
 
+#include "vfs_user64.h"
+
 #define CHECK64(condition) do { \
 	if (!(condition)) { \
 		fprintf(stderr, "tmpfs check failed at line %d\n", __LINE__); \
@@ -102,7 +104,7 @@ static int open64(struct UNIX_FILE64 *file, const char *path, unsigned int flags
 static int64_t size64(const char *path)
 {
 	struct FILE_INFO64 info;
-	int status = vfs_stat_path64(NULL, path, &info);
+	int status = vfs_stat_path64(NULL, path, &info, NULL);
 
 	return status != 0 ? status : (int64_t) info.size64;
 }
@@ -120,7 +122,7 @@ int main(void)
 	CHECK64(vfs_mount64(&fake_mount64, &fake_root64, NULL) == 0);
 	CHECK64(vfs_tmpfs_mount64() == 0 && vfs_tmpfs_mount64() == -16);
 	/* /tmp is the tmpfs root, distinct from FAT-style identities. */
-	CHECK64(vfs_stat_path64(NULL, "/tmp", &info) == 0);
+	CHECK64(vfs_stat_path64(NULL, "/tmp", &info, NULL) == 0);
 	CHECK64(info.flags64 == FILE_DIRECTORY64 && info.identity64 == 1ULL << 63);
 
 	/* Flag validation and missing names leave the OFD untouched. */
@@ -184,8 +186,8 @@ int main(void)
 	memset(&b, 0, sizeof(b));
 	CHECK64(vfs_open_path64(cwd, &b, "rel", create) == 0 && size64("/tmp/rel") == 0);
 	vfs_node_put64(b.node);
-	CHECK64(vfs_stat_path64(cwd, "..", &info) == 0 && info.identity64 == 1);
-	CHECK64(vfs_stat_path64(cwd, "../file", &info) == 0 && info.identity64 == 3);
+	CHECK64(vfs_stat_path64(cwd, "..", &info, NULL) == 0 && info.identity64 == 1);
+	CHECK64(vfs_stat_path64(cwd, "../file", &info, NULL) == 0 && info.identity64 == 3);
 	vfs_node_put64(cwd);
 
 	/* Names are exact bytes; the slot table runs out as ENOSPC. */
@@ -213,6 +215,42 @@ int main(void)
 	CHECK64(size64("/tmp/f63") == 0);
 	vfs_node_put64(b.node);
 	CHECK64(vfs_change_path64(NULL, VFS_UNLINK64, "/tmp/f63", NULL) == 0);
+	/* /tmp is sticky and anybody's; files belong to who made them. */
+	struct VFS_ATTR64 attr;
+
+	CHECK64(vfs_stat_path64(NULL, "/tmp", &info, &attr) == 0);
+	CHECK64(attr.mode == (UNIX64_S_IFDIR | 01777) && attr.uid == 0);
+	CHECK64(vfs_change_path64(NULL, VFS_UNLINK64, "/tmp/f62", NULL) == 0);
+	become64(501, 501, 0);
+	now64 = 2000;
+	CHECK64(open64(&a, "/tmp/mine", create | FD64_OPEN_MODE64(0604)) == 0);
+	CHECK64(a.node->ops->attr(a.node, &attr) == 0 && attr.mode == (UNIX64_S_IFREG | 0604));
+	CHECK64(attr.uid == 501 && attr.gid == 501 && attr.links == 1 && attr.modified == 2000);
+	CHECK64(open64(&b, "/tmp/f61", 0) == -13 && b.node == NULL);
+	CHECK64(vfs_change_path64(NULL, VFS_UNLINK64, "/tmp/f61", NULL) == -1);
+	become64(502, 502, 0);
+	now64 = 3000;
+	CHECK64(open64(&b, "/tmp/mine", FILE_WRITING64 | FILE_TRUNCATE64) == -13);
+	b = (struct UNIX_FILE64) {.references = 1, .flags = PROCESS_FILE_READ64};
+	CHECK64(vfs_open_path64(NULL, &b, "/tmp/mine", 0) == 0);
+	vfs_node_put64(b.node);
+	b = (struct UNIX_FILE64) {.references = 1, .flags = PROCESS_FILE_READ64};
+	CHECK64(vfs_open_path64(NULL, &b, "/tmp/mine", FD64_OPEN_EXEC64) == -13);
+	CHECK64(vfs_change_attr64(a.node, 0777, VFS_KEEP64, VFS_KEEP64) == -1);
+	CHECK64(vfs_change_path64(NULL, VFS_UNLINK64, "/tmp/mine", NULL) == -1);
+	become64(501, 501, 0);
+	CHECK64(vfs_change_attr_path64(NULL, "/tmp/mine", 0400, VFS_KEEP64, VFS_KEEP64) == 0);
+	/* What is open stays writable. */
+	CHECK64(a.ops->write(&a, "x", 1) == 1 && a.node->ops->attr(a.node, &attr) == 0);
+	CHECK64(attr.mode == (UNIX64_S_IFREG | 0400) && attr.modified == 3000);
+	CHECK64(vfs_change_path64(NULL, VFS_UNLINK64, "/tmp/mine", NULL) == 0);
+	CHECK64(a.node->ops->attr(a.node, &attr) == 0 && attr.links == 0);
+	vfs_node_put64(a.node);
+	CHECK64(vfs_change_attr_path64(NULL, "/tmp", 0777, VFS_KEEP64, VFS_KEEP64) == -1);
+	/* The fake root keeps no attributes: root's, and fixed. */
+	CHECK64(vfs_stat_path64(NULL, "/file", &info, &attr) == 0 && attr.mode == 0);
+	CHECK64(vfs_change_attr_path64(NULL, "/file", 0777, VFS_KEEP64, VFS_KEEP64) == -95);
+	become64(0, 0, 0);
 	CHECK64(irq_depth64 == 0 && !locked64);
 	puts("tmpfs: open/create, cursor and positional I/O, holes, truncate, ENOSPC, cwd: PASS");
 	return 0;

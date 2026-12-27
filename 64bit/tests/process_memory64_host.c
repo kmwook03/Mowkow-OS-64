@@ -22,6 +22,7 @@ uint64_t unix_ticks64(void) { return now64; }
 
 #include "../src64/kernel/process64.c"
 #include "../src64/kernel/signal64.c"
+#include "../src64/kernel/credentials64.c"
 #include "../src64/kernel/user_access64.c"
 #include "../src64/kernel/unix_mmap64.c"
 #define transfer64 map_transfer64
@@ -315,6 +316,7 @@ void vfs_node_put64(struct VFS_NODE64 *node)
 	node->references--;
 }
 
+static struct VFS_ATTR64 exec_attr64;
 static int exec_open_error64, exec_stat_error64, exec_short_read64;
 static size_t exec_path_length64;
 
@@ -337,11 +339,18 @@ static const struct PROCESS_FILE_OPS64 exec_ops64 = {
 	.read = exec_read64, .stat = exec_stat64,
 };
 
+int vfs_attr64(struct VFS_NODE64 *node, struct VFS_ATTR64 *attr)
+{
+	assert(node == &exec_node64);
+	*attr = exec_attr64;
+	return 0;
+}
+
 int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char *path,
 	unsigned int flags)
 {
-	/* Only exec opens here: read-only, from the process's own directory. */
-	assert(flags == 0 && !irq_off64 && file->flags == PROCESS_FILE_READ64);
+	/* Only exec opens here, from the process's own directory. */
+	assert(flags == FD64_OPEN_EXEC64 && !irq_off64 && file->flags == PROCESS_FILE_READ64);
 	assert(cwd == process64_current()->cwd && exec_node64.references == 0);
 	exec_path_length64 = strlen(path);
 	if (exec_open_error64 != 0) { return exec_open_error64; }
@@ -1016,6 +1025,7 @@ static void lifecycle64(void)
 #include "process_fork_fixture64.h"
 #include "process_thread_fixture64.h"
 #include "process_mmap_fixture64.h"
+#include "process_credentials_fixture64.h"
 #include "process_file_fixture64.h"
 
 int main(void)
@@ -1028,6 +1038,7 @@ int main(void)
 	user_copy64(); failures_process64(); permissions_process64();
 	execution64(); close_lifetime64(); command_limits64();
 	lifecycle64(); exec_transaction64(); fork_transaction64(); threads64(); mmaps64();
+	credentials_test64();
 	file_duplicates64(); file_pool_exhaustion64();
 	file_cloexec64();
 	stdio_terminal64();
