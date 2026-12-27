@@ -1,0 +1,162 @@
+--- a/coreutils/mkdir.c
++++ b/coreutils/mkdir.c
+@@ -63 +63 @@
+-	opt = getopt32long(argv, "m:pv" IF_SELINUX("Z:"),
++	opt = getopt32long(argv, "m:p" IF_SELINUX("Z:"),
+@@ -77 +77 @@
+-			bb_error_msg_and_die("invalid mode '%s'", smode);
++			bb_error_msg_and_die("잘못된 권한 '%s'", smode);
+--- a/libbb/make_directory.c
++++ b/libbb/make_directory.c
+@@ -103 +103 @@
+-				fail_msg = "create";
++				fail_msg = "만들기";
+@@ -114 +114 @@
+-				printf("created directory: '%s'\n", path);
++				printf("폴더를 만들었습니다: '%s'\n", path);
+@@ -125 +125 @@
+-					fail_msg = "set permissions of";
++					fail_msg = "권한 변경";
+@@ -142 +142 @@
+-	bb_perror_msg("can't %s directory '%s'", fail_msg, path);
++	bb_perror_msg("'%s' 폴더 %s 실패", path, fail_msg);
+--- a/coreutils/rm.c
++++ b/coreutils/rm.c
+@@ -49 +49 @@
+-	opt = getopt32(argv, "^" "fiRrv" "\0" "f-i:i-f");
++	opt = getopt32(argv, "^" "fiRr" "\0" "f-i:i-f");
+@@ -64,2 +64,4 @@
+-			if (DOT_OR_DOTDOT(base)) {
+-				bb_simple_error_msg("can't remove '.' or '..'");
++			if (LONE_CHAR(base, '/')) {
++				bb_simple_error_msg("최상위 폴더는 삭제할 수 없습니다");
++			} else if (DOT_OR_DOTDOT(base)) {
++				bb_simple_error_msg(". 또는 .. 폴더는 삭제할 수 없습니다");
+--- a/libbb/remove_file.c
++++ b/libbb/remove_file.c
+@@ -19 +19 @@
+-			bb_perror_msg("can't stat '%s'", path);
++			bb_perror_msg("'%s' 정보 확인 실패", path);
+@@ -23 +23 @@
+-			bb_perror_msg("can't remove '%s'", path);
++			bb_perror_msg("'%s' 삭제 실패", path);
+@@ -35 +35 @@
+-			bb_error_msg("'%s' is a directory", path);
++			bb_error_msg("'%s'은(는) 폴더입니다", path);
+@@ -42 +42 @@
+-			fprintf(stderr, "%s: descend into directory '%s'? ",
++			fprintf(stderr, "%s: '%s' 폴더 안을 확인할까요? (y/n) ",
+@@ -49,0 +50 @@
++			bb_simple_perror_msg(path);
+@@ -53 +54 @@
+-		while ((d = readdir(dp)) != NULL) {
++		for (;;) {
+@@ -54,0 +56,10 @@
++
++			errno = 0;
++			d = readdir(dp);
++			if (!d) {
++				if (errno) {
++					bb_simple_perror_msg(path);
++					status = -1;
++				}
++				break;
++			}
+@@ -63 +74,4 @@
+-		closedir(dp);
++		if (closedir(dp) < 0) {
++			bb_simple_perror_msg(path);
++			status = -1;
++		}
+@@ -66 +80 @@
+-			fprintf(stderr, "%s: remove directory '%s'? ",
++			fprintf(stderr, "%s: '%s' 폴더를 삭제할까요? (y/n) ",
+@@ -73 +87 @@
+-			bb_perror_msg("can't remove '%s'", path);
++			bb_perror_msg("'%s' 삭제 실패", path);
+@@ -78 +92 @@
+-			printf("removed directory: '%s'\n", path);
++			printf("폴더를 삭제했습니다: '%s'\n", path);
+@@ -91 +105 @@
+-		fprintf(stderr, "%s: remove '%s'? ", applet_name, path);
++		fprintf(stderr, "%s: '%s' 파일을 삭제할까요? (y/n) ", applet_name, path);
+@@ -97 +111 @@
+-		bb_perror_msg("can't remove '%s'", path);
++		bb_perror_msg("'%s' 삭제 실패", path);
+@@ -102 +116 @@
+-		printf("removed '%s'\n", path);
++		printf("'%s' 삭제 완료\n", path);
+--- a/coreutils/ln.c
++++ b/coreutils/ln.c
+@@ -62 +61,0 @@
+-	int (*link_func)(const char *, const char *);
+@@ -65,16 +64,5 @@
+-/*
+-	-s, --symbolic		make symbolic links instead of hard links
+-	-f, --force		remove existing destination files
+-	-n, --no-dereference	treat LINK_NAME as a normal file if it is a symbolic link to a directory
+-	-b			like --backup but does not accept an argument
+-	--backup[=CONTROL]	make a backup of each existing destination file
+-	-S, --suffix=SUFFIX	override the usual backup suffix
+-	-v, --verbose
+-	-T, --no-target-directory
+-	-d, -F, --directory	allow the superuser to attempt to hard link directories
+-	-i, --interactive	prompt whether to remove destinations
+-	-L, --logical		dereference TARGETs that are symbolic links
+-	-P, --physical		make hard links directly to symbolic links
+-	-r, --relative		create symbolic links relative to link location
+-	-t, --target-directory=DIRECTORY	specify the DIRECTORY in which to create the links
+- */
++	/* Reject unsupported modes before any backup or unlink. */
++	if (opts & LN_SYMLINK)
++		bb_simple_error_msg_and_die("심볼릭 링크는 지원하지 않습니다");
++	if (opts & (LN_FORCE | LN_BACKUP | LN_SUFFIX))
++		bb_simple_error_msg_and_die("기존 파일을 교체하는 링크는 지원하지 않습니다");
+@@ -86 +74 @@
+-		bb_simple_error_msg_and_die("-T accepts 2 args max");
++		bb_simple_error_msg_and_die("-T 옵션에는 인수를 두 개까지만 지정할 수 있습니다");
+@@ -110 +98 @@
+-				bb_error_msg_and_die("'%s' is a directory", src);
++				bb_error_msg_and_die("'%s'은(는) 폴더입니다", src);
+@@ -117,33 +105,5 @@
+-		if (!(opts & LN_SYMLINK) && stat(*argv, &statbuf)) {
+-			// coreutils: "ln dangling_symlink new_hardlink" works
+-			if (lstat(*argv, &statbuf) || !S_ISLNK(statbuf.st_mode)) {
+-				bb_simple_perror_msg(*argv);
+-				status = EXIT_FAILURE;
+-				free(src_name);
+-				continue;
+-			}
+-		}
+-
+-		if (opts & LN_BACKUP) {
+-			char *backup;
+-			backup = xasprintf("%s%s", src, suffix);
+-			if (rename(src, backup) < 0 && errno != ENOENT) {
+-				bb_simple_perror_msg(src);
+-				status = EXIT_FAILURE;
+-				free(backup);
+-				continue;
+-			}
+-			free(backup);
+-			/*
+-			 * When the source and dest are both hard links to the same
+-			 * inode, a rename may succeed even though nothing happened.
+-			 * Therefore, always unlink().
+-			 */
+-			unlink(src);
+-		} else if (opts & LN_FORCE) {
+-			unlink(src);
+-		}
+-
+-		link_func = link;
+-		if (opts & LN_SYMLINK) {
+-			link_func = symlink;
++		if (stat(*argv, &statbuf) < 0) {
++			bb_simple_perror_msg(*argv);
++			status = EXIT_FAILURE;
++			free(src_name);
++			continue;
+@@ -156 +116 @@
+-		if (link_func(*argv, src) != 0) {
++		if (link(*argv, src) != 0) {

@@ -48,6 +48,12 @@ unix64-sdk : unix64-sdk-x86_64 unix64-sdk-aarch64
 UNIX64_BIN_NAMES = init sh tools login mowkow
 UNIX64_TOOL_NAMES = ls cat wc sleep mkdir rmdir rm 목록 읽기 세기 대기 새폴더 폴더삭제 삭제
 UNIX64_LOGIN_NAMES = login su passwd id 로그인 사용자전환 비밀번호 사용자정보
+UNIX64_INIT_NAMES = init sh
+ifeq ($(UNIX64_BUSYBOX),1)
+UNIX64_INIT_NAMES = init
+UNIX64_LOGIN_NAMES := $(filter-out id 사용자정보,$(UNIX64_LOGIN_NAMES))
+UNIX64_TOOL_NAMES := $(filter-out ls 목록 cat 읽기 wc 세기 mkdir 새폴더 rm 삭제,$(UNIX64_TOOL_NAMES))
+endif
 UNIX64_BIN_FLAGS = $(UNIX64_FLAGS) -fno-tree-loop-distribute-patterns
 
 define UNIX64_BIN_RULES
@@ -68,13 +74,13 @@ $(eval $(call UNIX64_BIN_RULES,aarch64,A64_CC,-mgeneral-regs-only))
 unix64-bin : $(foreach a,x86_64 aarch64,$(UNIX64_BIN_NAMES:%=$(UNIX64_BUILD)/$(a)/bin/%.elf))
 
 # What the x86_64 image's ext2 root starts with, besides empty directories.
-ROOTFS64 = $(BUILD64_DIR)/rootfs$(if $(filter 1,$(UNIX64_NANO)),-nano)
+ROOTFS64 = $(BUILD64_DIR)/rootfs$(UNIX64_IMAGE_SUFFIX)
 # Modes go into the image, so they do not depend on the builder's umask. The
 # image builder gives /home/NAME to NAME.
-ROOTFS64_FILES = $(addprefix $(ROOTFS64)/bin/,init sh $(UNIX64_TOOL_NAMES) \
+ROOTFS64_FILES = $(addprefix $(ROOTFS64)/bin/,$(UNIX64_INIT_NAMES) $(UNIX64_TOOL_NAMES) \
 	$(UNIX64_LOGIN_NAMES)) $(addprefix $(ROOTFS64)/etc/,passwd group shadow \
 	hosts resolv.conf services)
-$(ROOTFS64)/bin/init $(ROOTFS64)/bin/sh : $(ROOTFS64)/bin/% : $(UNIX64_BUILD)/x86_64/bin/%.elf
+$(addprefix $(ROOTFS64)/bin/,$(UNIX64_INIT_NAMES)) : $(ROOTFS64)/bin/% : $(UNIX64_BUILD)/x86_64/bin/%.elf
 	install -D -m 0755 $< $@
 $(addprefix $(ROOTFS64)/bin/,$(UNIX64_TOOL_NAMES)) : $(UNIX64_BUILD)/x86_64/bin/tools.elf
 	install -D -m 0755 $< $@
@@ -124,6 +130,7 @@ test64-unix-libc-ahci : $(IMG64_FILE) unix64-sdk
 		$(if $(UNIX_LIBC_LOG64),--log "$(UNIX_LIBC_LOG64)")
 include 64bit/mk/unix_python.mk
 include 64bit/mk/unix_nano.mk
+include 64bit/mk/unix_busybox.mk
 
 MOWKOW64_LIB = $(ROOTFS64)/lib/mowkow
 MOWKOW64_MODULES = $(addprefix $(MOWKOW64_LIB)/,_compat.py _data.py _error.py _eval.py \

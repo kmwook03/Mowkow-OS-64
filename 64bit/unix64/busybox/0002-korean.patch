@@ -1,0 +1,59 @@
+--- a/include/libbb.h
++++ b/include/libbb.h
+@@ -2270,2 +2270,2 @@
+-#define bb_msg_read_error "read error"
+-#define bb_msg_write_error "write error"
++#define bb_msg_read_error "읽기 오류"
++#define bb_msg_write_error "쓰기 오류"
+--- a/libbb/messages.c
++++ b/libbb/messages.c
+@@ -17 +17 @@
+-const char bb_msg_memory_exhausted[] ALIGN1 = "out of memory";
++const char bb_msg_memory_exhausted[] ALIGN1 = "메모리가 부족합니다";
+@@ -25,2 +25,2 @@
+-const char bb_msg_standard_input[] ALIGN1 = "standard input";
+-const char bb_msg_standard_output[] ALIGN1 = "standard output";
++const char bb_msg_standard_input[] ALIGN1 = "표준 입력";
++const char bb_msg_standard_output[] ALIGN1 = "표준 출력";
+--- a/libbb/xatonum_template.c
++++ b/libbb/xatonum_template.c
+@@ -70 +70 @@
+-	bb_error_msg_and_die("number %s is not in %llu..%llu range",
++	bb_error_msg_and_die("숫자 %s이(가) %llu..%llu 범위를 벗어났습니다",
+@@ -74 +74 @@
+-	bb_error_msg_and_die("invalid number '%s'", numstr);
++	bb_error_msg_and_die("잘못된 숫자 '%s'", numstr);
+@@ -147 +147 @@
+-		bb_error_msg_and_die("number %s is not in %lld..%lld range",
++		bb_error_msg_and_die("숫자 %s이(가) %lld..%lld 범위를 벗어났습니다",
+--- a/libbb/xfuncs_printf.c
++++ b/libbb/xfuncs_printf.c
+@@ -138 +138 @@
+-		bb_perror_msg_and_die("can't open '%s'", path);
++		bb_perror_msg_and_die("'%s' 열기 실패", path);
+@@ -149 +149 @@
+-		bb_perror_msg_and_die("can't open '%s'", pathname);
++		bb_perror_msg_and_die("'%s' 열기 실패", pathname);
+@@ -167 +167 @@
+-		bb_perror_msg("can't open '%s'", pathname);
++		bb_perror_msg("'%s' 열기 실패", pathname);
+@@ -258 +258 @@
+-				size >= 0 ? "short write" : "write error"
++				size >= 0 ? "일부만 썼습니다" : "쓰기 오류"
+@@ -279 +279 @@
+-		bb_perror_msg_and_die("lseek(%"OFF_FMT"u, %d)", offset, whence);
++		bb_perror_msg_and_die("파일 위치 변경 실패(%"OFF_FMT"u, %d)", offset, whence);
+@@ -297 +297 @@
+-		bb_error_msg_and_die("%s: I/O error", fn);
++		bb_error_msg_and_die("%s: 입출력 오류", fn);
+@@ -452 +452 @@
+-		bb_perror_msg("can't open '%s'", path);
++		bb_perror_msg("'%s' 열기 실패", path);
+@@ -463 +463 @@
+-		bb_perror_msg_and_die("can't open '%s'", path);
++		bb_perror_msg_and_die("'%s' 열기 실패", path);
+--- a/coreutils/tail.c
++++ b/coreutils/tail.c
+@@ -193 +193 @@
+-		bb_simple_error_msg_and_die("no files");
++		bb_simple_error_msg_and_die("읽을 파일이 없습니다");

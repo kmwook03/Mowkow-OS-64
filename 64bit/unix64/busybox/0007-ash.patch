@@ -1,0 +1,465 @@
+--- a/shell/ash.c
++++ b/shell/ash.c
+@@ -119 +119 @@
+-//config:	are checked for mtime changes, and "you have mail"
++//config:	are checked for mtime changes, and "메일이 도착했습니다"
+@@ -171 +171 @@
+-//config:	even when there is a function with the same name.
++//config:	even when there은(는) 함수입니다 with the same name.
+@@ -391 +391 @@
+-#define msg_illnum "Illegal number: %s"
++#define msg_illnum "잘못된 숫자: %s"
+@@ -1424 +1424 @@
+-			fprintf(stderr, "line %d: ", errlinno);
++			fprintf(stderr, "%d행: ", errlinno);
+@@ -1478 +1478 @@
+-	ash_msg_and_raise_error("syntax error: %s", msg);
++	ash_msg_and_raise_error("문법 오류: %s", msg);
+@@ -2037 +2037 @@
+-			ash_msg_and_raise_error("illegal option -%c", c);
++			ash_msg_and_raise_error("잘못된 옵션 -%c", c);
+@@ -2045 +2045 @@
+-				ash_msg_and_raise_error("no arg for -%c option", c);
++				ash_msg_and_raise_error("-%c 옵션 인수가 없습니다", c);
+@@ -2311,9 +2310,0 @@
+-	/*
+-	 * PS1 depends on uid
+-	 */
+-#if ENABLE_FEATURE_EDITING && ENABLE_FEATURE_EDITING_FANCY_PROMPT
+-	vps1.var_text = "PS1=\\w \\$ ";
+-#else
+-	if (!geteuid())
+-		vps1.var_text = "PS1=# ";
+-#endif
+@@ -2428 +2419 @@
+-			ash_msg_and_raise_error("%.*s: is read only", strchrnul(n, '=') - n, n);
++			ash_msg_and_raise_error("%.*s: 읽기 전용입니다", strchrnul(n, '=') - n, n);
+@@ -2492 +2483 @@
+-		ash_msg_and_raise_error("%.*s: bad variable name", namelen, name);
++		ash_msg_and_raise_error("%.*s: 잘못된 변수 이름", namelen, name);
+@@ -2744,0 +2736,18 @@
++		if (strcmp(prompt, "$ ") == 0) {
++			/* putprompt retains the pointer until read_line_input. */
++			static char path[PATH_MAX + 4];
++			const char *home = lookupvar("HOME");
++			size_t len = home ? strlen(home) : 0;
++			const char *here = curdir;
++
++			while (len > 1 && home[len - 1] == '/')
++				len--;
++			if (len && !strncmp(here, home, len)
++			 && (!here[len] || here[len] == '/' || len == 1)) {
++				here += (len == 1 && here[1]) ? 0 : len;
++				snprintf(path, sizeof(path), "~%s $ ", here);
++			} else {
++				snprintf(path, sizeof(path), "%s $ ", here);
++			}
++			prompt = path;
++		}
+@@ -2976 +2985 @@
+-	ash_msg_and_raise_perror("can't cd to %s", dest);
++	ash_msg_and_raise_perror("%s 이동 실패", dest);
+@@ -3957 +3966 @@
+-	const char *err_msg = "%s: no such job";
++	const char *err_msg = "%s: 그런 작업이 없습니다";
+@@ -3977 +3986 @@
+-			err_msg = "No current job";
++			err_msg = "그런 작업이 없습니다.";
+@@ -3983 +3992 @@
+-			err_msg = "No previous job";
++			err_msg = "이전 작업이 없습니다.";
+@@ -4010 +4019 @@
+-			err_msg = "%s: ambiguous";
++			err_msg = "%s: 여러 작업이 일치합니다";
+@@ -4020 +4029 @@
+-	err_msg = "job %s not created under job control";
++	err_msg = "작업 제어 대상이 아닙니다: %s";
+@@ -4055 +4064 @@
+-		ash_msg_and_raise_perror("can't set tty process group");
++		ash_msg_and_raise_perror("터미널 프로세스 그룹 설정 실패");
+@@ -4100 +4109 @@
+-				ash_msg("can't access tty; job control turned off");
++				ash_msg("터미널을 열지 못해 작업 제어를 끕니다");
+@@ -4243 +4252 @@
+-	mode = (**argv == 'f') ? FORK_FG : FORK_BG;
++	mode = (**argv == 'f' || !strcmp(*argv, "앞으로")) ? FORK_FG : FORK_BG;
+@@ -4282 +4291,4 @@
+-		s = stpncpy(s, strsignal(st), 32);
++		if (WIFSTOPPED(status))
++			s = stpcpy(s, "멈춤");
++		else
++			s = stpncpy(s, strsignal(st), 32);
+@@ -4284 +4296 @@
+-			s = stpcpy(s, " (core dumped)");
++			s = stpcpy(s, " (코어 덤프)");
+@@ -4288 +4300 @@
+-		s += fmtstr(s, 16, (st ? "Done(%d)" : "Done"), st);
++		s += fmtstr(s, 16, (st ? "완료(%d)" : "완료"), st);
+@@ -4508,2 +4520,2 @@
+-		strcpy(s + col, "Running");
+-		col += sizeof("Running") - 1;
++		memcpy(s + col, "실행 중", sizeof("실행 중"));
++		col += sizeof("실행 중") - 1;
+@@ -4536 +4548 @@
+-				33 - col >= 0 ? 33 - col : 0, ' ',
++				col < 33 ? 33 - (int)unicode_strwidth(s) : 0, ' ',
+@@ -5256 +5268 @@
+-				ash_msg_and_raise_perror("can't open '%s'", bb_dev_null);
++				ash_msg_and_raise_perror("'%s' 열기 실패", bb_dev_null);
+@@ -5274 +5286,2 @@
+-	 && n->ncmd.args && strcmp(n->ncmd.args->narg.text, "jobs") == 0
++	 && n->ncmd.args && (!strcmp(n->ncmd.args->narg.text, "jobs")
++		|| !strcmp(n->ncmd.args->narg.text, "작업"))
+@@ -5341 +5354 @@
+-		ash_msg_and_raise_perror("can't fork");
++		ash_msg_and_raise_perror("프로세스 생성 실패");
+@@ -5450 +5463 @@
+-		out2str("You have stopped jobs.\n");
++		out2str("멈춘 작업이 있습니다.\n");
+@@ -5483 +5496 @@
+-		ash_msg_and_raise_perror("can't create pipe");
++		ash_msg_and_raise_perror("파이프 생성 실패");
+@@ -5590 +5603 @@
+-	ash_msg_and_raise_error("can't create %s: %s", fname, errmsg(errno, "nonexistent directory"));
++	ash_msg_and_raise_error("%s 생성 실패: %s", fname, errmsg(errno, "폴더가 없습니다"));
+@@ -5592 +5605 @@
+-	ash_msg_and_raise_error("can't open %s: %s", fname, errmsg(errno, "no such file"));
++	ash_msg_and_raise_error("%s 열기 실패: %s", fname, errmsg(errno, "그런 파일이 없습니다"));
+@@ -6514 +6526,0 @@
+-	struct passwd *pw;
+@@ -6543,2 +6555 @@
+-		pw = getpwnam(name);
+-		home = pw ? pw->pw_dir : NULL;
++		home = NULL;
+@@ -6613 +6624 @@
+-		ash_msg_and_raise_perror("can't create pipe");
++		ash_msg_and_raise_perror("파이프 생성 실패");
+@@ -7031 +7042 @@
+-	msg = "parameter not set";
++	msg = "매개변수 미설정";
+@@ -7035 +7046 @@
+-				tail = " or null";
++				tail = " 또는 빈 값";
+@@ -7483 +7494 @@
+-		raise_error_syntax("bad substitution");
++		raise_error_syntax("잘못된 치환");
+@@ -7519 +7530 @@
+-			raise_error_syntax("bad substitution");
++			raise_error_syntax("잘못된 치환");
+@@ -8379 +8390 @@
+-	ash_msg_and_raise(EXEND, "%s: %s", prog, errmsg(e, "not found"));
++	ash_msg_and_raise(EXEND, "%s: %s", prog, errmsg(e, "명령을 찾을 수 없습니다"));
+@@ -8680,4 +8691,4 @@
+-	"end of file",
+-	"newline",
+-	"redirection",
+-	"word",
++	"파일 끝",
++	"줄바꿈",
++	"방향 전환",
++	"단어",
+@@ -8748 +8759 @@
+-		out1str(describe_command_verbose ? " is a shell keyword" : command);
++		out1str(describe_command_verbose ? "은(는) 셸 키워드입니다" : command);
+@@ -8782 +8793 @@
+-			out1fmt(" is %s", p);
++			out1fmt(" 경로: %s", p);
+@@ -8792 +8803 @@
+-			out1str(" is a function"); /* bash says this */
++			out1str("은(는) 함수입니다"); /* bash says this */
+@@ -8800 +8811 @@
+-			out1fmt(" is a %sshell builtin",
++			out1fmt("은(는) %s내장 명령입니다",
+@@ -8802 +8813 @@
+-					"special " : nullstr
++					"특수 " : nullstr
+@@ -8811 +8822 @@
+-			out1str(": not found\n");
++			out1str(": 명령을 찾을 수 없습니다\n");
+@@ -9662 +9673 @@
+-					ash_msg_and_raise_error("redir error");
++					ash_msg_and_raise_error("방향 전환 오류");
+@@ -9667 +9678 @@
+-						ash_msg_and_raise_error("redir error");
++						ash_msg_and_raise_error("방향 전환 오류");
+@@ -9711 +9722 @@
+-				ash_msg_and_raise_perror("can't create pipe");
++				ash_msg_and_raise_perror("파이프 생성 실패");
+@@ -9773,7 +9784 @@
+-			/* note: ash and hush share this string */
+-			out1fmt("\n\n%s %s\n"
+-				IF_ASH_HELP("Enter 'help' for a list of built-in commands.\n")
+-				"\n",
+-				bb_banner,
+-				"built-in shell (ash)"
+-			);
++			out1str("머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n");
+@@ -10048 +10053 @@
+-		ash_msg_and_raise_error("not in a function");
++		ash_msg_and_raise_error("함수 밖입니다");
+@@ -10290,0 +10296,13 @@
++	static const char *const names[][2] = {
++		{"이동", "cd"}, {"위치", "pwd"}, {"출력", "echo"}, {"작업", "jobs"},
++		{"앞으로", "fg"}, {"뒤로", "bg"}, {"도움말", "help"}, {"종료", "exit"},
++		{"서식출력", "printf"}, {"검사", "test"}, {"입력", "read"}, {"기다리기", "wait"},
++		{"신호", "kill"}, {"실행", "exec"}, {"권한마스크", "umask"}, {"종류", "type"},
++	};
++
++	for (unsigned i = 0; i < ARRAY_SIZE(names); i++) {
++		if (!strcmp(name, names[i][0])) {
++			name = names[i][1];
++			break;
++		}
++	}
+@@ -10920 +10938 @@
+-					out2str("sh: turning off NDELAY mode\n");
++					out2str("sh: 비차단 모드를 끕니다\n");
+@@ -11257 +11275 @@
+-		ash_msg_and_raise_perror("can't open '%s'", fname);
++		ash_msg_and_raise_perror("'%s' 열기 실패", fname);
+@@ -11339 +11357 @@
+-			out2str("you have mail\n");
++			out2str("메일이 도착했습니다\n");
+@@ -11420 +11438 @@
+-		ash_msg("illegal option %co %s", val ? '-' : '+', name);
++		ash_msg("잘못된 옵션 %co %s", val ? '-' : '+', name);
+@@ -11427 +11445 @@
+-			out1fmt("%-16s%s\n", optnames(i), optlist[i] ? "on" : "off");
++			out1fmt("%-16s%s\n", optnames(i), optlist[i] ? "켜짐" : "꺼짐");
+@@ -11445 +11463 @@
+-	ash_msg_and_raise_error("illegal option %c%c", val ? '-' : '+', flag);
++	ash_msg_and_raise_error("잘못된 옵션 %c%c", val ? '-' : '+', flag);
+@@ -11714 +11732 @@
+-				fprintf(stderr, "Illegal option -%c\n", c);
++				fprintf(stderr, "잘못된 옵션 -%c\n", c);
+@@ -11736 +11754 @@
+-				fprintf(stderr, "No arg for -%c option\n", c);
++				fprintf(stderr, "-%c 옵션 인수가 없습니다\n", c);
+@@ -11774 +11792 @@
+-		ash_msg_and_raise_error("usage: getopts optstring var [arg]");
++		ash_msg_and_raise_error("사용법: getopts 옵션 변수 [인수]");
+@@ -11830 +11848 @@
+-	char msg[64];
++	char msg[128];
+@@ -11834,3 +11852,3 @@
+-	l = sprintf(msg, "unexpected %s", tokname(buf, lasttoken));
+-	if (token >= 0)
+-		sprintf(msg + l, " (expecting %s)", tokname(buf, token));
++	l = snprintf(msg, sizeof(msg), "예상하지 못한 %s", tokname(buf, lasttoken));
++	if (token >= 0 && (unsigned)l < sizeof(msg))
++		snprintf(msg + l, sizeof(msg) - l, " (필요한 항목: %s)", tokname(buf, token));
+@@ -12026 +12044 @@
+-			raise_error_syntax("bad fd number");
++			raise_error_syntax("잘못된 파일 번호");
+@@ -12272 +12290 @@
+-			raise_error_syntax("bad for loop variable");
++			raise_error_syntax("잘못된 반복 변수");
+@@ -12695 +12713 @@
+-		raise_error_syntax("missing '))'");
++		raise_error_syntax("'))'이 없습니다");
+@@ -12698 +12716 @@
+-		raise_error_syntax("unterminated quoted string");
++		raise_error_syntax("따옴표가 닫히지 않았습니다");
+@@ -12701 +12719 @@
+-		raise_error_syntax("missing '}'");
++		raise_error_syntax("'}'가 없습니다");
+@@ -13530 +13548 @@
+-	 *	command eval "a=b"  # throws "is read only" error
++	 *	command eval "a=b"  # throws "읽기 전용입니다" error
+@@ -13635 +13653 @@
+-				out2str("\nUse \"exit\" to leave shell.\n");
++				out2str("\n셸을 나가려면 종료를 입력하세요.\n");
+@@ -13690 +13708 @@
+-	ash_msg_and_raise_error("%s: not found", basename);
++	ash_msg_and_raise_error("%s: 명령을 찾을 수 없습니다", basename);
+@@ -13936 +13954 @@
+-				ash_msg_and_raise_error("%s not defined in %s", name, fullname);
++				ash_msg_and_raise_error("%s 정의가 없습니다: %s", name, fullname);
+@@ -13970 +13988 @@
+-		ash_msg("%s: %s", name, errmsg(e, "not found"));
++		ash_msg("%s: %s", name, errmsg(e, "명령을 찾을 수 없습니다"));
+@@ -14045 +14063 @@
+-			ash_msg("%s: invalid signal specification", *ap);
++			ash_msg("%s: 잘못된 신호", *ap);
+@@ -14081 +14099 @@
+-		"Built-in commands:\n"
++		"이동 위치 출력 작업 앞으로 뒤로 도움말 종료 실행 입력 서식출력 검사\n신호 기다리기 권한마스크 종류\n내장 명령:\n"
+@@ -14217,7 +14234,0 @@
+-static const unsigned char timescmd_str[] ALIGN1 = {
+-	' ',  offsetof(struct tms, tms_utime),
+-	'\n', offsetof(struct tms, tms_stime),
+-	' ',  offsetof(struct tms, tms_cutime),
+-	'\n', offsetof(struct tms, tms_cstime),
+-	0
+-};
+@@ -14227,22 +14238,2 @@
+-	unsigned clk_tck;
+-	const unsigned char *p;
+-	struct tms buf;
+-
+-	clk_tck = bb_clk_tck();
+-
+-	times(&buf);
+-	p = timescmd_str;
+-	do {
+-		unsigned sec, frac;
+-		unsigned long t;
+-		t = *(clock_t *)(((char *) &buf) + p[1]);
+-		sec = t / clk_tck;
+-		frac = t % clk_tck;
+-		out1fmt("%um%u.%03us%c",
+-			sec / 60, sec % 60,
+-			(frac * 1000) / clk_tck,
+-			p[0]);
+-		p += 2;
+-	} while (*p);
+-
+-	return 0;
++	ash_msg("프로세스 실행 시간 조회는 지원하지 않습니다");
++	return 1;
+@@ -14265 +14256 @@
+-		ash_msg_and_raise_error("expression expected");
++		ash_msg_and_raise_error("식이 필요합니다");
+@@ -14328 +14319 @@
+-		bb_simple_error_msg("read: need variable name");
++		bb_simple_error_msg("입력할 변수 이름이 필요합니다");
+@@ -14406 +14397 @@
+-			ash_msg_and_raise_error("illegal mode: %s", modestr);
++			ash_msg_and_raise_error("잘못된 권한: %s", modestr);
+@@ -14418 +14409,3 @@
+-	return shell_builtin_ulimit(argv);
++	(void)argv;
++	ash_msg("자원 제한 설정은 지원하지 않습니다");
++	return 1;
+--- a/shell/math.c
++++ b/shell/math.c
+@@ -295 +295 @@
+-				math_state->errmsg = "expression recursion loop detected";
++				math_state->errmsg = "수식의 순환 참조";
+@@ -342 +342 @@
+-			return "malformed ?: operator";
++			return "잘못된 ?: 연산자";
+@@ -350 +350 @@
+-		return "malformed ?: operator";
++		return "잘못된 ?: 연산자";
+@@ -423 +423 @@
+-				return "exponent less than 0";
++				return "음수 지수";
+@@ -444 +444 @@
+-				return "divide by zero";
++				return "0으로 나눌 수 없습니다";
+@@ -501 +501 @@
+-	return "arithmetic syntax error";
++	return "수식 문법 오류";
+@@ -945 +945 @@
+-						errmsg = "malformed ?: operator";
++						errmsg = "잘못된 ?: 연산자";
+@@ -1000 +1000 @@
+-	errmsg = "arithmetic syntax error";
++	errmsg = "수식 문법 오류";
+--- a/shell/shell_common.c
++++ b/shell/shell_common.c
+@@ -81 +81 @@
+-			bb_error_msg("read: '%s': bad variable name", *pp);
++			bb_error_msg("read: '%s': 잘못된 변수 이름", *pp);
+@@ -91 +91 @@
+-			return "invalid count";
++			return "잘못된 개수";
+@@ -99 +99 @@
+-			return "invalid timeout";
++			return "잘못된 제한 시간";
+@@ -117 +117 @@
+-				return "invalid timeout";
++				return "잘못된 제한 시간";
+@@ -123 +123 @@
+-					return "invalid timeout";
++					return "잘못된 제한 시간";
+@@ -135 +135 @@
+-			return "invalid file descriptor";
++			return "잘못된 파일 번호";
+--- a/coreutils/test.c
++++ b/coreutils/test.c
+@@ -488 +488 @@
+-		syntax(s, "out of range");
++		syntax(s, "범위를 벗어났습니다");
+@@ -491 +491 @@
+-		syntax(s, "bad number");
++		syntax(s, "잘못된 숫자");
+@@ -569 +569 @@
+-		syntax(args[-1], "argument expected");
++		syntax(args[-1], "인수가 필요합니다");
+@@ -845 +845 @@
+-		syntax(NULL, "argument expected");
++		syntax(NULL, "인수가 필요합니다");
+@@ -850 +850 @@
+-			syntax(NULL, "closing paren expected");
++			syntax(NULL, "닫는 괄호가 필요합니다");
+@@ -872 +872 @@
+-//			syntax(args0_op->op_text, "argument expected");
++//			syntax(args0_op->op_text, "인수가 필요합니다");
+@@ -909 +909 @@
+-				bb_simple_error_msg("missing ]");
++				bb_simple_error_msg("빠진 문자: ]");
+@@ -914 +914 @@
+-				bb_simple_error_msg("missing ]]");
++				bb_simple_error_msg("빠진 문자: ]]");
+@@ -1022 +1022 @@
+-		bb_error_msg("%s: unknown operand", *args);
++		bb_error_msg("%s: 알 수 없는 피연산자", *args);
+--- a/coreutils/printf.c
++++ b/coreutils/printf.c
+@@ -66 +66 @@
+- *  bash: printf: XXX: invalid number
++ *  bash: printf: XXX: 잘못된 숫자
+@@ -68 +68 @@
+- *  bash: printf: 123XXX: invalid number
++ *  bash: printf: 123XXX: 잘못된 숫자
+@@ -90 +90 @@
+-		bb_error_msg("invalid number '%s'", arg);
++		bb_error_msg("잘못된 숫자 '%s'", arg);
+@@ -282 +282 @@
+-		bb_error_msg("invalid number '%s'", str);
++		bb_error_msg("잘못된 숫자 '%s'", str);
+@@ -360 +360 @@
+-					bb_error_msg("%s: invalid format", direc_start);
++					bb_error_msg("%s: 잘못된 형식", direc_start);
+--- a/procps/kill.c
++++ b/procps/kill.c
+@@ -152 +152 @@
+-					bb_error_msg("unknown signal '%s'", arg);
++					bb_error_msg("알 수 없는 신호 '%s'", arg);
+@@ -164 +164 @@
+-					bb_error_msg("unknown signal '%s'", arg);
++					bb_error_msg("알 수 없는 신호 '%s'", arg);
+@@ -201 +201 @@
+-		bb_error_msg("bad signal name '%s'", arg);
++		bb_error_msg("잘못된 신호 이름 '%s'", arg);
+@@ -241 +241 @@
+-					bb_error_msg("bad option '%s'", arg);
++					bb_error_msg("잘못된 옵션 '%s'", arg);
+@@ -250 +250 @@
+-					bb_error_msg("invalid number '%s'", arg);
++					bb_error_msg("잘못된 숫자 '%s'", arg);
+@@ -271 +271 @@
+-		bb_simple_error_msg("you need to specify whom to kill");
++		bb_simple_error_msg("신호를 보낼 대상을 지정하세요");
+@@ -295 +295 @@
+-						bb_perror_msg("can't kill pid %d", (int)*pl);
++						bb_perror_msg("프로세스 %d 신호 전송 실패", (int)*pl);
+@@ -320 +320 @@
+-				bb_error_msg("invalid number '%s'", arg);
++				bb_error_msg("잘못된 숫자 '%s'", arg);
+@@ -325 +325 @@
+-				bb_perror_msg("can't kill pid %d", (int)pid);
++				bb_perror_msg("프로세스 %d 신호 전송 실패", (int)pid);
+@@ -333 +333 @@
+-			bb_error_msg("invalid number '%s'", arg);
++			bb_error_msg("잘못된 숫자 '%s'", arg);
+@@ -336 +336 @@
+-			bb_perror_msg("can't kill pid %d", (int)pid);
++			bb_perror_msg("프로세스 %d 신호 전송 실패", (int)pid);
+--- a/libbb/messages.c
++++ b/libbb/messages.c
+@@ -23 +23 @@
+-const char bb_msg_requires_arg[] ALIGN1 = "%s requires an argument";
++const char bb_msg_requires_arg[] ALIGN1 = "%s 인수가 필요합니다";
