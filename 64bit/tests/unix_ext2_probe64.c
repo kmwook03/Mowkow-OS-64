@@ -65,6 +65,66 @@ static void stat_all64(void)
 	}
 }
 
+static int same64(const char *a, const char *b)
+{
+	while (*a && *a == *b) { a++; b++; }
+	return *a == *b;
+}
+
+static int64_t next64(int64_t fd, struct UNIX_DIRENT64 *entry)
+{
+	return call64(UNIX64_SYS_READDIR, (uintptr_t) fd, (uintptr_t) entry, 0, 0);
+}
+
+static void directory64(const char *path, const char *name, uint32_t type)
+{
+	struct UNIX_DIRENT64 entry;
+	struct UNIX_STAT64 info;
+	int64_t fd = open64(path, UNIX64_OPEN_DIRECTORY);
+	int64_t copy, pid, result;
+	int32_t status;
+	int found = 0;
+
+	EXPECT64(fd >= 3, 1);
+	EXPECT64(call64(UNIX64_SYS_FSTAT, fd, (uintptr_t) &info, 0, 0), 0);
+	EXPECT64(info.mode & UNIX64_S_IFMT, UNIX64_S_IFDIR);
+	EXPECT64(call64(UNIX64_SYS_READ, fd, (uintptr_t) block64, 1, 0), -21);
+	EXPECT64(next64(fd, NULL), -14);
+	EXPECT64(next64(fd, &entry), 1);
+	EXPECT64(same64(entry.name, "."), 1);
+	EXPECT64(entry.inode, (int64_t) info.inode);
+	copy = call64(UNIX64_SYS_FCNTL, fd, UNIX64_F_DUPFD, 0, 0);
+	EXPECT64(copy > fd, 1);
+	pid = call64(UNIX64_SYS_FORK, 0, 0, 0, 0);
+	EXPECT64(pid >= 0, 1);
+	if (pid == 0) {
+		EXPECT64(next64(copy, &entry), 1);
+		EXPECT64(same64(entry.name, ".."), 1);
+		stop64(0);
+	}
+	EXPECT64(call64(UNIX64_SYS_WAITPID, pid, (uintptr_t) &status, 0, 0), pid);
+	EXPECT64(status, 0);
+	EXPECT64(close64(fd), 0);
+	EXPECT64(next64(fd, &entry), -9);
+	for (int i = 0; i < 128; i++) {
+		result = next64(copy, &entry);
+		if (result == 0) { break; }
+		EXPECT64(result, 1);
+		EXPECT64(same64(entry.name, ".") || same64(entry.name, ".."), 0);
+		EXPECT64(entry.reserved, 0);
+		if (same64(entry.name, name)) {
+			EXPECT64(entry.type, type);
+			found++;
+		}
+	}
+	EXPECT64(found, 1);
+	EXPECT64(next64(copy, &entry), 0);
+	EXPECT64(call64(UNIX64_SYS_SEEK, copy, 0, 0, 0), 0);
+	EXPECT64(next64(copy, &entry), 1);
+	EXPECT64(same64(entry.name, "."), 1);
+	EXPECT64(close64(copy), 0);
+}
+
 static void write_tree64(void)
 {
 	int64_t fd;
@@ -201,6 +261,16 @@ void exec_probe_entry64(uintptr_t argument, char **legacy_argv)
 	switch (mode[0]) {
 	case 'c': /* create */
 		write_tree64();
+		EXPECT64(open64("/keep/big", UNIX64_OPEN_DIRECTORY), -20);
+		EXPECT64(open64("/keep", UNIX64_OPEN_DIRECTORY | UNIX64_OPEN_RDWR), -21);
+		fd = open64("/keep/big", 0);
+		EXPECT64(next64(fd, NULL), -20);
+		EXPECT64(close64(fd), 0);
+		create64("/tmp/임시", "", 0);
+		directory64("/tmp", "임시", UNIX64_S_IFREG);
+		directory64("/dev", "pts", UNIX64_S_IFDIR);
+		directory64("/boot", "ioprobe", UNIX64_S_IFREG);
+		directory64("/keep", "한글 이름.txt", UNIX64_S_IFREG);
 		break;
 	case 'v': /* verify a read-write volume */
 		verify_tree64(0);

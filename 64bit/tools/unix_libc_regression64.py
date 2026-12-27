@@ -192,7 +192,8 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str, part: str) ->
         files = mkfat32_64.verify_ext2(image, "not clean", ("/hello.txt",) + names + folders)
         expected = b"ext2-out\n" + bytes(5000 - 9) + b"!"
         if (files["/hello.txt"] != b"HEllo\n" or any(files[name] != expected for name in names)
-                or any(len(files[folder]) != 4096 or b".." not in files[folder]
+                or any(len(files[folder]) != (8192 if folder.endswith("-0") else 4096)
+                       or b".." not in files[folder]
                        for folder in folders)):
             raise AssertionError(f"ext2 contents after the probe: {files!r}")
         print("mlibc startup, constructors, auxv, alloc, stdio, files, futex timeout, "

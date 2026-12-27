@@ -68,6 +68,8 @@ struct EXT2_PLACE64 {
 	uint32_t previous;
 };
 
+static int ext2_readdir64(struct VFS_NODE64 *dir, uint64_t pos,
+	struct UNIX_DIRENT64 *entry);
 static int ext2_lookup64(struct VFS_NODE64 *dir, const char *name,
 	struct VFS_NODE64 **out);
 static int ext2_stat64(struct VFS_NODE64 *node, struct FILE_INFO64 *info);
@@ -82,6 +84,7 @@ static int ext2_link64(struct VFS_NODE64 *node, struct VFS_NODE64 *dir, const ch
 static int ext2_rename64(struct VFS_NODE64 *dir, const char *name, struct VFS_NODE64 *to,
 	const char *target);
 static const struct VFS_NODE_OPS64 ext2_ops64 = {
+	.readdir = ext2_readdir64,
 	.lookup = ext2_lookup64,
 	.stat = ext2_stat64,
 	.open = ext2_open64,
@@ -702,6 +705,7 @@ static int truncate_locked64(struct EXT2_INODE64 *inode, uint64_t size)
 static int record_valid64(const uint8_t *block, uint32_t offset)
 {
 	const uint8_t *record = block + offset;
+	if (offset > EXT2_BLOCK64 - 8) { return 0; }
 	uint16_t span = le16(record + 4);
 
 	/* name_len + 8 <= span also keeps every step at least 8 bytes. */
@@ -711,13 +715,14 @@ static int record_valid64(const uint8_t *block, uint32_t offset)
 
 static int dot64(const uint8_t *record)
 {
-	return record[8] == '.' && (record[6] == 1 || (record[6] == 2 && record[9] == '.'));
+	return (record[6] == 1 || (record[6] == 2 && record[9] == '.')) && record[8] == '.';
 }
 
 /* Find `name` in directory inode `dir`, or with NULL any entry but "." and
  * "..". place->ino is 0 when there is none. Caller holds the mutex.
  */
-static int find_entry64(uint32_t dir, const char *name, struct EXT2_PLACE64 *place)
+static int find_after64(uint32_t dir, const char *name, struct EXT2_PLACE64 *place,
+	uint32_t start, uint32_t *next)
 {
 	struct EXT2_INODE64 inode;
 	size_t length = name != NULL ? strlen(name) : 0;
@@ -725,7 +730,10 @@ static int find_entry64(uint32_t dir, const char *name, struct EXT2_PLACE64 *pla
 
 	if (status != 0) { return status; }
 	place->ino = 0;
-	for (uint32_t index = 0; index < inode.size / EXT2_BLOCK64; index++) {
+	/* Unlink can merge records across the cursor. Revalidate from the
+	 * beginning of its block, even for a position returned by seek.
+	 */
+	for (uint32_t index = start / EXT2_BLOCK64; index < inode.size / EXT2_BLOCK64; index++) {
 		uint32_t block, previous = 0;
 
 		status = map_block64(&inode, index, &block);
@@ -736,8 +744,11 @@ static int find_entry64(uint32_t dir, const char *name, struct EXT2_PLACE64 *pla
 			const uint8_t *record = ext2_data64 + offset;
 
 			if (!record_valid64(ext2_data64, offset)) { return -5; }
-			if (le32(record) != 0 && (name != NULL ? record[6] == length &&
+			uint32_t position = index * EXT2_BLOCK64 + offset;
+
+			if (position >= start && le32(record) != 0 && (name != NULL ? record[6] == length &&
 				memcmp(record + 8, name, length) == 0 : !dot64(record))) {
+				if (next != NULL) { *next = position + le16(record + 4); }
 				*place = (struct EXT2_PLACE64) {le32(record), block, offset, previous};
 				return 0;
 			}
@@ -745,6 +756,11 @@ static int find_entry64(uint32_t dir, const char *name, struct EXT2_PLACE64 *pla
 		}
 	}
 	return 0;
+}
+
+static int find_entry64(uint32_t dir, const char *name, struct EXT2_PLACE64 *place)
+{
+	return find_after64(dir, name, place, 0, NULL);
 }
 
 /* Directory entry file type, when the FILETYPE feature stores one; without
@@ -1005,6 +1021,36 @@ static int lookup_locked64(struct VFS_NODE64 *dir, const char *name, struct EXT2
 	if (status == 0 && place.ino == 0) { status = -2; }
 	if (status == 0) { status = read_inode64(place.ino, &inode); }
 	if (status == 0 && (*out = node_for64(place.ino, inode.attr.mode)) == NULL) { status = -23; }
+	return status;
+}
+
+static int ext2_readdir64(struct VFS_NODE64 *dir, uint64_t pos,
+	struct UNIX_DIRENT64 *entry)
+{
+	struct EXT2_PLACE64 place;
+	struct EXT2_INODE64 inode;
+	uint32_t next;
+	int status;
+
+	if (pos >= EXT2_FILE_MAX64) { return 0; }
+	if (lock64() != 0) { return -5; }
+	status = find_after64(((struct EXT2_NODE64 *) dir)->ino, NULL, &place, (uint32_t) pos, &next);
+	if (status == 0 && place.ino != 0) {
+		const uint8_t *record = ext2_data64 + place.offset;
+		size_t length = record[6];
+
+		memcpy(entry->name, record + 8, length);
+		entry->name[length] = '\0';
+		if (length == 0 || strlen(entry->name) != length) { status = -5; }
+		else { status = read_inode64(place.ino, &inode); }
+		if (status == 0) {
+			entry->type = inode.attr.mode & UNIX64_S_IFMT;
+			entry->inode = EXT2_IDENTITY64 | place.ino;
+			entry->next = next;
+			status = 1;
+		}
+	}
+	(void) mutex64_unlock(&ext2_mutex64);
 	return status;
 }
 

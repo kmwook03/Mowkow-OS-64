@@ -448,15 +448,15 @@ int main(int argc, char **argv, char **envp)
 		complain(program, "/etc", error);
 		return 1;
 	}
-	if (equal(program, "id")) { return show_ids(&self); }
+	if (named_as(program, "id", "사용자정보")) { return show_ids(&self); }
 	if (argc > 2) { return fail("사용자는 하나만 적습니다"); }
 	if (self.uid[UNIX64_ID_EFFECTIVE] != 0) {
 		return fail("root만 할 수 있습니다. exit로 나가 다시 로그인하십시오");
 	}
-	if (equal(program, "login")) { return log_in(name); }
+	if (named_as(program, "login", "로그인")) { return log_in(name); }
 	if (name == NULL ? !find_user(NULL, 0, &user) : !find_user(name, 0, &user)) {
 		return fail("그런 사용자가 없습니다");
 	}
-	return equal(program, "su") ? start_shell(&user) :
-		equal(program, "passwd") ? set_password(user.name) : fail("잘못된 이름으로 실행했습니다");
+	return named_as(program, "su", "사용자전환") ? start_shell(&user) :
+		named_as(program, "passwd", "비밀번호") ? set_password(user.name) : fail("잘못된 이름으로 실행했습니다");
 }

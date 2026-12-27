@@ -1,4 +1,5 @@
 /* Real mlibc fixture: no replacement entry, allocator, stdio, TLS or errno. */
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -771,6 +772,71 @@ static void fork_probe64(void)
 	printf("libc %d: FORK PASS\n", identifier);
 }
 
+static void directories64(const char *path)
+{
+	struct dirent *entry, **list;
+	struct stat info;
+	char child[320];
+	DIR *dir;
+	int fd;
+	long position;
+
+	REQUIRE(opendir("/hello.txt") == NULL && errno == ENOTDIR);
+	REQUIRE(opendir("/missing") == NULL && errno == ENOENT);
+	fd = open("/hello.txt", O_RDONLY);
+	REQUIRE(fd >= 0 && fdopendir(fd) == NULL && errno == ENOTDIR && close(fd) == 0);
+	REQUIRE(snprintf(child, sizeof(child), "%s/", path) > 0);
+	size_t prefix = strlen(child);
+
+	/* Enough maximum-length names for a second directory block. */
+	for (int i = 0; i < 18; i++) {
+		memcpy(child + prefix, "한글", 6);
+		memset(child + prefix + 6, 'a' + i, 249);
+		child[prefix + 255] = 0;
+		REQUIRE(close(open(child, O_WRONLY | O_CREAT | O_EXCL, 0600)) == 0);
+	}
+	dir = opendir(path);
+	REQUIRE(dir && fcntl(dirfd(dir), F_GETFD) == FD_CLOEXEC);
+	REQUIRE(fstat(dirfd(dir), &info) == 0 && S_ISDIR(info.st_mode));
+	entry = readdir(dir);
+	REQUIRE(entry && !strcmp(entry->d_name, ".") && entry->d_ino == info.st_ino);
+	position = telldir(dir);
+	REQUIRE(position == entry->d_off && position > 0);
+	entry = readdir(dir);
+	REQUIRE(entry && !strcmp(entry->d_name, "..") && entry->d_type == DT_DIR);
+	unsigned int seen = 0;
+
+	while ((entry = readdir(dir)) != NULL) {
+		REQUIRE(entry->d_type == DT_REG && strlen(entry->d_name) == 255);
+		REQUIRE(!memcmp(entry->d_name, "한글", 6));
+		unsigned int index = (unsigned int) (entry->d_name[6] - 'a');
+
+		REQUIRE(index < 18 && !(seen & (1U << index)));
+		seen |= 1U << index;
+		memcpy(child + prefix, entry->d_name, 256);
+		REQUIRE(stat(child, &info) == 0 && entry->d_ino == info.st_ino);
+	}
+	REQUIRE(seen == (1U << 18) - 1);
+	errno = EDOM;
+	REQUIRE(readdir(dir) == NULL && errno == EDOM);
+	seekdir(dir, position);
+	entry = readdir(dir);
+	REQUIRE(entry && !strcmp(entry->d_name, ".."));
+	rewinddir(dir);
+	entry = readdir(dir);
+	REQUIRE(entry && !strcmp(entry->d_name, ".") && closedir(dir) == 0);
+	fd = open(path, O_RDONLY | O_DIRECTORY);
+	REQUIRE(fd >= 0 && (dir = fdopendir(fd)) && dirfd(dir) == fd);
+	REQUIRE(fcntl(fd, F_GETFD) == FD_CLOEXEC && fchdir(fd) == -1 && errno == ENOTSUP);
+	REQUIRE(close(fd) == 0 && readdir(dir) == NULL && errno == EBADF);
+	REQUIRE(closedir(dir) == -1 && errno == EBADF);
+	for (int i = 0; i < 36; i++) {
+		REQUIRE(scandir("/dev", &list, NULL, NULL) == 7);
+		for (int j = 0; j < 7; j++) { free(list[j]); }
+		free(list);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	char buffer[32];
@@ -1050,6 +1116,7 @@ int main(int argc, char **argv)
 	REQUIRE(snprintf(target, sizeof(target), "/dir/D%d-%d", identifier, round) > 0);
 	REQUIRE(rename(name, target) == 0 && stat(name, &other) == -1 && errno == ENOENT);
 	REQUIRE(stat(target, &other) == 0 && S_ISDIR(other.st_mode));
+	if (round == 0) { directories64(target); }
 	REQUIRE(rmdir("/dir") == -1 && errno == ENOTEMPTY);
 	/* A mounted-on directory is busy, whatever its own filesystem allows. */
 	REQUIRE(rmdir("/boot") == -1 && errno == EBUSY);

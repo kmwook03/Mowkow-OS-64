@@ -29,6 +29,7 @@ static int64_t unix_io64(struct PROCESS64_FILE *file,
 	void *snapshot;
 	int64_t result;
 
+	if (!writing && file->shared->ops->readdir != NULL) { return -21; }
 	result = process_file_check64(file, writing);
 	if (result != 0) { return result; }
 	if (size > INT64_MAX || (offset != NULL && *offset < 0)) { return -22; }
@@ -306,7 +307,7 @@ static int64_t unix_open64(struct PROCESS64 *process, const char *path, uint64_t
 	int fd;
 	const uint64_t known = UNIX64_OPEN_CLOEXEC | UNIX64_OPEN_WRONLY | UNIX64_OPEN_RDWR |
 		UNIX64_OPEN_CREAT | UNIX64_OPEN_TRUNC | UNIX64_OPEN_APPEND | UNIX64_OPEN_EXCL |
-		UNIX64_OPEN_MODE;
+		UNIX64_OPEN_MODE | UNIX64_OPEN_DIRECTORY;
 	const uint64_t writing = flags & (UNIX64_OPEN_WRONLY | UNIX64_OPEN_RDWR);
 	unsigned int backend = 0;
 	unsigned int mode;
@@ -314,6 +315,10 @@ static int64_t unix_open64(struct PROCESS64 *process, const char *path, uint64_t
 	if ((flags & ~known) || writing == (UNIX64_OPEN_WRONLY | UNIX64_OPEN_RDWR) ||
 		(!writing && (flags & (UNIX64_OPEN_CREAT | UNIX64_OPEN_TRUNC))) ||
 		((flags & UNIX64_OPEN_EXCL) && !(flags & UNIX64_OPEN_CREAT))) { return -22; }
+	if (flags & UNIX64_OPEN_DIRECTORY) {
+		if (writing) { return -21; }
+		backend |= FD64_OPEN_DIRECTORY64;
+	}
 	mode = writing == UNIX64_OPEN_WRONLY ? PROCESS_FILE_WRITE64 :
 		(writing ? PROCESS_FILE_READ64 | PROCESS_FILE_WRITE64 : PROCESS_FILE_READ64);
 	if (flags & UNIX64_OPEN_APPEND) { mode |= PROCESS_FILE_APPEND64; }
@@ -464,6 +469,28 @@ static int64_t unix_anon64(struct PROCESS_IMAGE64 *memory,
 	return -12;
 }
 
+static int unix_readdir64(struct UNIX_FILE64 *file, void *output)
+{
+	struct USER_ACCESS64 access = {0};
+	struct UNIX_DIRENT64 entry = {0};
+	int status;
+
+	if (file->ops->readdir == NULL) { return -20; }
+	status = user_access_begin64(&access, output, sizeof(entry), USER_WRITE64);
+	if (status != 0) { return status; }
+	status = mutex64_lock(&file->mutex);
+	if (status == 0) {
+		status = file->ops->readdir(file, &entry);
+		if (status == 1) {
+			if (copy_to_user_access64(&access, &entry, sizeof(entry)) != 0) { status = -14; }
+			else { file->offset = entry.next; }
+		}
+		(void) mutex64_unlock(&file->mutex);
+	}
+	user_access_end64(&access);
+	return status;
+}
+
 /* Calls that sleep on an open file. */
 static int64_t file_call64(struct PROCESS64 *process, struct PROCESS64_FILE *file,
 	uint64_t number, uint64_t a1, uint64_t a2, uint64_t a3)
@@ -471,6 +498,7 @@ static int64_t file_call64(struct PROCESS64 *process, struct PROCESS64_FILE *fil
 	int64_t offset = (int64_t) a3;
 
 	switch (number) {
+	case UNIX64_SYS_READDIR: return unix_readdir64(file->shared, (void *) a1);
 	case UNIX64_SYS_READ: return unix_io64(file, (void *) a1, a2, 0, NULL);
 	case UNIX64_SYS_WRITE: return unix_io64(file, (void *) a1, a2, 1, NULL);
 	case UNIX64_SYS_PREAD: return unix_io64(file, (void *) a1, a2, 0, &offset);
@@ -520,6 +548,7 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_WAITPID: return process64_wait_user64((int64_t) a0, (void *) a1, a2);
 	case UNIX64_SYS_THREAD_ID: return process64_current_thread()->tid;
 	case UNIX64_SYS_THREAD_KILL: return signal64_kill_thread((int64_t) a0, a1);
+	case UNIX64_SYS_READDIR:
 	case UNIX64_SYS_READ: case UNIX64_SYS_WRITE: case UNIX64_SYS_PREAD:
 	case UNIX64_SYS_PWRITE: case UNIX64_SYS_FSTAT: case UNIX64_SYS_ISATTY:
 	case UNIX64_SYS_TTY_CONTROL: case UNIX64_SYS_SEEK: case UNIX64_SYS_FTRUNCATE:

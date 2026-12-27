@@ -36,6 +36,8 @@ struct PROCESS_FILE_OPS64 {
 	int64_t (*write_at)(struct UNIX_FILE64 *file, const void *buffer, size_t size,
 		int64_t offset);
 	void (*release)(struct UNIX_FILE64 *file);
+	/* Under the OFD mutex. The caller commits entry->next after copyout. */
+	int (*readdir)(struct UNIX_FILE64 *file, struct UNIX_DIRENT64 *entry);
 	int (*poll)(const struct UNIX_FILE64 *file);
 };
 
