@@ -67,10 +67,6 @@ $(eval $(call UPY64_RULES,x86_64,$(X64_CC),-mno-red-zone,math))
 $(eval $(call UPY64_RULES,aarch64,$(A64_CC),-mno-outline-atomics -mstrict-align,math_aarch64))
 
 unix64-bin : $(foreach a,x86_64 aarch64,$(UNIX64_BUILD)/$(a)/bin/python.elf)
-$(ROOTFS64)/bin/python $(ROOTFS64)/bin/파이썬 : $(UNIX64_BUILD)/x86_64/bin/python.elf
-	install -D -m 0755 $< $@
-$(IMG64_FILE) : $(ROOTFS64)/bin/python $(ROOTFS64)/bin/파이썬
-
 mpy-qstr : $(UPY64_x86_64_GEN)
 
 aarch64-mpy-foundation : $(UNIX64_BUILD)/aarch64/bin/python.elf

@@ -1,4 +1,8 @@
-/* Temporary v1 FAT-root file and libc-arena boundary until VFS/VM. */
+/* UNIX v1 syscall dispatcher and checked file operations. */
+#include <console64.h>
+#include <memory64.h>
+#include <mtask64.h>
+#include <shutdown64.h>
 #include <arch/platform64.h>
 #include <kstring64.h>
 #include <signal64.h>
@@ -543,6 +547,25 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_FUTEX_WAKE: return unix_futex_wake64(a0);
 	case UNIX64_SYS_CLOCK_GET: return unix_clock_get64(a0, a1);
 	case UNIX64_SYS_ITIMER: return signal64_itimer((const void *) a0, (void *) a1);
+	case UNIX64_SYS_NEW_WINDOW:
+		if (process->console == NULL) { return -25; }
+		return console64_create() != NULL ? 0 : -11;
+	case UNIX64_SYS_POWEROFF:
+		if (credentials64_current()->uid[UNIX64_ID_EFFECTIVE] != 0) { return -1; }
+		if (process->console == NULL) { return -25; }
+		shutdown64(process->console);
+		return -5;
+	case UNIX64_SYS_FREE_KIB: return (int64_t) (memman64_total(&memman64) / 1024);
+	case UNIX64_SYS_TASK_COUNT: {
+		uint64_t irq = platform_irq_save64();
+		int count = 0;
+
+		for (size_t i = 0; i < MAX_TASKS64; i++) {
+			count += taskctl64.tasks0[i].flags != TASK64_FLAGS_UNUSED;
+		}
+		platform_irq_restore64(irq);
+		return count;
+	}
 	case UNIX64_SYS_GETPID: return process->pid;
 	case UNIX64_SYS_GETPPID: return process->parent_pid;
 	case UNIX64_SYS_WAITPID: return process64_wait_user64((int64_t) a0, (void *) a1, a2);

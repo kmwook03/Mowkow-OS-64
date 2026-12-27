@@ -28,9 +28,9 @@ Pi 5의 실제 EL0/EL1 격리 검증은 아직 수행하지 않았습니다.
 
 | 영역 | 32bit 참조 | 공용 64bit 구현 |
 |-|-|-|
-| 소스 | `32bit/src/`, `32bit/app/` | `64bit/src64/`, `64bit/app64/` |
+| 소스 | `32bit/src/`, `32bit/app/` | `64bit/src64/`, `64bit/unix64/` |
 | 앱 형식 | 교재 `.hrb` (Hari 시그니처) | 정적 ELF64 (`ET_EXEC`, `PT_LOAD`) |
-| 저장 장치 | 플로피 FAT12, 전체 이미지를 RAM에 상주 | FAT32/VFAT, 캐시를 거친 블록 I/O |
+| 저장 장치 | 플로피 FAT12, 전체 이미지를 RAM에 상주 | ext2 루트, FAT32/VFAT 부트 볼륨 |
 | 태스크 | TSS 하드웨어 전환 | 공용 run queue와 플랫폼별 소프트웨어 문맥 전환 |
 | 스크립트 | C로 다시 쓴 머꼬 | 사용자 MicroPython v1.28 위에서 파이썬 머꼬 실행 |
 
@@ -66,7 +66,7 @@ flowchart TB
 
         subgraph kernelServices ["공용 커널 서비스"]
             direction LR
-            console["콘솔 · 명령 처리 · 한글/UTF-8"]
+            console["콘솔 · TTY · 한글/UTF-8"]
             gui["GUI · window · sheet · framebuffer"]
             memory["메모리 관리자"]
             scheduler["태스크 · 스케줄러"]
@@ -75,7 +75,7 @@ flowchart TB
 
         subgraph storageStack ["저장 장치 계층"]
             direction LR
-            filesystem["FAT32 · VFAT"]
+            filesystem["VFS · ext2 · FAT32 · VFAT"]
             cache["Write-Back 섹터 캐시"]
             block["block64 전송 계층"]
         end
@@ -130,7 +130,7 @@ halt, 태스크 문맥 전환과 프레임버퍼 가시성 처리를 연결합�
 |-|-|
 | 콘솔 | 공개 API `include/console64.h`는 `CONSOLE64` 내부 구조를 숨김. 상태와 모듈 간 연결은 `kernel/console_internal64.h`에 한정 |
 | 콘솔 수명·입출력 | `kernel/console64.c`는 슬롯·태스크 수명, `console_queue64.c`는 키 FIFO·raw 이벤트 대기 |
-| 콘솔 표시·입력·명령 | `kernel/console_render64.c`, `console_editor64.c`, `console_command64.c`로 분리. 한글 조합은 공용 `lib/hangul64.c` 사용 |
+| 콘솔 표시·입력 | `console_render64.c`가 표시, `console_tty64.c`가 터미널 입력과 한글 조합을 담당. 명령 해석은 사용자 셸에서 수행 |
 | GUI·그리기 | `kernel/gui64.c`의 `GUI_CONTEXT64`가 창·버퍼 소유권 관리. `lib/draw64.c`와 `kernel/framebuffer64.c`가 경계 검사와 출력 형식 담당 |
 | FAT32 | `kernel/fd64.c`는 공개 파일 API·mount·동기화, `fd64_fat.c`는 FAT·클러스터, `fd64_dir.c`는 VFAT 이름·디렉터리 순회. 내부 계약은 `fd64_internal.h` |
 | 앱 실행 | `kernel/elf64_loader.c`가 이미지 검증·적재, `process64.c`가 스택·힙·파일·종료 수명, `syscall64.c`가 dispatcher와 연산별 helper 담당 |
@@ -157,9 +157,13 @@ free-list 조작은 `platform_irq_save64()`/`platform_irq_restore64()`로 보호
 
 ## 프로세스와 syscall
 
-앱은 freestanding 정적 ELF64이며 hosted libc, 동적 링커, fork/exec가 없습니다.
-콘솔마다 앱 하나, 전체 최대 4개를 실행합니다. 프로세스마다 별도 페이지 테이블,
-이미지·1MiB 힙·64KiB 사용자 스택과 64KiB supervisor 진입 스택을 소유합니다.
+일반 이미지는 창마다 `/bin/init`을 UNIX v1 프로세스로 시작합니다.
+`init`은 창의 세션을 이끌며 `/bin/login`을 실행합니다. 인증을 마치면
+`login`은 사용자 권한으로 `/bin/sh`를 실행합니다. 셸은 fork·exec·wait와
+프로세스 그룹으로 파이프라인과 전경·배경 작업을 관리합니다.
+기본 명령은 UNIX SDK로 빌드하고 BusyBox와 nano는 mlibc를 정적으로 링크합니다.
+
+프로세스마다 별도 페이지 테이블과 사용자 메모리를 소유합니다.
 사용자 스택 양쪽은 미매핑 guard이며, 코드 쓰기와 힙·스택 실행을 차단합니다.
 커널과 다른 앱의 backing은 사용자 모드에서 접근할 수 없습니다.
 
@@ -170,7 +174,7 @@ int process64_user_range_valid(const void *ptr, size_t size)
 
 ELF 로더는 빌드 아키텍처에 맞는 `EM_X86_64`/`EM_AARCH64` 정적 `ET_EXEC`만
 받습니다. header·segment 범위, 정렬, 겹침을 검사하고, 최소 한 개의 `PT_LOAD`와
-실행 가능한 segment 안의 entry를 요구합니다. 같은 [4,8)MiB 이미지 가상 주소를
+실행 가능한 segment 안의 entry를 요구합니다. 같은 이미지 가상 주소를
 각자의 물리 backing에 연결하며, 페이지 공유로 RWX가 되는 ELF는 거절합니다.
 스케줄러는 태스크와 CR3/TSS.rsp0 또는 TTBR0/EL1 프레임을 함께 전환합니다.
 `user_access64.c`는 방향별 페이지 권한을 전범위 검사하고 커널 snapshot을 통해
@@ -182,34 +186,26 @@ syscall 번호와 연산 의미는 두 플랫폼에서 공유합니다. 진입 �
 [x86_64 ABI](platforms/x86_64.md#태스크와-사용자-모드-진입)와
 [Pi 5 ABI](platforms/raspberry-pi-5.md#사용자-모드와-syscall)에 있습니다.
 
-| 번호 | 이름 | 비고 |
-|-|-|-|
-| 1 | `SYS_EXIT` | 종료 상태를 기록하고 저장된 커널 스택으로 복귀 |
-| 2 / 3 | `SYS_WRITE` / `SYS_READ` | fd 0·1·2는 프로세스를 띄운 콘솔, 3 이상은 파일 |
-| 4 / 5 / 6 | `SYS_OPEN` / `CLOSE` / `SEEK` | `O_CREAT`, `O_TRUNC` 플래그. 별도 CREATE 없음 |
-| 7 / 8 | `SYS_ALLOC` / `SYS_FREE` | 프로세스 힙의 bump 할당. FREE는 범위 검증만 함 |
-| 9 | `SYS_TICKS` | 타이머 틱 (100Hz) |
-| 10 | `SYS_TTY` | 첫 인자에 연산 코드를 실은 다중화 콜 |
+공용 [UNIX v1 헤더](../64bit/src64/include/uapi/unix64.h)에 호출 번호와
+인자 구조체를 정의합니다. `unix_bridge64.c`는 창 생성, 전원 끄기, 여유 메모리와
+태스크 수 조회도 처리합니다. 전원 끄기는 유효 UID가 0인 경우에만 허용합니다.
+파일과 터미널은 같은 FD 표를 사용하므로 표준 입출력도 바꿀 수 있습니다.
 
-유저 예외는 해당 프로세스를 종료하고 콘솔로 복귀하며, 커널 예외는 진단 후 정지합니다.
-
-`syscall64.c`는 사용자 문자열을 길이 제한이 있는 커널 버퍼에 복사한 뒤
-파일시스템에 전달합니다. 명령행·인수 개수와 파일명 UTF-8도 검증하며, 종료 시
-raw TTY, 열린 파일, 이미지 소유권, 스택·힙과 사용자 매핑을 정리합니다.
-
-앱 CRT는 `syscall.c`의 공용 wrapper와 `syscall_arch64.c`의 아키텍처별 호출로
-나뉩니다. `read`/`write`는 부분 전송과 음수 오류를 그대로 반환하고, `puts`는
-부분 쓰기를 재시도하며 오류를 전파합니다. CRT `malloc/free`는 bump 힙 안에서
-16바이트 정렬 블록을 재사용·병합하고, 메타데이터 손상 시 할당기 변경을 중단합니다.
+`kernel64-test.bin`은 v0 앱과 예전 콘솔을 검사하는 별도 커널입니다.
+일반 커널은 v0 호출에 `-ENOSYS`를 반환합니다.
 
 나노는 길이를 받는 UTF-8 decoder로 커서 이동·삭제와 표시 경계를 맞추고,
 잘못된 바이트는 원본을 보존하며 U+FFFD로 표시합니다. 파일은 64KiB까지 읽고,
 저장할 전체 크기를 truncate 전에 검사합니다. 저장 중 부분 쓰기는 재시도하고,
 쓰기나 close 실패 시 수정 상태를 유지합니다. 저장 자체는 in-place 방식입니다.
 
-`SYS_TTY`는 나노 같은 전체 화면 편집기를 위한 raw 모드(줄 편집과 에코 끄기)를 제공합니다. `TTY_READKEY`가 돌려주는 64비트 값에 한글 조합 중 상태가 함께 실립니다.
+UNIX 나노는 termios로 입력 모드를 전환하고 pselect로 입력을 기다리며
+창 크기 변경 신호를 처리합니다. 종료할 때 원래 터미널 설정을 복원합니다.
 
 ## 저장 장치 계층
+
+두 플랫폼 모두 ext2를 `/`에, FAT32를 `/boot`에 연결합니다. 프로그램과
+계정 설정은 ext2의 `/bin`과 `/etc`에 둡니다. 다음은 FAT32의 입출력 경로입니다.
 
 ```
 fd64.c 공개 파일 API·mount·동기화
@@ -249,7 +245,7 @@ mount 전에 BPB와 볼륨 geometry를 검증하고, FAT chain은 클러스터 �
 
 * 숨긴 콘솔도 계속 실행되고, GUI는 반응합니다.
 * 바탕화면 아이콘이 새 콘솔을 띄우고, 작업 표시줄이 숨긴 콘솔을 되살립니다.
-* 전체 화면 토글(`창`/`window`)은 콘솔 0 전용입니다. 화면 크기 버퍼가 있는 콘솔이 0번뿐이기 때문입니다.
+* 전체 화면 전환(F12)은 콘솔 0 전용입니다. 화면 크기 버퍼가 있는 콘솔이 0번뿐이기 때문입니다.
 
 키 입력은 포커스가 있는 콘솔의 태스크로 전달하며, 콘솔이 아닌 창이 활성이면
 전달하지 않습니다. 플랫폼별 입력 생산 경로는 각 플랫폼 문서에서 설명합니다.
@@ -259,7 +255,7 @@ mount 전에 BPB와 볼륨 geometry를 검증하고, FAT chain은 클러스터 �
 실패하면 획득한 자원을 정리합니다. 렌더러 참조가 남은 버퍼는 resize·close로
 무효화하지 않고, 해제 실패는 소유권을 유지한 채 재시도합니다.
 
-닫기 버튼은 요청만 남깁니다. 콘솔 태스크가 명령 실행을 마쳐 안전한 지점에
+닫기 버튼은 요청만 남깁니다. 콘솔 태스크가 세션을 정리하고 안전한 지점에
 도달하면 `close_ready`를 표시하고 대기하며, 메인 루프의
 `console64_reap_closed()`가 태스크·창을 회수합니다. teardown이 완료된 뒤에만
 콘솔 슬롯을 재사용합니다.
@@ -277,8 +273,7 @@ sleep하지 않습니다. 락 순서는 GUI/lifecycle → sheet/FIFO/task/memory
 UNIX 셸에서 `머꼬 [파일]`이나 `mowkow [파일]`을 실행하면
 `/bin/python`이 `/lib/mowkow/mowkow.py`를 읽습니다. 기본 라이브러리는
 스크립트와 같은 디렉터리에서, 사용자가 지정한 상대 경로는 현재 디렉터리에서
-찾습니다. 기존 콘솔의 `py` 실행 파일은 FAT 경로를 붙이고 사용자 VM으로
-전환합니다. Pi 5 부트 디렉터리에는 실행기와 사용자 VM을 함께 둡니다.
+찾습니다. `py`와 `파이썬`도 두 플랫폼 모두 ext2의 `/bin`에 설치합니다.
 
 `64bit/py64/머꼬/upstream/`은 동작 비교용입니다. 실행 사본은
 `64bit/py64/머꼬/`에 있고 `_compat.py`가 CPython과의 차이를 보완합니다.
@@ -300,6 +295,7 @@ common/mk/config.mk        디렉터리, 도구, 컴파일 옵션 (공통)
 32bit/mk/x86.mk            32bit 빌드 규칙
 64bit/mk/common64.mk       두 64bit 아키텍처의 공용 소스·CRT 목록, 앱 자동 발견
 64bit/mk/micropython.mk    MicroPython 소스 목록
+64bit/mk/unix64.mk         UNIX SDK, 기본 프로그램과 ext2 루트 구성
 64bit/mk/unix_python.mk    아키텍처별 사용자 VM 빌드 규칙
 64bit/mk/x86_64.mk         x86_64 커널·앱·FAT32 이미지 빌드 규칙
 64bit/mk/aarch64.mk        Pi 5 커널·앱·부트 staging 빌드 규칙
@@ -373,7 +369,8 @@ NASM `%if`, C `_Static_assert`, linker `ASSERT`로도 검사합니다.
 │   │   ├── 📂mpport            # MicroPython 포트와 아키텍처별 최소 libc/math
 │   │   └── 📂include
 │   │       └── 📂arch          # 공용 아키텍처 HAL과 exception frame 계약
-│   ├── 📂app64                 # 두 아키텍처용 정적 ELF64 응용 프로그램
+│   ├── 📂unix64                # UNIX SDK와 사용자 프로그램
+│   ├── 📂app64                 # v0 회귀용 응용 프로그램
 │   │   ├── 📂crt               # x86_64/AArch64 crt0, syscall, 문자열, malloc
 │   │   ├── 📂hello             # 최소 실행 예제
 │   │   ├── 📂cat               # 파일 내용 출력
@@ -395,9 +392,8 @@ NASM `%if`, C `_Static_assert`, linker `ASSERT`로도 검사합니다.
 | 한계 | 위치 | 결과 |
 |-|-|-|
 | Pi 5 프로세스 격리 실기기 미검증 | AArch64 | 구현·호스트·cross-build와 실제 하드웨어 검증을 구분. 신뢰된 내장 앱만 대상 |
-| 프로세스 슬롯 4개 | `process64.c` | 콘솔당 앱 하나. 초과 실행만 거절. fork/exec·동적 링크·ASLR·SMP는 미지원 |
-| 고정 사용자 메모리 한도 | `process64.c` | 이미지 VA 4MiB, 힙 1MiB, 스택 64KiB와 양쪽 guard. demand paging·swap 없음 |
-| `SYS_FREE`가 실제로 반환하지 않음 | `syscall64.c` | 힙은 bump 할당. 범위 검증만 수행 |
+| 프로세스 슬롯 32개 | `process64.h` | 주소 공간은 최대 24개이며 exec 준비 중에도 별도 공간이 필요함 |
+| 정적 ELF64 | `unix64.ld` | 동적 링크·ASLR·SMP 미지원 |
 | 캐시가 직접 매핑 | `cache64.c` | 충돌 시 즉시 축출. FAT은 낮은 LBA, 데이터는 높은 LBA라 실제 충돌은 드묾 |
 | 자동 검사 범위 제한 | 양쪽 트리 | 64비트는 `make test64-host`와 IDE/AHCI의 머꼬·ktest/mtest/wtest 회귀 검사가 있습니다. 모든 앱·장치나 Pi 5 실행을 포괄하지는 않습니다. 32비트는 수동 검사입니다. |
 | 머꼬가 느림 | `64bit/py64/` | 파이썬으로 쓴 트리 워커를 바이트코드 VM 위에서 돌림. 대화형으로는 괜찮지만 긴 스크립트는 눈에 띄게 느려짐 |

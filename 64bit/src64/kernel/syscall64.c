@@ -396,6 +396,11 @@ uint64_t syscall_handler64(struct INTERRUPT_FRAME64 *frame)
 		frame->rax = (uint64_t) -1;
 		return 0;
 	}
+#ifndef MOWKOW64_TEST_CONSOLE
+	/* v0 file calls bypass the UNIX credential and VFS checks. */
+	frame->rax = (uint64_t) -UNIX64_ENOSYS;
+	return 0;
+#endif
 	a0 = frame->rdi;
 	a1 = frame->rsi;
 	a2 = frame->rdx;

@@ -6,6 +6,7 @@
 #include <syscall64.h>
 
 #include "../src64/kernel/gui64.c"
+#define MOWKOW64_TEST_CONSOLE 1
 #include "../src64/kernel/console64.c"
 
 #define WIDTH64 320

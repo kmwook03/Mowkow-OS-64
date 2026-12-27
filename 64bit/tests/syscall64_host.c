@@ -199,6 +199,21 @@ int inet64_option(struct SOCKET64 *socket, uint64_t option, int64_t *value, int 
 int inet64_poll(const struct SOCKET64 *socket) { (void) socket; return 0; }
 void inet64_free(struct SOCKET64 *socket) { (void) socket; }
 struct MEMMAN64 memman64;
+struct TASKCTL64 taskctl64;
+static int shutdown_calls64;
+
+size_t memman64_total(const struct MEMMAN64 *man)
+{
+	assert(man == &memman64);
+	return 2049;
+}
+
+struct CONSOLE64 *console64_create(void) { return NULL; }
+void shutdown64(struct CONSOLE64 *con)
+{
+	assert(con != NULL && con == process.console);
+	shutdown_calls64++;
+}
 static int pipe_alloc_fail64;
 uintptr_t memman64_alloc_4k(struct MEMMAN64 *man, size_t size)
 {
@@ -342,6 +357,7 @@ void file_map_write64(struct FILE_MAP64 *map, const void *buffer, size_t size, u
 void file_map_resize64(struct FILE_MAP64 *map, uint64_t size) { (void) map; (void) size; }
 int file_map_sync64(struct FILE_MAP64 *map) { (void) map; return 0; }
 static unsigned int credentials_begun64;
+const struct UNIX_CREDENTIALS64 *credentials64_current(void) { return &process.credentials; }
 void credentials64_begin(void) { credentials_begun64++; }
 int64_t credentials64_get(void *output) { return signal_call64((uintptr_t) output, 0, 16); }
 int64_t credentials64_set_ids(uint64_t which, uint64_t real, uint64_t effective,
@@ -1252,6 +1268,24 @@ static int test_unix_bridge64(void)
 	process.memory->abi = UNIX64_ABI_VERSION;
 	process.pid = 42; process.parent_pid = 7;
 	CHECK64(call64(UNIX64_SYS_GETPID, 0, 0, 0, 0, 0) == 42);
+	CHECK64(call64(UNIX64_SYS_FREE_KIB, 0, 0, 0, 0, 0) == 2);
+	taskctl64.tasks0[3].flags = 1;
+	CHECK64(call64(UNIX64_SYS_TASK_COUNT, 0, 0, 0, 0, 0) == 1);
+	{
+		struct CONSOLE64 *saved = process.console;
+
+		process.console = NULL;
+		CHECK64(call64(UNIX64_SYS_NEW_WINDOW, 0, 0, 0, 0, 0) == (uint64_t) -25);
+		process.console = (struct CONSOLE64 *) &process;
+		CHECK64(call64(UNIX64_SYS_NEW_WINDOW, 0, 0, 0, 0, 0) == (uint64_t) -11);
+		process.credentials.uid[UNIX64_ID_EFFECTIVE] = 42;
+		CHECK64(call64(UNIX64_SYS_POWEROFF, 0, 0, 0, 0, 0) == (uint64_t) -1);
+		CHECK64(shutdown_calls64 == 0);
+		process.credentials.uid[UNIX64_ID_EFFECTIVE] = 0;
+		CHECK64(call64(UNIX64_SYS_POWEROFF, 0, 0, 0, 0, 0) == (uint64_t) -5);
+		CHECK64(shutdown_calls64 == 1);
+		process.console = saved;
+	}
 	CHECK64(call64(UNIX64_SYS_GETPPID, 0, 0, 0, 0, 0) == 7);
 	CHECK64((int64_t) call64(UNIX64_SYS_WRITE, UINT64_MAX, buffer, 1, 0, 0) == -9);
 	CHECK64((int64_t) call64(UNIX64_SYS_WRITE, 1, UINT64_MAX, 1, 0, 0) == -14);

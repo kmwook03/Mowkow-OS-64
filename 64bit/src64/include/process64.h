@@ -150,7 +150,7 @@ struct PROCESS64 {
 	int started;
 	int orphan;
 	int auto_reap;
-	int legacy_owner;
+	int console_owner;
 	int wait_status;
 	/* Process group and session, IDs of their first members. */
 	uint32_t pgid;
@@ -244,6 +244,10 @@ void process64_wake_parent64(struct PROCESS64 *parent);
 /* IRQ-safe retry of signal/close/exit wakes for threads and waiters. */
 void process64_wake_tick64(void);
 
+/* Console task only. Boot a fresh session on the UNIX root. */
+int process64_launch_init64(struct CONSOLE64 *console);
+/* Call on a freshly reserved process. Discard its handle on failure. */
+int process64_prepare_init64(struct PROCESS64 *process);
 /* Kernel-owned NUL-terminated input; NULL cmdline uses path as the command line.
    Oversized names/lines or excess arguments return PROCESS64_ERR_ARGS. */
 int process64_exec_file(const char *path, const char *cmdline,

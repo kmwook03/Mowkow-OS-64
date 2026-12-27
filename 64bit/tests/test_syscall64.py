@@ -33,7 +33,7 @@ class Syscall64Test(unittest.TestCase):
                             "-Wall",
                             "-Wextra",
                             "-Werror",
-                            *defines,
+                            *defines, "-DMOWKOW64_TEST_CONSOLE",
                             f"-I{ROOT / '64bit' / 'src64' / 'include'}",
                             str(ROOT / "64bit" / "tests" / "syscall64_host.c"),
                             str(ROOT / "64bit" / "src64" / "kernel" / "syscall64.c"),

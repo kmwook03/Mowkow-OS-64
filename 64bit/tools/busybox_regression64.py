@@ -12,6 +12,8 @@ from shutdown_regression64 import ShutdownConsole
 
 
 class BusyBoxConsole(ShellConsole, ShutdownConsole):
+    boot_prompt = "~ $ "
+
     def scripts(self) -> None:
         self.expect("새폴더 자료 ; 이동 자료 ; 위치", "/home/자료\n", "~/자료")
         self.expect("출력 하나 > 글 ; 출력 둘 >> 글 ; 복사 글 둘 ; 옮기기 둘 셋", "")
@@ -48,7 +50,7 @@ class BusyBoxConsole(ShellConsole, ShutdownConsole):
         self.expect("출력 비밀 > 비밀 ; 권한변경 600 비밀 ; 출력 $?", "0\n")
         self.expect("mkdir 공개 ; echo 내용 > 공개/글 ; chown -R user:user 공개", "")
         self.expect("소유자변경 없음 공개 ; 출력 $?", "소유자변경: 알 수 없는 사용자 없음\n1\n")
-        self.expect("su user", "머꼬 UNIX 셸입니다. help로 도움말, exit로 나갑니다.\n")
+        self.expect("su user", "")
         self.expect("id -un ; 읽기 /home/비밀 ; 출력 $?",
                     "user\n읽기: /home/비밀: 접근 권한이 없습니다\n1\n")
         self.expect("chmod 777 /home/비밀 ; echo $?",
@@ -108,14 +110,12 @@ def main() -> None:
         image = Path(directory) / "disk.img"
         shutil.copyfile(args.image, image)
         with BusyBoxConsole(str(image), args.ahci, args.log) as console:
-            console.enter()
             console.scripts()
             console.job_control()
             console.permissions()
             console.paths()
             console.streams()
             console.lines()
-            console.leave()
             console.shutdown("shutdown")
 
 

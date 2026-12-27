@@ -30,7 +30,7 @@ class ConsoleModules64Test(unittest.TestCase):
                     subprocess.run(
                         [compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
                          "-fsanitize=undefined", "-fno-sanitize-recover=all",
-                         *defines, "-idirafter",
+                         *defines, "-DMOWKOW64_TEST_CONSOLE", "-idirafter",
                          str(ROOT / "64bit" / "src64" / "include"),
                          str(ROOT / "64bit" / "tests" / "console_modules64_host.c"),
                          *map(str, sources), "-o", str(executable)],
