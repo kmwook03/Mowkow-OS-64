@@ -12,7 +12,6 @@
 #include <keyboard64.h>
 #include <kstring64.h>
 #include <memory64.h>
-#include <mpport64.h>
 #include <mtask64.h>
 #include <process64.h>
 #include <sheet64.h>
@@ -47,7 +46,7 @@ static struct SHEET64 sheets64[CONSOLE64_MAX];
 static uint8_t pixels64[CONSOLE64_MAX][BYTES64 + 32];
 static const uint8_t font64[HANGUL64_FONT_SIZE];
 static int shift64, ctrl64, irq64, sleeps64, wakes64, refreshes64;
-static int opens64, closes64, toggles64, executions64, interpreters64;
+static int opens64, closes64, toggles64, executions64;
 static int close_status64 = -22;
 static struct CONSOLE64 *close_owner64;
 static int shutdown_calls64;
@@ -64,8 +63,6 @@ static int force_status64, program_status64;
 static size_t allocations64, frees64;
 static struct CONSOLE64 *owner64;
 static char path64[CONSOLE64_LINE_MAX + 5], argv64[CONSOLE64_LINE_MAX + 5];
-static char captured64[16], captured_path64[64];
-static int64_t captured_length64;
 static char serial64[32768];
 static size_t serial_length64;
 static struct CONSOLE64 *flip_language64;
@@ -244,20 +241,6 @@ int process64_exec_file(const char *path, const char *argv, struct CONSOLE64 *co
 	}
 	return strncmp(path, "hello.elf", 9) == 0 ? 0 : -2;
 }
-void mpport_repl(void) { interpreters64++; }
-void mpport_run_file(const char *path)
-{
-	/* Exercise interpreter argument snapshot before the shared editor is reused. */
-	assert(str_copy64(captured_path64, sizeof(captured_path64), path) == 0);
-	captured_length64 = console64_read_line(captured64, sizeof(captured64));
-	interpreters64++;
-}
-void mpport_run_mowkow(const char *arg)
-{
-	assert(arg == NULL || strcmp(arg, "hello.mk") == 0);
-	interpreters64++;
-}
-
 static void command64(struct CONSOLE64 *con, const char *line)
 {
 	assert(str_copy64(con->input_line, sizeof(con->input_line), line) == 0);
@@ -334,12 +317,12 @@ static void messages64(struct CONSOLE64 *boot, struct CONSOLE64 *second)
 	boot->lang_hangul = 0;
 	second->lang_hangul = 1;
 	assert(console64_input_mode() >= 0 && (console64_input_mode() & 1) == 0);
-	console64_message_con(second, MESSAGE_FILE_MISSING64);
-	console64_message(MESSAGE_FILE_MISSING64);
+	console64_message_con(second, MESSAGE_CAT_OPEN64);
+	console64_message(MESSAGE_CAT_OPEN64);
 	current64 = second->task;
 	assert((console64_input_mode() & 1) != 0);
 #ifndef __aarch64__
-	message_bytes64(at, "파일을 찾을 수 없습니다.file not found");
+	message_bytes64(at, "파일을 열 수 없습니다.open failed");
 	at = serial_length64;
 
 	/* Switching after the first output byte cannot change a chosen message. */
@@ -451,8 +434,6 @@ int main(void)
 	char line[16];
 	uint64_t event;
 	static const uint16_t hangul[] = { 0x13, 0x25, 0x1c };
-	static const uint16_t ctrl_c[] = { 0x1d, 0x2e, 0x9d };
-	static const uint16_t ctrl_d[] = { 0x1d, 0x20, 0x9d };
 	static const uint16_t ascii[] = { 0x1e, 0x30, 0x0e, 0x2e, 0x1c };
 
 	for (int i = 0; i < CONSOLE64_MAX; i++) {
@@ -500,27 +481,16 @@ int main(void)
 	nano_alias64(boot);
 	command64(boot, "xwindow");
 	assert(toggles64 == 1);
-	command64(boot, "py");
-	post64(boot, hangul, sizeof(hangul) / sizeof(hangul[0]));
+	force_status64 = 1;
+	program_status64 = 0;
 	command64(boot, "py script.py");
-	assert(strcmp(captured_path64, "script.py") == 0);
-	assert(captured_length64 == 3 && memcmp(captured64, "가", 3) == 0);
-	command64(boot, "머꼬");
+	assert(strcmp(argv64, "py script.py") == 0 && owner64 == boot);
 	command64(boot, "머꼬 hello.mk");
-	assert(interpreters64 == 4);
-	post64(boot, ctrl_c, sizeof(ctrl_c) / sizeof(ctrl_c[0]));
-	assert(console64_read_line(line, sizeof(line)) == -1);
-	post64(boot, ctrl_d, sizeof(ctrl_d) / sizeof(ctrl_d[0]));
-	assert(console64_read_line(line, sizeof(line)) == -2);
+	assert(strcmp(path64, "py") == 0);
+	assert(strcmp(argv64, "머꼬 hello.mk") == 0 && owner64 == boot);
+	force_status64 = 0;
 	post64(boot, ascii, sizeof(ascii) / sizeof(ascii[0]));
 	assert(console64_read(line, sizeof(line)) == 3 && memcmp(line, "ac\n", 3) == 0);
-	boot->lang_hangul = 0;
-	console64_repl_set_active(1);
-	post64(boot, ascii, 3);
-	assert(console64_repl_getchar() == 'a');
-	assert(console64_repl_getchar() == 'b');
-	assert(console64_repl_getchar() == '\b');
-	console64_repl_set_active(0);
 	boot->lang_hangul = 1;
 	console64_set_raw(1);
 	post64(boot, hangul, sizeof(hangul) / sizeof(hangul[0]));
@@ -595,6 +565,6 @@ int main(void)
 	assert(strstr(serial64, "hello.elf") == NULL); /* argv stays out of normal output */
 	assert(strstr(serial64, "전체화면은") != NULL);
 #endif
-	puts("Console modules: dispatch, readline/IME, raw/REPL, task routing and lifecycle: PASS");
+	puts("Console modules: dispatch, cooked/IME, raw, task routing and lifecycle: PASS");
 	return 0;
 }

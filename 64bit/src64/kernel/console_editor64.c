@@ -1,4 +1,4 @@
-/* Cooked line editing, Hangul IME and raw/REPL input routing. */
+/* Cooked line editing, Hangul IME and raw input routing. */
 #include "console_internal64.h"
 #include <arch/platform64.h>
 #include <keyboard64.h>
@@ -420,55 +420,6 @@ void console64_process_key(struct CONSOLE64 *con, uint16_t key)
 	if ((key & 0x80) != 0) {
 		return;
 	}
-	if (con->line_capture) {
-		if (key == 0x1c) {
-			con->line_result = 0;
-			con->line_done = 1;
-			return;
-		}
-		if (keyboard64_ctrl() != 0) {
-			c = translate_key64(con, (uint8_t) key);
-			if (c == 'c' || c == 'C') {
-				con->line_result = -1;
-				con->line_done = 1;
-				return;
-			}
-			if (c == 'd' || c == 'D') {
-				con->line_result = -2;
-				con->line_done = 1;
-				return;
-			}
-		}
-	}
-	/* readline이 잡고 있는 동안에는 py REPL 안이라도 키가 줄 편집기로 가야
-	   한다. 그래야 py REPL에서 부르든 스크립트에서 부르든 똑같이 동작한다. */
-	if (con->repl_active && con->line_capture == 0) {
-		if (key == 0x1c) {
-			console_repl_push64(con, '\r');
-			return;
-		}
-		if (key == 0x0e) {
-			console_repl_push64(con, '\b');
-			return;
-		}
-		c = translate_key64(con, (uint8_t) key);
-		if (c == '\0') {
-			return;
-		}
-		if (keyboard64_shift() && c == ' ') {
-			console_toggle_language64(con);
-			return;
-		}
-		if (keyboard64_ctrl() != 0) {
-			if (c >= 'a' && c <= 'z') {
-				c = (char) (c - 'a' + 1);
-			} else if (c >= 'A' && c <= 'Z') {
-				c = (char) (c - 'A' + 1);
-			}
-		}
-		console_repl_push64(con, c);
-		return;
-	}
 	if (key == 0x1c) {
 		console_submit_line64(con);
 		return;
@@ -621,66 +572,5 @@ uint64_t console64_read_key(void)
 		if (event.type == EVENT64_KEYBOARD) {
 			console64_process_key(con, (uint16_t) event.data);
 		}
-	}
-}
-
-/* The shared editor buffer is reused. Interpreter callers must snapshot
- * aliased command arguments before entering this blocking read.
- */
-int64_t console64_read_line(char *dst, uint64_t max)
-{
-	struct CONSOLE64 *con = console_self64();
-	uint64_t n;
-	uint64_t i;
-
-	con->line_capture = 1;
-	con->line_done = 0;
-	con->line_result = 0;
-	con->input_len = 0;
-	con->line_full_warned = 0;
-	console_cursor_wait64(con, 1);
-	while (con->line_done == 0) {
-		uint16_t key = console_wait_key64(con);
-
-		if (console64_close_requested(con)) { con->line_result = -1; break; }
-		console64_process_key(con, key);
-	}
-	console_cursor_wait64(con, 0);
-	con->line_capture = 0;
-	flush_composing64(con);
-	console_newline64(con);
-	if (con->line_result != 0) {
-		con->input_len = 0;
-		con->line_full_warned = 0;
-		return con->line_result;
-	}
-	n = con->input_len;
-	if (n > max) {
-		n = max;
-	}
-	for (i = 0; i < n; i++) {
-		dst[i] = con->input_line[i];
-	}
-	con->input_len = 0;
-	con->line_full_warned = 0;
-	return (int64_t) n;
-}
-
-int console64_repl_getchar(void)
-{
-	struct CONSOLE64 *con = console_self64();
-	char c;
-
-	console_cursor_wait64(con, 1);
-	for (;;) {
-		if (console64_close_requested(con)) {
-			console_cursor_wait64(con, 0);
-			return 4; /* Let the interpreter unwind through its normal EOF path. */
-		}
-		if (console_repl_pop64(con, &c)) {
-			console_cursor_wait64(con, 0);
-			return (unsigned char) c;
-		}
-		console64_process_key(con, console_wait_key64(con));
 	}
 }

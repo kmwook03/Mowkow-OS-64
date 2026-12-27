@@ -5,7 +5,6 @@
 #include <gui64.h>
 #include <kstring64.h>
 #include <memory64.h>
-#include <mpport64.h>
 #include <mtask64.h>
 #include <process64.h>
 #include <shutdown64.h>
@@ -108,17 +107,24 @@ static int run_program64(struct CONSOLE64 *con, const char *cmdline)
 	size_t line_len;
 	size_t used;
 	int has_extension;
-	int nano_alias;
+	const char *alias = NULL, *fallback = NULL;
 	int status;
 
-	/* Keep the English command's argv intact while resolving the shipped name. */
-	nano_alias = str_eq64(cmdline, "nano") || str_starts_with64(cmdline, "nano ");
-	status = process64_exec_file(nano_alias != 0 ? "나노" : cmdline, cmdline, con);
+	/* Preserve argv[0] for aliases that share one FAT executable. */
+	if (str_eq64(cmdline, "nano") || str_starts_with64(cmdline, "nano ")) {
+		alias = "나노";
+		fallback = "나노.elf";
+	} else if (str_eq64(cmdline, "머꼬") || str_starts_with64(cmdline, "머꼬 ") ||
+			str_eq64(cmdline, "파이썬") || str_starts_with64(cmdline, "파이썬 ")) {
+		alias = "py";
+		fallback = "py.elf";
+	}
+	status = process64_exec_file(alias ? alias : cmdline, cmdline, con);
 	/* x86_64 이미지는 앱을 확장자 없는 이름으로 넣지만, Pi의 FAT 파티션에는
 	   빌드 산출물을 HELLO.ELF처럼 복사하기도 한다. 둘 다 `hello`로 실행되게
 	   첫 토큰에 점이 없을 때만 .elf를 붙여 한 번 더 찾는다. */
-	if (status == -2 && nano_alias != 0) {
-		status = process64_exec_file("나노.elf", cmdline, con);
+	if (status == -2 && fallback != NULL) {
+		status = process64_exec_file(fallback, cmdline, con);
 	} else if (status == -2) {
 		command_len = 0;
 		has_extension = 0;
@@ -284,15 +290,6 @@ void console_dispatch_command64(struct CONSOLE64 *con, const char *line)
 		if (run_program64(con, args) == 0) {
 			console64_message_con(con, MESSAGE_OS_FILE_MISSING64);
 		}
-	} else if (str_eq64(line, "py") || str_eq64(line, "파이썬")) {
-		mpport_repl();
-	} else if (str_starts_with64(line, "py ")) {
-		mpport_run_file(line + 3);
-	} else if (str_eq64(line, "머꼬")) {
-		mpport_run_mowkow(NULL);
-	} else if (str_starts_with64(line, "머꼬 ")) {
-		/* "머꼬 "는 UTF-8로 7바이트다 */
-		mpport_run_mowkow(line + 7);
 	} else if (run_program64(con, line) == 0) {
 		/* 내장 명령도 아니고 그런 실행 파일도 없다 */
 		console64_message_con(con, MESSAGE_COMMAND_UNKNOWN64);

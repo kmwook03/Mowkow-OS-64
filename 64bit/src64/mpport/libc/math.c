@@ -29,7 +29,13 @@ double copysign(double x, double y)
 
 double floor(double x)
 {
-	return __builtin_floor(x);
+	/* At -Os __builtin_floor can call floor itself. All finite binary64
+	 * values of magnitude >= 2^52 are integers. Preserve NaNs and -0.
+	 */
+	if (!(x > -0x1p52 && x < 0x1p52) || x == 0.0) { return x; }
+	double truncated = (double) (int64_t) x;
+
+	return truncated > x ? truncated - 1.0 : truncated;
 }
 
 double fabs(double x)
@@ -151,7 +157,8 @@ double pow(double x, double y)
 			/* 밑이 음수인데 지수가 정수가 아니면 실수 해가 없다. */
 			return nan("");
 		}
-		return (((int64_t) iy) & 1) ? -r : r;
+		/* At and above 2^53 the representable integers are all even. */
+		return fabs(iy) < 0x1p53 && ((int64_t) iy & 1) ? -r : r;
 	}
 	return pow_positive64(x, y);
 }

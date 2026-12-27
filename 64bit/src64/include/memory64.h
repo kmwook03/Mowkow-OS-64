@@ -9,8 +9,7 @@
 /*
  * x86 app64.ld/elf64_loader.c reserve [4, 8) MiB for the fixed app image.
  * The kernel linker keeps static storage below 4 MiB; the memory pool starts
- * at 8 MiB. Persistent allocations, including the MicroPython GC heap, belong
- * to this pool so loading an app cannot overwrite live kernel/VM storage.
+ * at 8 MiB. App loads must never overwrite persistent kernel storage.
  * Keep all three boundaries consistent when changing the image layout.
  */
 #define MEMMAN64_EARLY_START ((uintptr_t) 0x00800000)
