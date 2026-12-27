@@ -2,6 +2,7 @@
 #define MOWKOW64_PROCESS64_H
 
 #include <address_space64.h>
+#include <arch/user_context64.h>
 #include <fd64.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -16,6 +17,9 @@
 #define PROCESS64_EXIT_FAULT_BASE 128
 #define PROCESS64_EXIT_CLOSED 143
 #define PROCESS64_ENTRY_STACK_SIZE 65536U
+#define PROCESS64_MAX 32U
+#define PROCESS64_PID_MAX 0x7fffffffU
+#define PROCESS64_WAIT_NOHANG 1U
 
 struct PROCESS64_RANGE {
 	uintptr_t base;
@@ -24,7 +28,9 @@ struct PROCESS64_RANGE {
 
 struct PROCESS64_FILE {
 	int used;
+	int cloexec;
 	struct FDHANDLE64 fh;
+	struct UNIX_FILE64 *shared;
 };
 
 struct CONSOLE64;
@@ -32,26 +38,30 @@ struct TASK64;
 
 enum PROCESS_STATE64 {
 	PROCESS_FREE64, PROCESS_LOADING64, PROCESS_READY64,
-	PROCESS_RUNNING64, PROCESS_REAP64
+	PROCESS_RUNNING64, PROCESS_REAP64, PROCESS_ZOMBIE64
 };
 
-struct PROCESS64 {
-	enum PROCESS_STATE64 state;
+/* One execution flow per process for now. TASK64 owns CPU/FP context and the
+ * scheduler stack; this object owns user-entry state and the privilege stack.
+ * A detached zombie has no task or live execution storage.
+ */
+struct PROCESS_THREAD64 {
+	struct TASK64 *task;
+	struct USER_BACKING64 entry_storage;
+	uintptr_t initial_rsp;
+	uintptr_t initial_argv;
+	size_t initial_argc;
+	uintptr_t saved_kernel_rsp;
+	struct USER_CONTEXT64 fork_context;
+};
+
+/* Stable descriptor banks: exec switches pointers, never mapped backing owners. */
+struct PROCESS_IMAGE64 {
 	struct ADDRESS_SPACE64 *space;
 	struct USER_BACKING64 image_storage;
 	struct USER_BACKING64 stack_storage;
 	struct USER_BACKING64 heap_storage;
 	struct USER_BACKING64 elf_snapshot;
-	struct USER_BACKING64 entry_storage;
-	/* Supervisor-only syscall snapshot, retained for reuse until teardown. */
-	struct USER_BACKING64 io_storage;
-	int io_ready;
-	uint8_t io_empty;
-	int reap_pending;
-	uintptr_t initial_rsp;
-	uintptr_t initial_argv;
-	size_t initial_argc;
-	uint32_t pid;
 	uintptr_t entry;
 	struct PROCESS64_RANGE image;
 	struct PROCESS64_RANGE stack;
@@ -59,14 +69,73 @@ struct PROCESS64 {
 	uintptr_t stack_backing;
 	uintptr_t heap_backing;
 	uintptr_t heap_next;
-	uintptr_t saved_kernel_rsp;
+	/* Internal libc arena: head stores page count, tails are UINT16_MAX. */
+	uint16_t anon_pages[UNIX_HEAP_SIZE64 / USER_PAGE_SIZE64];
+	uint32_t abi;
+	uintptr_t phdr;
+	uint16_t phnum;
+	uintptr_t tls_address;
+	size_t tls_filesz;
+	size_t tls_memsz;
+	size_t tls_align;
+	uintptr_t initial_rsp;
+};
+
+struct PROCESS64 {
+	enum PROCESS_STATE64 state;
+	struct PROCESS_THREAD64 thread;
+	struct PROCESS_IMAGE64 *memory;
+	struct PROCESS_IMAGE64 images[2];
+	/* Supervisor-only syscall snapshot, retained for reuse until teardown. */
+	struct USER_BACKING64 io_storage;
+	/* Exec argument snapshot; retained when a free fails, never user-mapped. */
+	struct USER_BACKING64 exec_storage;
+	int io_ready;
+	uint8_t io_empty;
+	int reap_pending;
+	uint32_t pid;
+	uint32_t parent_pid;
+	struct TASK64 *waiter;
+	int started;
+	int orphan;
+	int auto_reap;
+	int legacy_owner;
+	int wait_status;
 	int exited;
 	int exit_status;
+	/* Fork runner is parked before collect kills it and releases its stack. */
+	struct TASK64 *fork_task;
+	struct USER_BACKING64 runner_storage;
+	struct USER_CONTEXT64 signal_context;
+	uintptr_t signal_handler;
+	uintptr_t signal_restorer;
+	uintptr_t signal_return_sp;
+	int signal_active;
+	int signal_pending;
 	struct PROCESS64_FILE files[PROCESS64_MAX_FILES];
+	unsigned int closed_stdio;
 	/* stdin/stdout이 향할 콘솔. 앱을 띄운 콘솔이지 그때그때 활성인 콘솔이
 	   아니다 -- 콘솔 2에서 띄운 앱이 콘솔 1에 찍으면 안 된다. */
 	struct CONSOLE64 *console;
 };
+
+/* Inactive image only. Failed cleanup retains every unreleased descriptor. */
+int process64_release_image(struct PROCESS_IMAGE64 *image);
+/* Current process only. Snapshot user vectors, prepare an inactive bank, then
+ * atomically commit. Success requires the caller to replace its user frame.
+ */
+int process64_execve_user64(const char *path, const void *argv, const void *envp);
+int process64_set_tls64(uintptr_t pointer);
+int64_t process64_fork_user64(const void *frame, const void *fp);
+int64_t process64_wait_user64(int64_t pid, void *status, uint64_t options);
+int process64_signal_set64(uintptr_t handler, uintptr_t restorer);
+int process64_signal_user64(uint64_t number, void *frame, void *fp);
+int process64_signal_send64(int64_t pid);
+int process64_signal_pending64(const struct PROCESS64 *process);
+/* IRQ-off native return only: deliver after kernel continuations unwind. */
+int process64_native_return64(void *frame, void *fp);
+/* IRQ-safe retry of internal-signal/close wakes for fork runners and waiters. */
+void process64_wake_tick64(void);
 
 /* Kernel-owned NUL-terminated input; NULL cmdline uses path as the command line.
    Oversized names/lines or excess arguments return PROCESS64_ERR_ARGS. */
@@ -80,6 +149,29 @@ int process64_prepare_file(const char *path, const char *cmdline,
 	struct CONSOLE64 *console, struct PROCESS64 **result);
 /* Inactive prepared processes only; failed frees retain the handle and slot. */
 int process64_discard_prepared(struct PROCESS64 **process);
+/* Task-context lifecycle API; kernel pointers only. reserve publishes no child
+ * to wait until run_prepared starts it. NULL parent selects kernel PID 1.
+ * Slot exhaustion is -EAGAIN; mm backing/table exhaustion remains -ENOMEM.
+ */
+int process64_reserve_child(struct PROCESS64 *parent, struct PROCESS64 **result);
+/* Runs on the calling, unattached scheduler task, independent of console slots.
+ * Keeps the detached exit record for wait; returns 0 on execution completion
+ * and negative errno before entry. Failed release is retried by collect.
+ * A successful run transfers the handle to wait/init collection; the runner
+ * must not dereference it after return.
+ */
+int process64_run_prepared(struct PROCESS64 *process);
+/* pid > 0 or -1; only NOHANG is supported. Outputs are unchanged on error.
+ * Returns 0 with reaped_pid=0 when NOHANG finds only live children.
+ * One waiter per parent (A: one execution flow); second waiter gets -EBUSY.
+ * A console close interrupts blocking wait with -EINTR; caller unwinds to
+ * the user-return boundary before termination. Kernel waiters own their task
+ * for the entire call.
+ */
+int process64_wait_child(struct PROCESS64 *parent, int32_t pid,
+	unsigned int options, int32_t *reaped_pid, int32_t *wait_status);
+/* Bounded task-context retry and kernel PID 1 orphan collection, no IRQ caller. */
+void process64_collect(void);
 /* IRQ-off scheduler/entry boundary. No allocation or sleeping. */
 void process64_switch_task64(const struct TASK64 *task);
 uintptr_t process64_entry_stack_top(void);
@@ -105,6 +197,8 @@ int process64_user_write_valid(void *ptr, size_t size);
 /* Mark termination from SYS_EXIT, user fault or close at a user-return boundary.
    Release terminal/files/memory after returning to exec's kernel frame. */
 void process64_exit_current(int status);
+/* Preserve legacy console status, record signal termination separately for wait. */
+void process64_terminate_current(int status, unsigned int signal);
 uintptr_t process64_current_exit_rsp(void);
 int process64_current_exit_status(void);
 

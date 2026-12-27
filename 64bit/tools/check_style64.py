@@ -14,11 +14,12 @@ SCAN_ROOTS = (
     ROOT / "64bit" / "src64",
     ROOT / "64bit" / "app64",
     ROOT / "64bit" / "nano64",
+    ROOT / "64bit" / "unix64",
     ROOT / "64bit" / "tools",
     ROOT / "64bit" / "tests",
 )
-SOURCE_SUFFIXES = {".c", ".h", ".def", ".S", ".asm", ".ld", ".py"}
-C_LIKE_SUFFIXES = {".c", ".h", ".def"}
+SOURCE_SUFFIXES = {".c", ".cpp", ".h", ".def", ".S", ".asm", ".ld", ".py"}
+C_LIKE_SUFFIXES = {".c", ".cpp", ".h", ".def"}
 BANNED_STRING_APIS = re.compile(
     r"\b(?:gets|sprintf|strcat|strcpy|vsprintf)\s*\("
 )

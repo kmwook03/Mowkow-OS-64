@@ -4,6 +4,7 @@
 #include <interrupt64.h>
 #include <process64.h>
 #include <syscall64.h>
+#include <uapi/unix64.h>
 #include <stdint.h>
 
 #define ESR64_EC_SHIFT 26
@@ -120,14 +121,31 @@ uint64_t arch64_sync_dispatch(struct ARCH64_EXCEPTION_FRAME *frame,
 		stack_pointer = frame->sp_el0;
 		print_exception_frame("EL0 FAULT", frame, esr, far,
 			stack_pointer);
-		process64_exit_current(PROCESS64_EXIT_FAULT_BASE +
-			(int) exception_class);
+		/* Abort/alignment exceptions are memory faults; other unsupported
+		 * instruction classes terminate as SIGILL. FP traps use SIGFPE.
+		 */
+		unsigned int signal = exception_class == 0x2c ? 8 :
+			(exception_class == 0x20 || exception_class == 0x24 ||
+			 exception_class == 0x22 || exception_class == 0x26 ? 11 : 4);
+
+		process64_terminate_current(PROCESS64_EXIT_FAULT_BASE +
+			(int) exception_class, signal);
 		return 1;
 	}
 	if ((frame->spsr & SPSR64_MODE_MASK) != SPSR64_MODE_EL0T) {
 		arch64_kernel_sync_handler(frame, esr, far);
 	}
 	syscall_frame.rax = frame->x[8];
+	if (frame->x[8] == UNIX64_SYS_SIGNAL_RAISE || frame->x[8] == UNIX64_SYS_SIGNAL_RETURN) {
+		int status = process64_signal_user64(frame->x[8], frame, NULL);
+
+		if (status != 0) { frame->x[0] = (uint64_t) status; }
+		return 0;
+	}
+	if (frame->x[8] == UNIX64_SYS_FORK) {
+		frame->x[0] = (uint64_t) process64_fork_user64(frame, NULL);
+		return 0;
+	}
 	syscall_frame.rdi = frame->x[0];
 	syscall_frame.rsi = frame->x[1];
 	syscall_frame.rdx = frame->x[2];
@@ -135,6 +153,13 @@ uint64_t arch64_sync_dispatch(struct ARCH64_EXCEPTION_FRAME *frame,
 	syscall_frame.r8 = frame->x[4];
 	syscall_frame.r9 = frame->x[5];
 	action = syscall_handler64(&syscall_frame);
+	if (action == 2) {
+		/* Exec returns through a fresh EL0 frame, including SIMD/FP state. */
+		*frame = (struct ARCH64_EXCEPTION_FRAME) {0};
+		frame->elr = syscall_frame.rip;
+		frame->sp_el0 = syscall_frame.rsp;
+		return 0;
+	}
 	frame->x[0] = syscall_frame.rax;
 	return action;
 }

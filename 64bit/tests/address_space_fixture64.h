@@ -7,14 +7,17 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+static void *copy_with_preemption64(void *destination, const void *source, size_t size);
+#define memcpy copy_with_preemption64
 #include "../src64/kernel/address_space64.c"
+#undef memcpy
 #ifdef TEST_AS_AARCH64
 #include "../src64/arch/aarch64/address_space64.c"
 #else
 #include "../src64/arch/x86_64/address_space64.c"
 #endif
 
-#define ARENA_PAGES64 4096U
+#define ARENA_PAGES64 16384U
 static unsigned char arena64[ARENA_PAGES64 * 4096U] __attribute__((aligned(4096)));
 static size_t allocations64[ARENA_PAGES64];
 static unsigned char occupied64[ARENA_PAGES64];
@@ -27,7 +30,21 @@ static uintptr_t installed64;
 static unsigned int events64[1024], event_count64;
 static uintptr_t cleaned64[1024];
 static unsigned int clean_count64;
+static void (*copy_hook64)(void);
 struct MEMMAN64 memman64;
+
+/* Interrupt a real eager copy halfway through, with the source still pinned.
+ * The hook switches roots and attempts teardown through production APIs.
+ */
+static void *copy_with_preemption64(void *destination, const void *source, size_t size)
+{
+	assert(!irq_off64);
+	memcpy(destination, source, size / 2);
+	if (copy_hook64 != NULL) { copy_hook64(); }
+	memcpy((unsigned char *) destination + size / 2,
+		(const unsigned char *) source + size / 2, size - size / 2);
+	return destination;
+}
 
 static void event64(unsigned int event)
 {
@@ -141,17 +158,18 @@ static void reset64(void)
 	free_persistent64 = 0;
 	irq_off64 = 0; installed64 = 0; event_count64 = clean_count64 = 0;
 	nx64 = 1;
+	copy_hook64 = NULL;
 }
 
 
-static void snapshot64(const struct ADDRESS_SPACE64 *space, uint64_t pages[8][512])
+static void snapshot64(const struct ADDRESS_SPACE64 *space, uint64_t pages[AS_TABLES_MAX64][512])
 {
 	for (unsigned int i = 0; i < as_arch_table_count64(); i++) {
 		memcpy(pages[i], (const void *) space->tables.page[i], 4096);
 	}
 }
 
-static void unchanged64(const struct ADDRESS_SPACE64 *space, uint64_t pages[8][512])
+static void unchanged64(const struct ADDRESS_SPACE64 *space, uint64_t pages[AS_TABLES_MAX64][512])
 {
 	for (unsigned int i = 0; i < as_arch_table_count64(); i++) {
 		assert(memcmp(pages[i], (const void *) space->tables.page[i], 4096) == 0);
