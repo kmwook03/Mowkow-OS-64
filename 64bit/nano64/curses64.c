@@ -1,5 +1,8 @@
 #include "include/nano_curses64.h"
 #include <utf864.h>
+#ifdef NANO_UNIX64
+#include "unix/terminal64.h"
+#endif
 
 #define NANO_WINDOWS64 8
 #define NANO_CELLS64 65536U
@@ -18,12 +21,14 @@ static struct NANO_CELL64 *screen64, *presented64;
 static int screen_rows64, screen_cols64, cursor_row64, cursor_col64;
 static int ended64 = 1, raw_mode64, pushed64 = ERR;
 static int cursor_visible64 = 1;
+static uint32_t preedit64;
+#ifndef NANO_UNIX64
 static char input64[5];
 static int input_at64, input_size64;
 static unsigned int generation64;
-static uint32_t preedit64;
 static unsigned long held_event64;
 static int has_held_event64;
+#endif
 extern volatile sig_atomic_t the_window_resized;
 
 static int valid64(WINDOW *window)
@@ -63,9 +68,14 @@ int nano_delwin64(WINDOW *window)
 
 static int geometry64(void)
 {
+#ifdef NANO_UNIX64
+	unsigned int rows, cols;
+
+	if (nano_terminal_size64(&rows, &cols) < 0) { return ERR; }
+#else
 	unsigned long size = tty_size();
 	unsigned int rows = TTY_SIZE_ROWS(size), cols = TTY_SIZE_COLS(size);
-
+#endif
 	if (rows == 0 || cols == 0 || rows > NANO_CELLS64 / cols) { errno = EOVERFLOW; return ERR; }
 	struct NANO_CELL64 *cells = malloc((size_t) rows * cols * sizeof(*cells));
 
@@ -81,7 +91,9 @@ static int geometry64(void)
 	free(presented64); presented64 = presented;
 	screen_rows64 = LINES = (int) rows;
 	screen_cols64 = COLS = (int) cols;
+#ifndef NANO_UNIX64
 	generation64 = TTY_SIZE_GEN(size);
+#endif
 	cursor_row64 = cursor_col64 = 0;
 	return OK;
 }
@@ -234,10 +246,16 @@ static int draw_run64(int y, int *column)
 		memcpy(bytes + used, encoded, (size_t) length); used += (size_t) length;
 		x += nano_wcwidth64(cell.scalar64) == 2 ? 2 : 1;
 	}
+#ifdef NANO_UNIX64
+	if (nano_terminal_draw64(y, first, attrs & A_REVERSE, attrs & A_BOLD, bytes, used) < 0) {
+		return ERR;
+	}
+#else
 	tty_move(y, first);
 	tty_attr((attrs & A_REVERSE) ? 0 : ((attrs & A_BOLD) ? 15 : 7),
 		(attrs & A_REVERSE) ? 7 : 0);
 	if (nano_write64(1, bytes, used) != (long) used) { return ERR; }
+#endif
 	for (int at = first; at < x; at++) {
 		presented64[y * screen_cols64 + at] = output_cell64(y, at);
 	}
@@ -245,6 +263,7 @@ static int draw_run64(int y, int *column)
 	return OK;
 }
 
+#ifndef NANO_UNIX64
 static int cursor_cells64(void)
 {
 	uint32_t scalar = preedit64 != 0 ? preedit64 :
@@ -253,15 +272,20 @@ static int cursor_cells64(void)
 
 	return width == 2 && cursor_col64 + 1 < screen_cols64 ? 2 : 1;
 }
-
+#endif
 int nano_doupdate64(void)
 {
 	if (screen64 == NULL || ended64) { return ERR; }
+#ifdef NANO_UNIX64
+	if (the_window_resized) { return OK; }
+	if (nano_terminal_cursor64(0) < 0) { return ERR; }
+#else
 	if (TTY_SIZE_GEN(tty_size()) != generation64) { return OK; }
 	/* Hide the kernel underline while submitting body pixels. The final move
 	 * publishes the application caret, independently of the output position.
 	 */
 	if (tty_cursor(0, 1) < 0) { errno = EIO; return ERR; }
+#endif
 	for (int y = 0; y < screen_rows64; y++) {
 		int dirty = 0;
 
@@ -279,9 +303,14 @@ int nano_doupdate64(void)
 			if (draw_run64(y, &x) == ERR) { return ERR; }
 		}
 	}
+#ifdef NANO_UNIX64
+	if (nano_terminal_move64(cursor_row64, cursor_col64) < 0 ||
+		nano_terminal_cursor64(cursor_visible64) < 0) { return ERR; }
+#else
 	tty_move(cursor_row64, cursor_col64);
 	if (tty_cursor(cursor_visible64, cursor_cells64()) < 0) { errno = EIO; return ERR; }
 	tty_flush();
+#endif
 	return OK;
 }
 int nano_wrefresh64(WINDOW *window)
@@ -297,8 +326,14 @@ int nano_wrefresh64(WINDOW *window)
 }
 int nano_endwin64(void)
 {
+#ifdef NANO_UNIX64
+	raw_mode64 = 0;
+	ended64 = 1;
+	return nano_terminal_end64();
+#else
 	tty_cursor(0, 1);
 	tty_raw(0); raw_mode64 = 0; ended64 = 1; preedit64 = 0; return OK;
+#endif
 }
 bool nano_isendwin64(void) { return ended64 != 0; }
 int nano_wscrl64(WINDOW *window, int count)
@@ -325,7 +360,7 @@ int nano_mvwprintw64(WINDOW *window, int row, int col, const char *format, ...)
 {
 	char text[1024]; va_list args;
 	va_start(args, format);
-	int length = nano_vsnprintf64(text, sizeof(text), format, args);
+	int length = vsnprintf(text, sizeof(text), format, args);
 	va_end(args);
 	if (length < 0 || (size_t) length >= sizeof(text) ||
 		nano_wmove64(window, row, col) == ERR) { return ERR; }
@@ -347,6 +382,22 @@ int nano_ungetch64(int code)
 {
 	if (code < 0 || pushed64 != ERR) { return ERR; } pushed64 = code; return OK;
 }
+#ifdef NANO_UNIX64
+int nano_wgetch64(WINDOW *window)
+{
+	if (!valid64(window)) { return ERR; }
+	if (pushed64 != ERR) { int code = pushed64; pushed64 = ERR; return code; }
+	if (!window->nonblocking64 && nano_wrefresh64(window) == ERR) { return ERR; }
+	return nano_terminal_input64(window->nonblocking64, &the_window_resized);
+}
+
+int nano_raw64(void)
+{
+	if (nano_terminal_raw64() < 0) { return ERR; }
+	raw_mode64 = 1;
+	return OK;
+}
+#else
 static int key64(unsigned int payload, unsigned int mods)
 {
 	/* Extended key codes are nano 9.3's definitions.h fallback values. */
@@ -446,6 +497,7 @@ int nano_wgetch64(WINDOW *window)
 	}
 }
 int nano_raw64(void) { tty_raw(1); raw_mode64 = 1; return OK; }
+#endif
 int nano_noecho64(void) { return raw_mode64 ? OK : ERR; }
 int nano_nonl64(void) { return raw_mode64 ? OK : ERR; }
 int nano_curs_set64(int visible)
@@ -454,9 +506,13 @@ int nano_curs_set64(int visible)
 	int previous = cursor_visible64;
 
 	/* Both curses visible styles use the OS's blinking underline. */
+#ifdef NANO_UNIX64
+	if (nano_terminal_cursor64(visible != 0) < 0) { return ERR; }
+#else
 	if (tty_cursor(visible != 0, screen64 == NULL ? 1 : cursor_cells64()) < 0) {
 		errno = EIO; return ERR;
 	}
+#endif
 	cursor_visible64 = visible != 0;
 	return previous;
 }

@@ -1,0 +1,330 @@
+--- a/options/ansi/generic/string.cpp
++++ b/options/ansi/generic/string.cpp
+@@ -349,65 +349,66 @@
+-	case EAGAIN: s = "Operation would block (EAGAIN)"; break;
+-	case EACCES: s = "Access denied (EACCESS)"; break;
+-	case EBADF:  s = "Bad file descriptor (EBADF)"; break;
+-	case EEXIST: s = "File exists already (EEXIST)"; break;
+-	case EFAULT: s = "Access violation (EFAULT)"; break;
+-	case EINTR:  s = "Operation interrupted (EINTR)"; break;
+-	case EINVAL: s = "Invalid argument (EINVAL)"; break;
+-	case EIO:    s = "I/O error (EIO)"; break;
+-	case EISDIR: s = "Resource is directory (EISDIR)"; break;
+-	case ENOENT: s = "No such file or directory (ENOENT)"; break;
+-	case ENOMEM: s = "Out of memory (ENOMEM)"; break;
+-	case ENOTDIR: s = "Expected directory instead of file (ENOTDIR)"; break;
+-	case ENOSYS: s = "Operation not implemented (ENOSYS)"; break;
+-	case EPERM:  s = "Operation not permitted (EPERM)"; break;
+-	case EPIPE:  s = "Broken pipe (EPIPE)"; break;
+-	case ESPIPE: s = "Seek not possible (ESPIPE)"; break;
+-	case ENXIO: s = "No such device or address (ENXIO)"; break;
+-	case ENOEXEC: s = "Exec format error (ENOEXEC)"; break;
+-	case ENOSPC: s = "No space left on device (ENOSPC)"; break;
+-	case ENOTSOCK: s = "Socket operation on non-socket (ENOTSOCK)"; break;
+-	case ENOTCONN: s = "Transport endpoint is not connected (ENOTCONN)"; break;
+-	case EDOM: s = "Numerical argument out of domain (EDOM)"; break;
+-	case EILSEQ: s = "Invalid or incomplete multibyte or wide character (EILSEQ)"; break;
+-	case ERANGE: s = "Numerical result out of range (ERANGE)"; break;
+-	case E2BIG: s = "Argument list too long (E2BIG)"; break;
+-	case EADDRINUSE: s = "Address already in use (EADDRINUSE)"; break;
+-	case EADDRNOTAVAIL: s = "Cannot assign requested address (EADDRNOTAVAIL)"; break;
+-	case EAFNOSUPPORT: s = "Address family not supported by protocol (EAFNOSUPPORT)"; break;
+-	case EALREADY: s = "Operation already in progress (EALREADY)"; break;
+-	case EBADMSG: s = "Bad message (EBADMSG)"; break;
+-	case EBUSY: s = "Device or resource busy (EBUSY)"; break;
+-	case ECANCELED: s = "Operation canceled (ECANCELED)"; break;
+-	case ECHILD: s = "No child processes (ECHILD)"; break;
+-	case ECONNABORTED: s = "Software caused connection abort (ECONNABORTED)"; break;
+-	case ECONNREFUSED: s = "Connection refused (ECONNREFUSED)"; break;
+-	case ECONNRESET: s = "Connection reset by peer (ECONNRESET)"; break;
+-	case EDEADLK: s = "Resource deadlock avoided (EDEADLK)"; break;
+-	case EDESTADDRREQ: s = "Destination address required (EDESTADDRREQ)"; break;
+-	case EDQUOT: s = "Disk quota exceeded (EDQUOT)"; break;
+-	case EFBIG: s = "File too large (EFBIG)"; break;
+-	case EHOSTUNREACH: s = "No route to host (EHOSTUNREACH)"; break;
+-	case EIDRM: s = "Identifier removed (EIDRM)"; break;
+-	case EINPROGRESS: s = "Operation now in progress (EINPROGRESS)"; break;
+-	case EISCONN: s = "Transport endpoint is already connected (EISCONN)"; break;
+-	case ELOOP: s = "Too many levels of symbolic links (ELOOP)"; break;
+-	case EMFILE: s = "Too many open files (EMFILE)"; break;
+-	case EMLINK: s = "Too many links (EMLINK)"; break;
+-	case EMSGSIZE: s = "Message too long (EMSGSIZE)"; break;
+-	case EMULTIHOP: s = "Multihop attempted (EMULTIHOP)"; break;
+-	case ENAMETOOLONG: s = "File name too long (ENAMETOOLONG)"; break;
+-	case ENETDOWN: s = "Network is down (ENETDOWN)"; break;
+-	case ENETRESET: s = "Network dropped connection on reset (ENETRESET)"; break;
+-	case ENETUNREACH: s = "Network is unreachable (ENETUNREACH)"; break;
+-	case ENFILE: s = "Too many open files in system (ENFILE)"; break;
+-	case ENOBUFS: s = "No buffer space available (ENOBUFS)"; break;
+-	case ENODEV: s = "No such device (ENODEV)"; break;
+-	case ENOLCK: s = "No locks available (ENOLCK)"; break;
+-	case ENOLINK: s = "Link has been severed (ENOLINK)"; break;
+-	case ENOMSG: s = "No message of desired type (ENOMSG)"; break;
+-	case ENOPROTOOPT: s = "Protocol not available (ENOPROTOOPT)"; break;
+-	case ENOTEMPTY: s = "Directory not empty (ENOTEMPTY)"; break;
+-	case ENOTRECOVERABLE: s = "Sate not recoverable (ENOTRECOVERABLE)"; break;
+-	case ENOTSUP: s = "Operation not supported (ENOTSUP)"; break;
+-	case ENOTTY: s = "Inappropriate ioctl for device (ENOTTY)"; break;
+-	case EOVERFLOW: s = "Value too large for defined datatype (EOVERFLOW)"; break;
++	case 0: s = "성공"; break;
++	case EAGAIN: s = "지금은 실행할 수 없습니다"; break;
++	case EACCES: s = "접근 권한이 없습니다"; break;
++	case EBADF: s = "잘못된 파일 디스크립터입니다"; break;
++	case EEXIST: s = "이미 존재합니다"; break;
++	case EFAULT: s = "잘못된 메모리 주소입니다"; break;
++	case EINTR: s = "작업이 중단되었습니다"; break;
++	case EINVAL: s = "잘못된 인수입니다"; break;
++	case EIO: s = "입출력 오류입니다"; break;
++	case EISDIR: s = "디렉터리입니다"; break;
++	case ENOENT: s = "그런 파일이나 디렉터리가 없습니다"; break;
++	case ENOMEM: s = "메모리가 부족합니다"; break;
++	case ENOTDIR: s = "디렉터리가 아닙니다"; break;
++	case ENOSYS: s = "구현되지 않은 기능입니다"; break;
++	case EPERM: s = "허용되지 않은 작업입니다"; break;
++	case EPIPE: s = "파이프 연결이 끊겼습니다"; break;
++	case ESPIPE: s = "파일 위치를 변경할 수 없습니다"; break;
++	case ENXIO: s = "그런 장치나 주소가 없습니다"; break;
++	case ENOEXEC: s = "실행 파일 형식이 올바르지 않습니다"; break;
++	case ENOSPC: s = "저장 공간이 부족합니다"; break;
++	case ENOTSOCK: s = "소켓이 아닙니다"; break;
++	case ENOTCONN: s = "연결되지 않았습니다"; break;
++	case EDOM: s = "수학 함수의 정의역을 벗어났습니다"; break;
++	case EILSEQ: s = "잘못된 문자 인코딩입니다"; break;
++	case ERANGE: s = "결과가 범위를 벗어났습니다"; break;
++	case E2BIG: s = "인수 목록이 너무 깁니다"; break;
++	case EADDRINUSE: s = "이미 사용 중인 주소입니다"; break;
++	case EADDRNOTAVAIL: s = "사용할 수 없는 주소입니다"; break;
++	case EAFNOSUPPORT: s = "지원하지 않는 주소 체계입니다"; break;
++	case EALREADY: s = "이미 진행 중인 작업입니다"; break;
++	case EBADMSG: s = "잘못된 메시지입니다"; break;
++	case EBUSY: s = "사용 중입니다"; break;
++	case ECANCELED: s = "작업이 취소되었습니다"; break;
++	case ECHILD: s = "자식 프로세스가 없습니다"; break;
++	case ECONNABORTED: s = "연결이 중단되었습니다"; break;
++	case ECONNREFUSED: s = "연결이 거부되었습니다"; break;
++	case ECONNRESET: s = "상대가 연결을 끊었습니다"; break;
++	case EDEADLK: s = "교착 상태가 발생합니다"; break;
++	case EDESTADDRREQ: s = "목적지 주소가 필요합니다"; break;
++	case EDQUOT: s = "할당된 디스크 용량을 초과했습니다"; break;
++	case EFBIG: s = "파일이 너무 큽니다"; break;
++	case EHOSTUNREACH: s = "호스트에 도달할 수 없습니다"; break;
++	case EIDRM: s = "식별자가 제거되었습니다"; break;
++	case EINPROGRESS: s = "작업이 진행 중입니다"; break;
++	case EISCONN: s = "이미 연결되었습니다"; break;
++	case ELOOP: s = "심볼릭 링크가 너무 많습니다"; break;
++	case EMFILE: s = "열린 파일이 너무 많습니다"; break;
++	case EMLINK: s = "링크가 너무 많습니다"; break;
++	case EMSGSIZE: s = "메시지가 너무 깁니다"; break;
++	case EMULTIHOP: s = "경유 지점이 너무 많습니다"; break;
++	case ENAMETOOLONG: s = "파일 이름이 너무 깁니다"; break;
++	case ENETDOWN: s = "네트워크가 작동하지 않습니다"; break;
++	case ENETRESET: s = "네트워크 연결이 초기화되었습니다"; break;
++	case ENETUNREACH: s = "네트워크에 도달할 수 없습니다"; break;
++	case ENFILE: s = "시스템에 열린 파일이 너무 많습니다"; break;
++	case ENOBUFS: s = "버퍼 공간이 부족합니다"; break;
++	case ENODEV: s = "그런 장치가 없습니다"; break;
++	case ENOLCK: s = "사용 가능한 잠금이 없습니다"; break;
++	case ENOLINK: s = "링크가 끊어졌습니다"; break;
++	case ENOMSG: s = "해당 메시지가 없습니다"; break;
++	case ENOPROTOOPT: s = "사용할 수 없는 프로토콜 옵션입니다"; break;
++	case ENOTEMPTY: s = "디렉터리가 비어 있지 않습니다"; break;
++	case ENOTRECOVERABLE: s = "상태를 복구할 수 없습니다"; break;
++	case ENOTSUP: s = "지원하지 않는 작업입니다"; break;
++	case ENOTTY: s = "터미널이 아닙니다"; break;
++	case EOVERFLOW: s = "표현할 수 있는 범위를 초과했습니다"; break;
+@@ -416 +417 @@
+-	case EOPNOTSUPP: s = "Operation not supported (EOPNOTSUP)"; break;
++	case EOPNOTSUPP: s = "지원하지 않는 작업입니다"; break;
+@@ -418,42 +419,42 @@
+-	case EOWNERDEAD: s = "Owner died (EOWNERDEAD)"; break;
+-	case EPROTO: s = "Protocol error (EPROTO)"; break;
+-	case EPROTONOSUPPORT: s = "Protocol not supported (EPROTONOSUPPORT)"; break;
+-	case EPROTOTYPE: s = "Protocol wrong type for socket (EPROTOTYPE)"; break;
+-	case EROFS: s = "Read-only file system (EROFS)"; break;
+-	case ESRCH: s = "No such process (ESRCH)"; break;
+-	case ESTALE: s = "Stale file handle (ESTALE)"; break;
+-	case ETIMEDOUT: s = "Connection timed out (ETIMEDOUT)"; break;
+-	case ETXTBSY: s = "Text file busy (ETXTBSY)"; break;
+-	case EXDEV: s = "Invalid cross-device link (EXDEV)"; break;
+-	case ENODATA: s = "No data available (ENODATA)"; break;
+-	case ETIME: s = "Timer expired (ETIME)"; break;
+-	case ENOKEY: s = "Required key not available (ENOKEY)"; break;
+-	case ESHUTDOWN: s = "Cannot send after transport endpoint shutdown (ESHUTDOWN)"; break;
+-	case EHOSTDOWN: s = "Host is down (EHOSTDOWN)"; break;
+-	case EBADFD: s = "File descriptor in bad state (EBADFD)"; break;
+-	case ENOMEDIUM: s = "No medium found (ENOMEDIUM)"; break;
+-	case ENOTBLK: s = "Block device required (ENOTBLK)"; break;
+-	case ENONET: s = "Machine is not on the network (ENONET)"; break;
+-	case EPFNOSUPPORT: s = "Protocol family not supported (EPFNOSUPPORT)"; break;
+-	case ESOCKTNOSUPPORT: s = "Socket type not supported (ESOCKTNOSUPPORT)"; break;
+-	case ESTRPIPE: s = "Streams pipe error (ESTRPIPE)"; break;
+-	case EREMOTEIO: s = "Remote I/O error (EREMOTEIO)"; break;
+-	case ERFKILL: s = "Operation not possible due to RF-kill (ERFKILL)"; break;
+-	case EBADR: s = "Invalid request descriptor (EBADR)"; break;
+-	case EUNATCH: s = "Protocol driver not attached (EUNATCH)"; break;
+-	case EMEDIUMTYPE: s = "Wrong medium type (EMEDIUMTYPE)"; break;
+-	case EREMOTE: s = "Object is remote (EREMOTE)"; break;
+-	case EKEYREJECTED: s = "Key was rejected by service (EKEYREJECTED)"; break;
+-	case EUCLEAN: s = "Structure needs cleaning (EUCLEAN)"; break;
+-	case EBADSLT: s = "Invalid slot (EBADSLT)"; break;
+-	case ENOANO: s = "No anode (ENOANO)"; break;
+-	case ENOCSI: s = "No CSI structure available (ENOCSI)"; break;
+-	case ENOSTR: s = "Device not a stream (ENOSTR)"; break;
+-	case ETOOMANYREFS: s = "Too many references: cannot splice (ETOOMANYREFS)"; break;
+-	case ENOPKG: s = "Package not installed (ENOPKG)"; break;
+-	case EKEYREVOKED: s = "Key has been revoked (EKEYREVOKED)"; break;
+-	case EXFULL: s = "Exchange full (EXFULL)"; break;
+-	case ELNRNG: s = "Link number out of range (ELNRNG)"; break;
+-	case ENOTUNIQ: s = "Name not unique on network (ENOTUNIQ)"; break;
+-	case ERESTART: s = "Interrupted system call should be restarted (ERESTART)"; break;
+-	case EUSERS: s = "Too many users (EUSERS)"; break;
++	case EOWNERDEAD: s = "잠금 소유자가 종료되었습니다"; break;
++	case EPROTO: s = "프로토콜 오류입니다"; break;
++	case EPROTONOSUPPORT: s = "지원하지 않는 프로토콜입니다"; break;
++	case EPROTOTYPE: s = "잘못된 프로토콜 형식입니다"; break;
++	case EROFS: s = "읽기 전용 파일 시스템입니다"; break;
++	case ESRCH: s = "그런 프로세스가 없습니다"; break;
++	case ESTALE: s = "유효하지 않은 파일 핸들입니다"; break;
++	case ETIMEDOUT: s = "시간이 초과되었습니다"; break;
++	case ETXTBSY: s = "실행 파일이 사용 중입니다"; break;
++	case EXDEV: s = "서로 다른 파일 시스템입니다"; break;
++	case ENODATA: s = "데이터가 없습니다"; break;
++	case ETIME: s = "타이머가 만료되었습니다"; break;
++	case ENOKEY: s = "키를 찾을 수 없습니다"; break;
++	case ESHUTDOWN: s = "연결이 종료되었습니다"; break;
++	case EHOSTDOWN: s = "호스트가 작동하지 않습니다"; break;
++	case EBADFD: s = "잘못된 파일 디스크립터 상태입니다"; break;
++	case ENOMEDIUM: s = "매체가 없습니다"; break;
++	case ENOTBLK: s = "블록 장치가 필요합니다"; break;
++	case ENONET: s = "네트워크에 연결되지 않았습니다"; break;
++	case EPFNOSUPPORT: s = "지원하지 않는 프로토콜 계열입니다"; break;
++	case ESOCKTNOSUPPORT: s = "지원하지 않는 소켓 형식입니다"; break;
++	case ESTRPIPE: s = "스트림 파이프 오류입니다"; break;
++	case EREMOTEIO: s = "원격 입출력 오류입니다"; break;
++	case ERFKILL: s = "무선 장치가 차단되었습니다"; break;
++	case EBADR: s = "잘못된 요청 식별자입니다"; break;
++	case EUNATCH: s = "장치 드라이버가 연결되지 않았습니다"; break;
++	case EMEDIUMTYPE: s = "잘못된 매체 형식입니다"; break;
++	case EREMOTE: s = "원격 객체입니다"; break;
++	case EKEYREJECTED: s = "키가 거부되었습니다"; break;
++	case EUCLEAN: s = "파일 시스템 검사가 필요합니다"; break;
++	case EBADSLT: s = "잘못된 슬롯입니다"; break;
++	case ENOANO: s = "양극이 없습니다"; break;
++	case ENOCSI: s = "제어 구조가 없습니다"; break;
++	case ENOSTR: s = "스트림이 아닙니다"; break;
++	case ETOOMANYREFS: s = "참조가 너무 많습니다"; break;
++	case ENOPKG: s = "패키지가 설치되지 않았습니다"; break;
++	case EKEYREVOKED: s = "키가 폐기되었습니다"; break;
++	case EXFULL: s = "교환기가 가득 찼습니다"; break;
++	case ELNRNG: s = "링크 번호가 범위를 벗어났습니다"; break;
++	case ENOTUNIQ: s = "네트워크에 같은 이름이 있습니다"; break;
++	case ERESTART: s = "중단된 시스템 호출을 다시 시작해야 합니다"; break;
++	case EUSERS: s = "사용자가 너무 많습니다"; break;
+@@ -462 +463 @@
+-	case EIEIO: s = "Computer bought the farm; OS internal error (EIEIO)"; break;
++	case EIEIO: s = "시스템 내부 오류입니다"; break;
+@@ -466 +467 @@
+-		s = "Unknown error code (?)";
++		s = "알 수 없는 오류입니다";
+--- a/options/posix/generic/netdb.cpp
++++ b/options/posix/generic/netdb.cpp
+@@ -57,13 +57,15 @@
+-		case 0: return "Success";
+-		case EAI_AGAIN: return "Temporary failure in name resolution";
+-		case EAI_FAIL: return "Name resolution failed";
+-		case EAI_NONAME: return "Name or service not known";
+-		case EAI_SERVICE: return "Service not known";
+-		case EAI_FAMILY: return "Address family not supported";
+-		case EAI_BADFLAGS: return "Bad flags";
+-		case EAI_OVERFLOW: return "Buffer too small";
+-		case EAI_SYSTEM: return "System error";
+-	}
+-	static thread_local char buffer[128];
+-	snprintf(buffer, sizeof(buffer), "Unknown error (%d)", code);
+-	return buffer;
++		case 0: return "성공";
++		case EAI_AGAIN: return "일시적으로 이름을 확인할 수 없습니다";
++		case EAI_FAIL: return "이름 확인에 실패했습니다";
++		case EAI_NONAME: return "알 수 없는 이름 또는 서비스입니다";
++		case EAI_SERVICE: return "알 수 없는 서비스입니다";
++		case EAI_FAMILY: return "지원하지 않는 주소 체계입니다";
++		case EAI_BADFLAGS: return "잘못된 플래그입니다";
++		case EAI_OVERFLOW: return "버퍼가 너무 작습니다";
++		case EAI_SYSTEM: return "시스템 오류입니다";
++		case EAI_MEMORY: return "메모리가 부족합니다";
++		case EAI_SOCKTYPE: return "지원하지 않는 소켓 형식입니다";
++		case EAI_NODATA: return "주소 정보가 없습니다";
++		case EAI_ADDRFAMILY: return "요청한 주소 체계의 주소가 없습니다";
++		default: return "알 수 없는 이름 확인 오류입니다";
++	}
+--- a/options/posix/generic/posix_string.cpp
++++ b/options/posix/generic/posix_string.cpp
+@@ -87 +86,0 @@
+-	#define CASE_FOR(sigconst) case sigconst: s = #sigconst; break;
+@@ -90,33 +89,33 @@
+-	CASE_FOR(SIGABRT)
+-	CASE_FOR(SIGFPE)
+-	CASE_FOR(SIGILL)
+-	CASE_FOR(SIGINT)
+-	CASE_FOR(SIGSEGV)
+-	CASE_FOR(SIGTERM)
+-	CASE_FOR(SIGPROF)
+-	CASE_FOR(SIGIO)
+-	CASE_FOR(SIGPWR)
+-	CASE_FOR(SIGALRM)
+-	CASE_FOR(SIGBUS)
+-	CASE_FOR(SIGCHLD)
+-	CASE_FOR(SIGCONT)
+-	CASE_FOR(SIGHUP)
+-	CASE_FOR(SIGKILL)
+-	CASE_FOR(SIGPIPE)
+-	CASE_FOR(SIGQUIT)
+-	CASE_FOR(SIGSTOP)
+-	CASE_FOR(SIGTSTP)
+-	CASE_FOR(SIGTTIN)
+-	CASE_FOR(SIGTTOU)
+-	CASE_FOR(SIGUSR1)
+-	CASE_FOR(SIGUSR2)
+-	CASE_FOR(SIGSYS)
+-	CASE_FOR(SIGTRAP)
+-	CASE_FOR(SIGURG)
+-	CASE_FOR(SIGVTALRM)
+-	CASE_FOR(SIGXCPU)
+-	CASE_FOR(SIGXFSZ)
+-	CASE_FOR(SIGWINCH)
+-	default:
+-		mlibc::infoLogger() << "mlibc: Unknown signal number " << sig << frg::endlog;
+-		s = "Unknown signal number";
++	case SIGABRT: s = "비정상 종료"; break;
++	case SIGFPE: s = "산술 오류"; break;
++	case SIGILL: s = "잘못된 명령어"; break;
++	case SIGINT: s = "인터럽트"; break;
++	case SIGSEGV: s = "잘못된 메모리 접근"; break;
++	case SIGTERM: s = "종료 요청"; break;
++	case SIGPROF: s = "프로파일 타이머 만료"; break;
++	case SIGIO: s = "입출력 가능"; break;
++	case SIGPWR: s = "전원 이상"; break;
++	case SIGALRM: s = "알람"; break;
++	case SIGBUS: s = "버스 오류"; break;
++	case SIGCHLD: s = "자식 프로세스 상태 변경"; break;
++	case SIGCONT: s = "계속 실행"; break;
++	case SIGHUP: s = "터미널 연결 끊김"; break;
++	case SIGKILL: s = "강제 종료"; break;
++	case SIGPIPE: s = "파이프 연결 끊김"; break;
++	case SIGQUIT: s = "종료"; break;
++	case SIGSTOP: s = "정지"; break;
++	case SIGTSTP: s = "터미널에서 정지 요청"; break;
++	case SIGTTIN: s = "백그라운드 터미널 읽기"; break;
++	case SIGTTOU: s = "백그라운드 터미널 쓰기"; break;
++	case SIGUSR1: s = "사용자 신호 1"; break;
++	case SIGUSR2: s = "사용자 신호 2"; break;
++	case SIGSYS: s = "잘못된 시스템 호출"; break;
++	case SIGTRAP: s = "추적 중단점"; break;
++	case SIGURG: s = "긴급 데이터 도착"; break;
++	case SIGVTALRM: s = "가상 타이머 만료"; break;
++	case SIGXCPU: s = "CPU 시간 초과"; break;
++	case SIGXFSZ: s = "파일 크기 초과"; break;
++	case SIGWINCH: s = "창 크기 변경"; break;
++	case SIGSTKFLT: s = "스택 오류"; break;
++	case SIGCANCEL: s = "스레드 취소"; break;
++	default: s = "알 수 없는 신호";

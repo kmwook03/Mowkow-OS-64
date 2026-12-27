@@ -1,7 +1,19 @@
 #ifndef MOWKOW64_NANO_CURSES64_H
 #define MOWKOW64_NANO_CURSES64_H
 
+#ifdef NANO_UNIX64
+#include <errno.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "nano_utf64.h"
+#else
 #include "nano_posix64.h"
+#endif
 #define WINDOW struct NANO_WINDOW64
 struct NANO_WINDOW64;
 typedef uint32_t chtype;
