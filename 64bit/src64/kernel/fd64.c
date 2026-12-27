@@ -7,6 +7,7 @@
 #include <block64.h>
 #include <cache64.h>
 #include <fd64.h>
+#include <kstring64.h>
 #include <mutex64.h>
 #include "fd64_internal.h"
 #include <stddef.h>
@@ -24,6 +25,7 @@ uint32_t fd64_max_cluster;
 uint32_t fd64_alloc_hint;
 int fd64_initialized;
 int fd64_read_only;
+uint32_t fd64_chain_epoch;
 static struct MUTEX64 fd64_mutex;
 
 static int fd64_truncate_unlocked(struct FDHANDLE64 *fh, uint32_t size);
@@ -355,6 +357,41 @@ static int fd64_seek_unlocked(struct FDHANDLE64 *fh, int64_t offset,
 	return 0;
 }
 
+/* Reload a handle from its directory entry; see struct FDHANDLE64. A changed
+ * size, first cluster or chain epoch recomputes the cursor cluster. A position
+ * beyond a shrunken EOF is clamped to EOF.
+ * ponytail: clamp instead of a POSIX hole, because seeking beyond EOF is
+ * unsupported; zero-filled gaps belong with ftruncate extension.
+ */
+static int fd64_refresh_unlocked(struct FDHANDLE64 *fh)
+{
+	const struct FDINFO64 *entry;
+
+	if (fh == NULL || fh->dir.cluster == 0 || fd64_initialized == 0) {
+		return -1;
+	}
+	entry = fd64_dir_at(&fh->dir, CACHE64_READ);
+	/* No unlink exists yet; a mismatch still means the slot was reused. */
+	if (entry == NULL || entry->name[0] == 0 || entry->name[0] == 0xe5 ||
+			(entry->type & 0x18) != 0 ||
+			memcmp(entry->name, fh->info.name, sizeof(entry->name)) != 0 ||
+			memcmp(entry->ext, fh->info.ext, sizeof(entry->ext)) != 0) {
+		return -1;
+	}
+	if (fh->epoch == fd64_chain_epoch && entry->size == fh->info.size &&
+			fh->pos <= entry->size &&
+			fd64_info_cluster(entry) == fd64_info_cluster(&fh->info)) {
+		fh->info = *entry;
+		return 0;
+	}
+	fh->info = *entry;
+	if (fh->pos > fh->info.size) {
+		fh->pos = fh->info.size;
+	}
+	fh->epoch = fd64_chain_epoch;
+	return fd64_seek_unlocked(fh, fh->pos, 0);
+}
+
 static int fd64_create_unlocked(struct FDHANDLE64 *fh, const char *name)
 {
 	if (fh == NULL || fd64_initialized == 0 || fd64_read_only != 0 ||
@@ -377,20 +414,22 @@ struct FDWRITE_GROW64 {
 	uint32_t old_parent;
 };
 
+/* Returns 0 or a negative errno from fd64_alloc_cluster_checked/-EIO. */
 static int fd64_write_grow(uint32_t parent, uint32_t old_parent,
 	struct FDWRITE_GROW64 *growth, uint32_t *cluster)
 {
 	uint32_t next;
+	int status;
 
-	next = fd64_alloc_cluster();
-	if (next == 0) {
-		return -1;
+	status = fd64_alloc_cluster_checked(&next);
+	if (status != 0) {
+		return status;
 	}
 	if (parent != 0 && fd64_fat_set(parent, next) != 0) {
 		if (fd64_free_chain(next) != 0) {
 			fd64_mark_read_only();
 		}
-		return -1;
+		return -5;
 	}
 	if (growth->first == 0) {
 		growth->parent = parent;
@@ -419,7 +458,12 @@ static int fd64_write_growth_rollback(struct FDWRITE_GROW64 *growth)
 	return 0;
 }
 
-static size_t fd64_write_unlocked(struct FDHANDLE64 *fh, const void *src,
+/* Returns bytes written or -EINVAL/-EIO/-EROFS/-EFBIG/-ENOSPC. A failure
+ * before any byte restores the handle and rolls back new clusters; a later
+ * failure commits the written prefix. Sync failure keeps dirty cache data and
+ * reports -EIO although the directory entry already names the new size.
+ */
+static int64_t fd64_write_unlocked(struct FDHANDLE64 *fh, const void *src,
 	size_t size)
 {
 	struct FDHANDLE64 original;
@@ -436,20 +480,25 @@ static size_t fd64_write_unlocked(struct FDHANDLE64 *fh, const void *src,
 	uint32_t next;
 	int write_error;
 
-	if (fh == NULL || fh->dir.cluster == 0 || src == NULL ||
-			fd64_initialized == 0 || size == 0) {
+	if (fh == NULL || fh->dir.cluster == 0 || src == NULL) {
+		return -22;
+	}
+	if (size == 0) {
 		return 0;
 	}
+	if (fd64_initialized == 0) {
+		return -5;
+	}
 	if (fd64_read_only != 0) {
-		return 0;
+		return -30;
 	}
 	/* FAT directory의 파일 크기는 uint32_t다. 끝 위치를 계산하기 전에
 	   검사해 4 GiB 경계에서 fh->pos가 되감기지 않게 한다. */
 	if (size > (size_t) (UINT32_MAX - fh->pos)) {
-		return 0;
+		return -27;
 	}
 	if (fd64_file_chain_valid(&fh->info) == 0) {
-		return 0;
+		return -5;
 	}
 	original = *fh;
 	growth.parent = 0;
@@ -458,8 +507,9 @@ static size_t fd64_write_unlocked(struct FDHANDLE64 *fh, const void *src,
 	write_error = 0;
 	cb = fd64_cluster_bytes();
 	if (fd64_info_cluster(&fh->info) == 0) {
-		if (fd64_write_grow(0, 0, &growth, &cluster) != 0) {
-			return 0;
+		write_error = fd64_write_grow(0, 0, &growth, &cluster);
+		if (write_error != 0) {
+			return write_error;
 		}
 		fd64_info_set_cluster(&fh->info, cluster);
 	}
@@ -469,10 +519,11 @@ static size_t fd64_write_unlocked(struct FDHANDLE64 *fh, const void *src,
 	for (index = fh->pos / cb; index > 0; index--) {
 		next = fd64_next_cluster_unlocked(cluster);
 		if (fd64_cluster_valid(next) == 0) {
-			if (fd64_write_grow(cluster, next, &growth, &next) != 0) {
+			write_error = fd64_write_grow(cluster, next, &growth, &next);
+			if (write_error != 0) {
 				fd64_write_growth_rollback(&growth);
 				*fh = original;
-				return 0;
+				return write_error;
 			}
 		}
 		cluster = next;
@@ -488,7 +539,7 @@ static size_t fd64_write_unlocked(struct FDHANDLE64 *fh, const void *src,
 		}
 		dst = fd64_cluster_sector(fh->cluster, offset, CACHE64_WRITE);
 		if (dst == NULL) {
-			write_error = 1;
+			write_error = -5;
 			break;
 		}
 		for (i = 0; i < chunk; i++) {
@@ -504,9 +555,9 @@ static size_t fd64_write_unlocked(struct FDHANDLE64 *fh, const void *src,
 		if (size > 0 && offset + chunk == cb) {
 			next = fd64_next_cluster_unlocked(fh->cluster);
 			if (fd64_cluster_valid(next) == 0) {
-				if (fd64_write_grow(fh->cluster, next, &growth,
-						&next) != 0) {
-					write_error = 1;
+				write_error = fd64_write_grow(fh->cluster, next,
+					&growth, &next);
+				if (write_error != 0) {
 					break;
 				}
 			}
@@ -516,20 +567,20 @@ static size_t fd64_write_unlocked(struct FDHANDLE64 *fh, const void *src,
 	if (write_error != 0 && written == 0) {
 		fd64_write_growth_rollback(&growth);
 		*fh = original;
-		return 0;
+		return write_error;
 	}
 	fh->info.date = FD64_FIXED_DATE;
 	fh->info.time = FD64_FIXED_TIME;
 	if (fd64_dir_write(fh) != 0) {
 		fd64_write_growth_rollback(&growth);
 		*fh = original;
-		return 0;
+		return -5;
 	}
 	/* 공개 flush 호출이 없어, 쓰기는 디렉터리 갱신까지 즉시 동기화한다. */
 	if (fd64_sync_unlocked() < 0) {
-		return 0;
+		return -5;
 	}
-	return written;
+	return (int64_t) written;
 }
 
 static int fd64_truncate_unlocked(struct FDHANDLE64 *fh, uint32_t size)
@@ -597,6 +648,32 @@ static int fd64_truncate_unlocked(struct FDHANDLE64 *fh, uint32_t size)
 	return fd64_sync_unlocked() < 0 ? -1 : 0;
 }
 
+/* Zero-fill from EOF to `size` through checked writes on a handle copy. A
+ * failure shrinks back to the old size, so the caller sees no partial growth;
+ * if that rollback fails too, the volume is read-only and the result is -EIO.
+ * ponytail: one synced sector write at a time, each walking the chain from
+ * its start; add a bulk zero-cluster path if large growth becomes common.
+ */
+static int fd64_extend_unlocked(struct FDHANDLE64 *fh, uint32_t size)
+{
+	static const uint8_t zeros[FD64_SECTOR_SIZE];
+	struct FDHANDLE64 grow = *fh;
+	uint32_t old_size = fh->info.size;
+	int64_t written = 0;
+
+	grow.pos = old_size;
+	while (grow.pos < size && written >= 0) {
+		written = fd64_write_unlocked(&grow, zeros,
+			size - grow.pos < sizeof(zeros) ? size - grow.pos : sizeof(zeros));
+	}
+	if (written < 0 && grow.info.size != old_size &&
+			fd64_truncate_unlocked(&grow, old_size) != 0) {
+		written = -5;
+	}
+	fh->info = grow.info;
+	return written < 0 ? (int) written : 0;
+}
+
 /* Public filesystem operations are task-context only. Lock order is
    fd64_mutex -> cache64 -> block64; lower layers never call back into fd64.
    Holding the mutex for the complete operation also bounds every cache64_get
@@ -625,6 +702,21 @@ int fd64_shutdown(void)
 	if (status == 0) {
 		/* Publish before unlocking: queued writers must see the sealed volume. */
 		fd64_mark_read_only();
+	}
+	mutex64_unlock(&fd64_mutex);
+	return status;
+}
+
+int fd64_fsync_checked(struct FDHANDLE64 *fh)
+{
+	int status;
+
+	if (fh != NULL && fh->dir.cluster == 0) { return -22; }
+	if (mutex64_lock(&fd64_mutex) != 0) { return -5; }
+	if (fh != NULL && fd64_refresh_unlocked(fh) != 0) {
+		status = -5;
+	} else {
+		status = fd64_sync_unlocked() < 0 ? -5 : block64_flush();
 	}
 	mutex64_unlock(&fd64_mutex);
 	return status;
@@ -686,21 +778,43 @@ size_t fd64_read(struct FDHANDLE64 *fh, void *dst, size_t request_size)
 	if (mutex64_lock(&fd64_mutex) != 0) {
 		return 0;
 	}
-	size = fd64_read_unlocked(fh, dst, request_size);
+	size = fd64_refresh_unlocked(fh) == 0 ?
+		fd64_read_unlocked(fh, dst, request_size) : 0;
 	mutex64_unlock(&fd64_mutex);
 	return size;
 }
 
-int fd64_seek(struct FDHANDLE64 *fh, int64_t offset, int whence)
+int64_t fd64_seek_checked(struct FDHANDLE64 *fh, int64_t offset, int whence)
 {
-	int status;
+	struct FDHANDLE64 local;
+	int64_t base;
+	int64_t result;
 
-	if (mutex64_lock(&fd64_mutex) != 0) {
-		return -1;
+	if (fh == NULL || whence < 0 || whence > 2) {
+		return -22;
 	}
-	status = fd64_seek_unlocked(fh, offset, whence);
+	if (mutex64_lock(&fd64_mutex) != 0) {
+		return -5;
+	}
+	/* Seek may change traversal state before failing; commit only success. */
+	local = *fh;
+	if (fd64_refresh_unlocked(&local) != 0) {
+		result = -5;
+	} else {
+		base = whence == 0 ? 0 : (whence == 1 ? local.pos : local.info.size);
+		if (offset < -base) {
+			result = -22;
+		} else if (offset > (int64_t) local.info.size - base) {
+			result = -95;
+		} else if (fd64_seek_unlocked(&local, offset, whence) != 0) {
+			result = -5;
+		} else {
+			*fh = local;
+			result = local.pos;
+		}
+	}
 	mutex64_unlock(&fd64_mutex);
-	return status;
+	return result;
 }
 
 uint32_t fd64_next_cluster(uint32_t cluster)
@@ -727,16 +841,30 @@ int fd64_create(struct FDHANDLE64 *fh, const char *name)
 	return status;
 }
 
-size_t fd64_write(struct FDHANDLE64 *fh, const void *src, size_t size)
+int64_t fd64_write_checked(struct FDHANDLE64 *fh, const void *src, size_t size)
 {
-	size_t written;
+	int64_t written;
 
-	if (mutex64_lock(&fd64_mutex) != 0) {
+	if (fh == NULL || fh->dir.cluster == 0 || src == NULL || size > INT64_MAX) {
+		return -22;
+	}
+	if (size == 0) {
 		return 0;
 	}
-	written = fd64_write_unlocked(fh, src, size);
+	if (mutex64_lock(&fd64_mutex) != 0) {
+		return -5;
+	}
+	written = fd64_refresh_unlocked(fh) == 0 ?
+		fd64_write_unlocked(fh, src, size) : -5;
 	mutex64_unlock(&fd64_mutex);
 	return written;
+}
+
+size_t fd64_write(struct FDHANDLE64 *fh, const void *src, size_t size)
+{
+	int64_t written = fd64_write_checked(fh, src, size);
+
+	return written < 0 ? 0 : (size_t) written;
 }
 
 int fd64_truncate(struct FDHANDLE64 *fh, uint32_t size)
@@ -746,7 +874,35 @@ int fd64_truncate(struct FDHANDLE64 *fh, uint32_t size)
 	if (mutex64_lock(&fd64_mutex) != 0) {
 		return -1;
 	}
-	status = fd64_truncate_unlocked(fh, size);
+	status = fd64_refresh_unlocked(fh) == 0 ?
+		fd64_truncate_unlocked(fh, size) : -1;
+	mutex64_unlock(&fd64_mutex);
+	return status;
+}
+
+int fd64_truncate_checked(struct FDHANDLE64 *fh, int64_t size)
+{
+	uint32_t pos;
+	int status;
+
+	if (fh == NULL || fh->dir.cluster == 0 || size < 0) { return -22; }
+	if (size > UINT32_MAX) { return -27; }
+	if (mutex64_lock(&fd64_mutex) != 0) { return -5; }
+	if (fd64_refresh_unlocked(fh) != 0) {
+		status = -5;
+	} else if (fd64_read_only) {
+		status = -30;
+	} else {
+		pos = fh->pos;
+		if ((uint32_t) size > fh->info.size) {
+			status = fd64_extend_unlocked(fh, (uint32_t) size);
+		} else {
+			status = fd64_truncate_unlocked(fh, (uint32_t) size) == 0 ? 0 : -5;
+		}
+		/* Resizing never moves the cursor; a shrink clamps it to EOF. */
+		if (pos > fh->info.size) { pos = fh->info.size; }
+		if (fd64_seek_unlocked(fh, pos, 0) != 0 && status == 0) { status = -5; }
+	}
 	mutex64_unlock(&fd64_mutex);
 	return status;
 }
@@ -822,12 +978,16 @@ int fd64_open_checked(struct FDHANDLE64 *fh, const char *name, unsigned int flag
 	struct FDHANDLE64 local;
 	int status;
 
-	if (fh == NULL || name == NULL || (flags & ~7U) ||
-		((flags & 3U) && !(flags & FILE_WRITING64))) { return -22; }
-	if (name[0] == '/' && name[1] == 0) { return -21; }
+	if (fh == NULL || name == NULL || (flags & ~15U) ||
+		((flags & 3U) && !(flags & FILE_WRITING64)) ||
+		((flags & FD64_OPEN_EXCL) && !(flags & FILE_CREATE64))) { return -22; }
+	if (name[0] == '/' && name[1] == 0) {
+		return flags & FD64_OPEN_EXCL ? -17 : -21;
+	}
 	if (mutex64_lock(&fd64_mutex) != 0) { return -5; }
 	status = fd64_lookup_checked(&local, name);
-	if (status == 0 && (local.info.type & 0x10)) { status = -21; }
+	if (status == 0 && (flags & FD64_OPEN_EXCL)) { status = -17; }
+	else if (status == 0 && (local.info.type & 0x10)) { status = -21; }
 	if ((status == 0 || status == -2) && (flags & FILE_WRITING64) &&
 		(fd64_read_only || (status == 0 && (local.info.type & 1)))) { status = -13; }
 	if (status == -2 && (flags & FILE_CREATE64)) {
@@ -850,7 +1010,7 @@ int64_t fd64_read_checked(struct FDHANDLE64 *fh, void *dst, size_t size)
 		return -22;
 	}
 	if (mutex64_lock(&fd64_mutex) != 0) { return -5; }
-	if (!fd64_initialized || fh->pos > fh->info.size ||
+	if (fd64_refresh_unlocked(fh) != 0 || fh->pos > fh->info.size ||
 		!fd64_file_chain_valid(&fh->info)) {
 		result = -5;
 	} else {

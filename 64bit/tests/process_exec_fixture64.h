@@ -54,7 +54,8 @@ static void exec_transaction64(void)
 	owner->state = PROCESS_RUNNING64; owner->thread.task = &task;
 	owner->thread.saved_kernel_rsp = 0x12340;
 	task.process = owner; current_task64 = &task;
-	owner->files[3].used = owner->files[4].used = owner->files[4].cloexec = 1;
+	install_file_fixture64(owner, 3, 0, 0);
+	install_file_fixture64(owner, 4, 0, 1);
 	irq_off64 = 1; assert(address_space_activate64(old->space) == 0); irq_off64 = 0;
 	assert(process64_set_tls64(old->heap.base + 0x800) == 0);
 	assert(tls_pointer64 == old->heap.base + 0x800);
@@ -123,8 +124,11 @@ static void exec_transaction64(void)
 	assert(exec_fixture64(owner) == -12 && owner->memory == old);
 	for (unsigned int i = 0; i < 3; i++) { assert(address_space_destroy64(&occupied[i]) == 0); }
 	owner->console = (struct CONSOLE64 *) &console_tokens64[0];
+	assert(process_file_stdio64(owner, owner->console) == 0);
+	assert(process_file_set_cloexec64(owner, 1, 1) == 0);
 	closing_console64 = owner->console;
 	assert(exec_fixture64(owner) == -4 && owner->memory == old && live_pages64 == baseline);
+	assert(owner->files[1].used && owner->files[1].cloexec == 1);
 	owner->console = NULL; closing_console64 = NULL;
 	/* A root/backing retirement error after commit cannot turn success into
 	 * failure or free the still-running supervisor continuation stack.
@@ -134,6 +138,9 @@ static void exec_transaction64(void)
 	uintptr_t entry = owner->thread.entry_storage.kernel_address;
 
 	assert(exec_fixture64(owner) == 0);
+	assert(!owner->files[1].used && !owner->files[1].cloexec);
+	assert(owner->files[0].used && owner->files[2].used);
+	assert(owner->files[2].shared->references == 1);
 	assert(owner->memory != old && old->space != NULL && old->space->state == AS_REAP64);
 	free_fail64 = -1;
 	assert(process64_release_image(old) == 0);

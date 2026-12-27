@@ -90,9 +90,10 @@ static void fork_transaction64(void)
 	task.process = parent; current_task64 = &task;
 	irq_off64 = 1; assert(address_space_activate64(parent->memory->space) == 0); irq_off64 = 0;
 	unix_fixture64(); assert(exec_fixture64(parent) == 0);
-	parent->files[3].used = 1; parent->files[3].fh.pos = 7;
-	parent->files[4].used = parent->files[4].cloexec = 1;
-	parent->closed_stdio = 4;
+	install_file_fixture64(parent, 3, 7, 0);
+	install_file_fixture64(parent, 4, 0, 1);
+	assert(process_file_stdio64(parent, (struct CONSOLE64 *) &console_tokens64[0]) == 0);
+	assert(process_fd_close64(parent, 2) == 0);
 	parent->memory->anon_pages[0] = 1;
 	*(uint64_t *) parent->memory->heap_backing = 0x12345678;
 	size_t base = live_pages64;
@@ -107,15 +108,13 @@ static void fork_transaction64(void)
 	assert(child->thread.fork_context.tls == context.tls);
 	assert(child->files[3].shared == parent->files[3].shared);
 	assert(child->files[3].shared->references == 2 && child->files[4].cloexec);
-	assert(child->closed_stdio == 4 && child->memory->anon_pages[0] == 1);
+	assert(child->files[1].shared == parent->files[1].shared && !child->files[2].used);
+	assert(child->files[1].shared->references == 2 && child->memory->anon_pages[0] == 1);
 	assert(child->memory->heap_backing != parent->memory->heap_backing);
 	assert(*(uint64_t *) child->memory->heap_backing == 0x12345678);
 	*(uint64_t *) child->memory->heap_backing = 9;
 	assert(*(uint64_t *) parent->memory->heap_backing == 0x12345678);
-	struct FDHANDLE64 *handle;
-
-	assert(process_file_lock64(&child->files[3], &handle) == 0);
-	handle->pos = 19; process_file_unlock64(&child->files[3]);
+	child->files[3].shared->handle.pos = 19;
 	assert(parent->files[3].shared->handle.pos == 19);
 	assert(process64_wait_user64(pid, (void *) parent->memory->heap.base, 1) == 0);
 	assert(*(uint64_t *) parent->memory->heap_backing == 0x12345678);

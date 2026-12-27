@@ -23,7 +23,7 @@
 #define UNIX64_SYS_TCB_SET 0x108     /* aligned writable user thread pointer */
 #define UNIX64_SYS_ANON_ALLOC 0x109  /* page-multiple size -> zeroed RW address */
 #define UNIX64_SYS_ANON_FREE 0x10a   /* exact address, size; internal libc arena */
-#define UNIX64_SYS_OPEN 0x10b        /* root filename, flags; read-only bridge */
+#define UNIX64_SYS_OPEN 0x10b        /* root filename, UNIX64_OPEN_* flags -> fd */
 #define UNIX64_SYS_CLOSE 0x10c       /* fd */
 #define UNIX64_SYS_SEEK 0x10d        /* fd, signed offset, whence -> offset */
 #define UNIX64_SYS_ISATTY 0x10e      /* fd -> 0 or negative errno */
@@ -38,7 +38,86 @@
 #define UNIX64_SYS_SIGNAL_RAISE 0x113
 #define UNIX64_SYS_SIGNAL_RETURN 0x114
 #define UNIX64_SYS_SIGNAL_SEND 0x115 /* positive PID; coalesced, deferred while active */
+#define UNIX64_SYS_FCNTL 0x116       /* fd, wire command, argument */
+/* oldfd, newfd -> newfd over every slot, stdio included. Invalid source/range
+ * is EBADF. Replacement clears CLOEXEC; self-dup keeps it. Failure preserves
+ * the target.
+ */
+#define UNIX64_SYS_DUP2 0x117
+/* fd, signed length -> 0. Needs write access (EBADF) and a FAT file (EINVAL);
+ * negative is EINVAL, beyond 4 GiB - 1 EFBIG. Growth reads back as zeros and
+ * a failed growth is rolled back. The shared offset never moves.
+ */
+#define UNIX64_SYS_FTRUNCATE 0x118
+/* fd -> 0 once all dirty FAT data/metadata and the device cache are flushed.
+ * Any access mode; console streams are EINVAL. fdatasync uses the same call.
+ */
+#define UNIX64_SYS_FSYNC 0x119
+/* -> 0 or the writeback/device errno; libc sync() discards it. Failed
+ * writeback keeps dirty data for a later retry.
+ */
+#define UNIX64_SYS_SYNC 0x11a
+/* fd, buffer, count, signed offset -> signed count; the shared offset never
+ * moves. Seekable FAT files only (console ESPIPE); negative offset EINVAL.
+ * PREAD beyond EOF returns 0; PWRITE beyond EOF or on an APPEND OFD is ENOTSUP.
+ */
+#define UNIX64_SYS_PREAD 0x11b
+#define UNIX64_SYS_PWRITE 0x11c
+/* fd or bounded FAT-root path, struct UNIX_STAT64 * -> 0. FAT has no owners
+ * or permission bits: uid/gid are 0 and mode is S_IFREG 0644 or S_IFDIR 0755,
+ * minus write bits for the read-only attribute. All three times are the FAT
+ * modification time read as UTC (0 if absent); links is 1 and blocks counts
+ * 512-byte units. The root directory is inode 1. Console FSTAT is S_IFCHR.
+ */
+#define UNIX64_SYS_FSTAT 0x11d
+#define UNIX64_SYS_STAT 0x11e
+#define UNIX64_S_IFMT 0170000
+#define UNIX64_S_IFCHR 0020000
+#define UNIX64_S_IFDIR 0040000
+#define UNIX64_S_IFREG 0100000
+/* bounded FAT-root path, signed length -> 0. FTRUNCATE semantics without an
+ * fd: a directory is EISDIR, a read-only file or volume EACCES, as for a
+ * writable OPEN. Every open handle to the file sees the new size.
+ */
+#define UNIX64_SYS_TRUNCATE 0x11f
+/* Wire commands are independent of libc's F_* values. GETFD ignores argument;
+ * SETFD accepts only FD_CLOEXEC bits. Unsupported commands return EINVAL.
+ */
+#define UNIX64_F_GETFD 1
+#define UNIX64_F_SETFD 2
+/* Any open source; out-of-range minimum is EINVAL.
+ * Returns the lowest free FD >= minimum, or EMFILE when no slot remains.
+ * DUPFD clears CLOEXEC; DUPFD_CLOEXEC sets it. Both share the source offset.
+ */
+#define UNIX64_F_DUPFD 3
+#define UNIX64_F_DUPFD_CLOEXEC 4
+/* Per-OFD status word, shared by dup/fork aliases. GETFL ignores argument and
+ * returns an FL access mode plus APPEND/NONBLOCK. SETFL ignores access-mode
+ * bits, replaces APPEND/NONBLOCK and rejects other bits with EINVAL.
+ * NONBLOCK on a stream (console) is ENOTSUP. FL values are not open flags.
+ */
+#define UNIX64_F_GETFL 5
+#define UNIX64_F_SETFL 6
+#define UNIX64_FL_RDONLY 0
+#define UNIX64_FL_WRONLY 1
+#define UNIX64_FL_RDWR 2
+#define UNIX64_FL_ACCMODE 3
+#define UNIX64_FL_APPEND 4
+#define UNIX64_FL_NONBLOCK 8
+#define UNIX64_FD_CLOEXEC 1
+/* OPEN flags: no access bit is read-only; WRONLY and RDWR are exclusive.
+ * CREAT/TRUNC need write access and act on the bounded FAT root only;
+ * CREAT alone opens an existing file; CREAT|EXCL makes an existing name
+ * EEXIST, and EXCL without CREAT is EINVAL. APPEND sets UNIX64_FL_APPEND.
+ * Other bits are EINVAL.
+ */
 #define UNIX64_OPEN_CLOEXEC 1
+#define UNIX64_OPEN_WRONLY 2
+#define UNIX64_OPEN_RDWR 4
+#define UNIX64_OPEN_CREAT 8
+#define UNIX64_OPEN_TRUNC 16
+#define UNIX64_OPEN_APPEND 32
+#define UNIX64_OPEN_EXCL 64
 #define UNIX64_WAIT_NOHANG 1
 
 #define UNIX64_ENOEXEC 8

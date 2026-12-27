@@ -42,19 +42,21 @@ static int validate_filename_utf864(const char *name, size_t length)
 
 static struct FDHANDLE64 *syscall_file64(struct PROCESS64 *process, uint64_t fd)
 {
-	if (fd < 3 || fd >= PROCESS64_MAX_FILES || process->files[fd].used == 0) {
+	/* Legacy file-only calls never reach console streams, even duplicated. */
+	if (fd < 3 || fd >= PROCESS64_MAX_FILES || process->files[fd].used == 0 ||
+		process_file_tty64(&process->files[fd])) {
 		return NULL;
 	}
-	return process->files[fd].shared != NULL ?
-		&process->files[fd].shared->handle : &process->files[fd].fh;
+	return process->files[fd].shared != NULL ? &process->files[fd].shared->handle : NULL;
 }
 
 static int syscall_open64(struct PROCESS64 *process, const char *path, uint64_t flags)
 {
-	struct FDHANDLE64 *fh;
 	char name[FD64_NAME_MAX];
 	int64_t length;
-	size_t i;
+	int fd;
+	int status;
+	unsigned int open_flags = 0;
 
 	/* Check the full register before any narrowing or filesystem mutation. */
 	if ((flags & ~(uint64_t) (O_CREAT | O_TRUNC)) != 0) {
@@ -64,46 +66,31 @@ static int syscall_open64(struct PROCESS64 *process, const char *path, uint64_t 
 	if (length < 0 || validate_filename_utf864(name, (size_t) length) != 0) {
 		return -1;
 	}
-	for (i = 3; i < PROCESS64_MAX_FILES; i++) {
-		if (process->files[i].used == 0) {
-			fh = &process->files[i].fh;
-			if (fd64_open(fh, name) == 0) {
-				if ((flags & O_CREAT) == 0 || fd64_create(fh, name) == 0) {
-					return -2;
-				}
-			} else if ((flags & O_TRUNC) != 0 && fd64_truncate(fh, 0) != 0) {
-				return -2;
-			}
-			process->files[i].used = 1;
-			process->files[i].cloexec = 0;
-			return (int) i;
-		}
-	}
-	return -3;
+	if (flags & O_CREAT) { open_flags |= FILE_CREATE64; }
+	if (flags & O_TRUNC) { open_flags |= FILE_TRUNCATE64; }
+	status = process_file_open_legacy64(process, name, open_flags, &fd);
+	if (status == -23 || status == -24) { return -3; }
+	return status != 0 ? -2 : fd;
 }
 
 static int64_t syscall_write64(struct PROCESS64 *process, uint64_t fd,
 	const void *buffer, uint64_t size)
 {
-	struct FDHANDLE64 *fh;
 	void *snapshot;
 
 	if (size > INT64_MAX ||
 		!process64_user_range_valid(buffer, (size_t) size)) { return -1; }
-	fh = syscall_file64(process, fd);
-	if (fh == NULL && !((fd == 1 || fd == 2) && process->console != NULL)) { return -1; }
+	if (fd >= PROCESS64_MAX_FILES || !process->files[fd].used) { return -1; }
 	snapshot = process64_io_buffer((size_t) size);
 	if (snapshot == NULL || copy_from_user64(snapshot, buffer, (size_t) size) != 0) {
 		return -1;
 	}
-	if (fd == 1 || fd == 2) {
-		console64_write_con(process->console, snapshot, size);
-		return (int64_t) size;
-	}
-	if (process_file_lock64(&process->files[fd], &fh) != 0) { return -1; }
-	int64_t result = (int64_t) fd64_write(fh, snapshot, (size_t) size);
+	int64_t result = process_file_write64(&process->files[fd], snapshot, (size_t) size);
 
-	process_file_unlock64(&process->files[fd]);
+	/* Legacy ABI: backend failure is a zero count; descriptor failure is -1. */
+	if (result < 0) {
+		return result == -5 || result == -27 || result == -28 || result == -30 ? 0 : -1;
+	}
 	return result;
 }
 
@@ -114,30 +101,23 @@ static int64_t syscall_write64(struct PROCESS64 *process, uint64_t fd,
 static int64_t syscall_read64(struct PROCESS64 *process, uint64_t fd,
 	void *buffer, uint64_t size, int checked)
 {
-	struct FDHANDLE64 *fh = syscall_file64(process, fd);
 	struct USER_ACCESS64 access = {0};
 	void *snapshot;
 	int64_t result;
 
-	if (fd == 0 && process->fork_task != NULL) { return -95; }
-	if (checked && fh == NULL) { return -9; }
+	/* Checked reads remain a FAT-file API; unchecked reads follow any FD. */
+	if (checked && syscall_file64(process, fd) == NULL) { return -9; }
 	if (size > INT64_MAX) { return checked ? -22 : -1; }
 	if (!process64_user_write_valid(buffer, (size_t) size)) { return checked ? -14 : -1; }
-	if (fh == NULL && !(fd == 0 && process->console != NULL)) { return -1; }
+	if (fd >= PROCESS64_MAX_FILES || !process->files[fd].used) { return -1; }
 	snapshot = process64_io_buffer((size_t) size);
 	if (snapshot == NULL) { return checked ? -12 : -1; }
 	if (user_access_begin64(&access, buffer, (size_t) size, USER_WRITE64) != 0) {
 		return checked ? -14 : -1;
 	}
-	if (fd == 0) { result = (int64_t) console64_read_con(process->console, snapshot, size); }
-	else {
-		result = process_file_lock64(&process->files[fd], &fh);
-		if (result == 0) {
-			result = checked ? fd64_read_checked(fh, snapshot, (size_t) size) :
-				(int64_t) fd64_read(fh, snapshot, (size_t) size);
-			process_file_unlock64(&process->files[fd]);
-		}
-	}
+	result = process_file_read64(&process->files[fd], snapshot, (size_t) size);
+	/* Legacy ABI: backend failure is a zero count; descriptor failure is -1. */
+	if (!checked && result < 0) { result = result == -5 ? 0 : -1; }
 	if (result >= 0) {
 		if ((uint64_t) result > size) { result = -5; }
 		else if (copy_to_user_access64(&access, snapshot, (size_t) result) != 0) {
@@ -148,14 +128,15 @@ static int64_t syscall_read64(struct PROCESS64 *process, uint64_t fd,
 	return result;
 }
 
-static int syscall_stat64(struct FDHANDLE64 *file, const char *name, void *buffer)
+static int syscall_stat64(struct PROCESS64_FILE *file, const char *name, void *buffer)
 {
 	struct FILE_INFO64 info;
 	struct USER_ACCESS64 access = {0};
 	int status = user_access_begin64(&access, buffer, sizeof(info), USER_WRITE64);
 
 	if (status != 0) { return status; }
-	status = fd64_stat_checked(file, name, &info);
+	status = file != NULL ? process_file_stat64(file, &info) :
+		fd64_stat_checked(NULL, name, &info);
 	if (status == 0) { status = copy_to_user_access64(&access, &info, sizeof(info)); }
 	user_access_end64(&access);
 	return status;
@@ -164,25 +145,18 @@ static int syscall_stat64(struct FDHANDLE64 *file, const char *name, void *buffe
 static int syscall_seek64(struct PROCESS64 *process, uint64_t fd,
 	int64_t offset, uint64_t whence)
 {
-	struct FDHANDLE64 *fh = syscall_file64(process, fd);
-
-	if (fh == NULL || whence > 2) {
+	if (syscall_file64(process, fd) == NULL || whence > 2) {
 		return -1;
 	}
-	if (process_file_lock64(&process->files[fd], &fh) != 0) { return -1; }
-	int status = fd64_seek(fh, offset, (int) whence);
-
-	process_file_unlock64(&process->files[fd]);
-	return status;
+	/* Legacy ABI: 0 or -1; a failed seek preserves the shared cursor. */
+	return process_file_seek64(&process->files[fd], offset, (int) whence) < 0 ? -1 : 0;
 }
 
 static int syscall_close64(struct PROCESS64 *process, uint64_t fd)
 {
-	if (syscall_file64(process, fd) == NULL) {
-		return -1;
-	}
-	process_file_close64(&process->files[fd]);
-	return 0;
+	/* Legacy close rejects stdio and retains its single -1 error result. */
+	if (fd < 3 || fd >= PROCESS64_MAX_FILES) { return -1; }
+	return process_fd_close64(process, (int) fd) == 0 ? 0 : -1;
 }
 
 static int64_t syscall_file_call64(struct PROCESS64 *process,
@@ -207,17 +181,12 @@ static int64_t syscall_file_call64(struct PROCESS64 *process,
 		if (operation == FILE_STAT64) {
 			return syscall_stat64(NULL, name, (void *) arg1);
 		}
-		for (size_t i = 3; i < PROCESS64_MAX_FILES; i++) {
-			if (!process->files[i].used) {
-				status = fd64_open_checked(&process->files[i].fh, name,
-					(unsigned int) arg1);
-				if (status != 0) { return status; }
-				process->files[i].used = 1;
-				process->files[i].cloexec = 0;
-				return (int64_t) i;
-			}
-		}
-		return -24;
+		int fd;
+
+		status = process_file_open64(process, name, (unsigned int) arg1,
+			PROCESS_FILE_READ64 | (arg1 & FILE_WRITING64 ? PROCESS_FILE_WRITE64 : 0),
+			0, &fd);
+		return status != 0 ? status : fd;
 	}
 	if (operation != FILE_READ64 && operation != FILE_SYNC64 &&
 		operation != FILE_FSTAT64) { return -38; }
@@ -232,11 +201,7 @@ static int64_t syscall_file_call64(struct PROCESS64 *process,
 		return fd64_sync() < 0 ? -5 : 0;
 	}
 	if (!process64_user_write_valid((void *) arg1, sizeof(info))) { return -14; }
-	status = process_file_lock64(&process->files[arg0], &fh);
-	if (status != 0) { return status; }
-	status = syscall_stat64(fh, NULL, (void *) arg1);
-	process_file_unlock64(&process->files[arg0]);
-	return status;
+	return syscall_stat64(&process->files[arg0], NULL, (void *) arg1);
 }
 
 static uintptr_t syscall_alloc64(struct PROCESS64 *process, uint64_t request)
@@ -397,7 +362,7 @@ uint64_t syscall_handler64(struct INTERRUPT_FRAME64 *frame)
 			}
 			if (process->memory->abi == UNIX64_ABI_VERSION) {
 				frame->rax = (uint64_t) unix_bridge_call64(process, frame->rax,
-					frame->rdi, frame->rsi, frame->rdx);
+					frame->rdi, frame->rsi, frame->rdx, frame->r10);
 				return 0;
 			}
 		}

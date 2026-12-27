@@ -1,5 +1,4 @@
-/* Temporary v1 console/read-only FAT and libc-arena boundary until VFS/VM. */
-#include <console64.h>
+/* Temporary v1 FAT-root file and libc-arena boundary until VFS/VM. */
 #include <kstring64.h>
 #include <process64.h>
 #include <process_file64.h>
@@ -13,53 +12,37 @@ _Static_assert(UNIX_HEAP_SIZE64 / USER_PAGE_SIZE64 < UINT16_MAX,
 
 static int valid_fd64(const struct PROCESS64 *process, uint64_t fd)
 {
-	if (fd >= PROCESS64_MAX_FILES) { return 0; }
-	if (fd < 3) {
-		return process->console != NULL && !(process->closed_stdio & (1U << fd));
-	}
-	return process->files[fd].used;
+	return fd < PROCESS64_MAX_FILES && process->files[fd].used;
 }
 
+/* offset is NULL for cursor I/O, else the positional PREAD/PWRITE offset. */
 static int64_t unix_io64(struct PROCESS64 *process, uint64_t fd,
-	void *buffer, uint64_t size, int writing)
+	void *buffer, uint64_t size, int writing, const int64_t *offset)
 {
 	struct USER_ACCESS64 access = {0};
+	struct PROCESS64_FILE *file;
 	void *snapshot;
 	int64_t result;
 
-	if (!valid_fd64(process, fd) || (writing && fd == 0) ||
-		(!writing && (fd == 1 || fd == 2))) { return -9; }
-	/* FAT's legacy unsigned write result cannot express a reliable errno. */
-	if (writing && fd >= 3) { return -30; }
-	if (size > INT64_MAX) { return -22; }
+	if (!valid_fd64(process, fd)) { return -9; }
+	file = &process->files[fd];
+	result = process_file_check64(file, writing);
+	if (result != 0) { return result; }
+	if (size > INT64_MAX || (offset != NULL && *offset < 0)) { return -22; }
 	if (size == 0) { return 0; }
-	/* The temporary console has one owner task/FIFO reader. Shared TTY input
-	 * needs A3's reader queue; never sleep a fork child's parent task here.
-	 */
-	if (!writing && fd == 0 && process->fork_task != NULL) { return -95; }
 	if (writing ? !process64_user_range_valid(buffer, size) :
 		!process64_user_write_valid(buffer, size)) { return -14; }
 	snapshot = process64_io_buffer(size);
 	if (snapshot == NULL) { return -12; }
 	if (writing) {
 		if (copy_from_user64(snapshot, buffer, size) != 0) { return -14; }
-		console64_write_con(process->console, snapshot, size);
-		return (int64_t) size;
+		return offset != NULL ? process_file_pwrite64(file, snapshot, size, *offset) :
+			process_file_write64(file, snapshot, size);
 	}
 	result = user_access_begin64(&access, buffer, size, USER_WRITE64);
 	if (result != 0) { return result; }
-	if (fd == 0) {
-		result = (int64_t) console64_read_con(process->console, snapshot, size);
-		if (result < 0) { result = -4; }
-	} else {
-		struct FDHANDLE64 *file;
-
-		result = process_file_lock64(&process->files[fd], &file);
-		if (result == 0) {
-			result = fd64_read_checked(file, snapshot, size);
-			process_file_unlock64(&process->files[fd]);
-		}
-	}
+	result = offset != NULL ? process_file_pread64(file, snapshot, size, *offset) :
+		process_file_read64(file, snapshot, size);
 	if (result >= 0) {
 		if ((uint64_t) result > size) { result = -5; }
 		else if (copy_to_user_access64(&access, snapshot, result) != 0) { result = -14; }
@@ -68,26 +51,150 @@ static int64_t unix_io64(struct PROCESS64 *process, uint64_t fd,
 	return result;
 }
 
+/* FAT date/time carries no zone; read it as UTC. Absent or invalid fields
+ * yield 0; an impossible day such as Feb 31 normalizes into the next month.
+ */
+static int64_t unix_fat_time64(uint16_t date, uint16_t time)
+{
+	int64_t year = 1980 + (date >> 9), month = (date >> 5) & 15, day = date & 31;
+	int64_t hour = time >> 11, minute = (time >> 5) & 63, second = (time & 31) * 2;
+
+	if (month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) {
+		return 0;
+	}
+	/* Civil date to days since 1970-01-01, with March-based years. */
+	year -= month <= 2;
+	int64_t era = year / 400, of_era = year - era * 400;
+	int64_t of_year = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+	int64_t days = era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468;
+
+	return days * 86400 + hour * 3600 + minute * 60 + second;
+}
+
+static void unix_stat_fill64(struct UNIX_STAT64 *wire, const struct FILE_INFO64 *info)
+{
+	int64_t time = unix_fat_time64(info->date64, info->time64);
+
+	memset(wire, 0, sizeof(*wire));
+	wire->device = 1;
+	/* FAT identities are directory slot positions (cluster >= 2); root is 0. */
+	wire->inode = info->identity64 != 0 ? info->identity64 : 1;
+	wire->links = 1;
+	wire->size = info->size64;
+	wire->blocks = ((int64_t) info->size64 + 511) / 512;
+	wire->mode = info->flags64 & FILE_DIRECTORY64 ? UNIX64_S_IFDIR | 0755 :
+		UNIX64_S_IFREG | 0644;
+	if (info->flags64 & FILE_READONLY64) { wire->mode &= ~0222U; }
+	wire->block_size = 512;
+	wire->access_time.seconds = wire->modify_time.seconds =
+		wire->change_time.seconds = time;
+}
+
+/* by_path selects STAT; a NULL user path must not become FSTAT of fd 0.
+ * The output lease spans backend work and copyout.
+ */
+static int64_t unix_stat64(struct PROCESS64 *process, uint64_t fd,
+	const char *path, int by_path, void *buffer)
+{
+	struct USER_ACCESS64 access = {0};
+	struct FILE_INFO64 info;
+	struct UNIX_STAT64 wire;
+	char name[FD64_NAME_MAX];
+	int64_t status;
+
+	if (by_path) {
+		status = copy_string_from_user64(name, sizeof(name), path);
+		if (status < 0) { return status; }
+		if (status == 0) { return -2; }
+	} else if (!valid_fd64(process, fd)) {
+		return -9;
+	}
+	status = user_access_begin64(&access, buffer, sizeof(wire), USER_WRITE64);
+	if (status != 0) { return status; }
+	if (!by_path && process_file_tty64(&process->files[fd])) {
+		memset(&wire, 0, sizeof(wire));
+		wire.links = 1;
+		wire.mode = UNIX64_S_IFCHR | 0600;
+		wire.block_size = 512;
+	} else {
+		status = by_path ? fd64_stat_checked(NULL, name, &info) :
+			process_file_stat64(&process->files[fd], &info);
+		if (status == 0) { unix_stat_fill64(&wire, &info); }
+	}
+	if (status == 0) { status = copy_to_user_access64(&access, &wire, sizeof(wire)); }
+	user_access_end64(&access);
+	return status;
+}
+
+/* A transient handle owns nothing, so it needs no close. The lookup and the
+ * resize take the filesystem mutex separately; a slot reused in between
+ * fails the resize's reload (EIO) rather than resizing another file.
+ */
+static int64_t unix_truncate64(const char *path, int64_t size)
+{
+	struct FDHANDLE64 handle;
+	char name[FD64_NAME_MAX];
+	int64_t status = copy_string_from_user64(name, sizeof(name), path);
+
+	if (status < 0) { return status; }
+	if (status == 0) { return -2; }
+	if (size < 0) { return -22; }
+	status = fd64_open_checked(&handle, name, FILE_WRITING64);
+	return status != 0 ? status : fd64_truncate_checked(&handle, size);
+}
+
+/* Translate internal PROCESS_FILE_* bits to the wire status word. */
+static int64_t unix_getfl64(struct PROCESS64 *process, int fd)
+{
+	unsigned int flags = 0;
+	int status = process_file_get_status64(process, fd, &flags);
+	unsigned int access = flags & (PROCESS_FILE_READ64 | PROCESS_FILE_WRITE64);
+
+	if (status != 0) { return status; }
+	return (access == PROCESS_FILE_WRITE64 ? UNIX64_FL_WRONLY :
+		access == PROCESS_FILE_READ64 ? UNIX64_FL_RDONLY : UNIX64_FL_RDWR) |
+		(flags & PROCESS_FILE_APPEND64 ? UNIX64_FL_APPEND : 0) |
+		(flags & PROCESS_FILE_NONBLOCK64 ? UNIX64_FL_NONBLOCK : 0);
+}
+
+static int64_t unix_setfl64(struct PROCESS64 *process, int fd, uint64_t wire)
+{
+	if (wire & ~(uint64_t) (UNIX64_FL_ACCMODE | UNIX64_FL_APPEND |
+		UNIX64_FL_NONBLOCK)) { return -22; }
+	return process_file_set_status64(process, fd,
+		(wire & UNIX64_FL_APPEND ? PROCESS_FILE_APPEND64 : 0) |
+		(wire & UNIX64_FL_NONBLOCK ? PROCESS_FILE_NONBLOCK64 : 0));
+}
+
 static int64_t unix_open64(struct PROCESS64 *process, const char *path, uint64_t flags)
 {
 	char name[FD64_NAME_MAX];
 	int64_t length;
 	int status;
+	int fd;
+	const uint64_t known = UNIX64_OPEN_CLOEXEC | UNIX64_OPEN_WRONLY | UNIX64_OPEN_RDWR |
+		UNIX64_OPEN_CREAT | UNIX64_OPEN_TRUNC | UNIX64_OPEN_APPEND | UNIX64_OPEN_EXCL;
+	const uint64_t writing = flags & (UNIX64_OPEN_WRONLY | UNIX64_OPEN_RDWR);
+	unsigned int backend = 0;
+	unsigned int mode;
 
-	if (flags & ~(uint64_t) UNIX64_OPEN_CLOEXEC) { return -22; }
+	if ((flags & ~known) || writing == (UNIX64_OPEN_WRONLY | UNIX64_OPEN_RDWR) ||
+		(!writing && (flags & (UNIX64_OPEN_CREAT | UNIX64_OPEN_TRUNC))) ||
+		((flags & UNIX64_OPEN_EXCL) && !(flags & UNIX64_OPEN_CREAT))) { return -22; }
+	mode = writing == UNIX64_OPEN_WRONLY ? PROCESS_FILE_WRITE64 :
+		(writing ? PROCESS_FILE_READ64 | PROCESS_FILE_WRITE64 : PROCESS_FILE_READ64);
+	if (flags & UNIX64_OPEN_APPEND) { mode |= PROCESS_FILE_APPEND64; }
+	if (writing) { backend |= FILE_WRITING64; }
+	if (flags & UNIX64_OPEN_CREAT) { backend |= FILE_CREATE64; }
+	if (flags & UNIX64_OPEN_TRUNC) { backend |= FILE_TRUNCATE64; }
+	if (flags & UNIX64_OPEN_EXCL) { backend |= FD64_OPEN_EXCL; }
 	length = copy_string_from_user64(name, sizeof(name), path);
 	if (length < 0) { return length; }
 	if (length == 0) { return -2; }
 	/* fd64_open_checked validates UTF-8 and the bounded FAT root name. */
-	for (size_t i = 3; i < PROCESS64_MAX_FILES; i++) {
-		if (process->files[i].used) { continue; }
-		status = fd64_open_checked(&process->files[i].fh, name, 0);
-		if (status != 0) { return status; }
-		process->files[i].used = 1;
-		process->files[i].cloexec = !!(flags & UNIX64_OPEN_CLOEXEC);
-		return (int64_t) i;
-	}
-	return -24;
+	status = process_file_open64(process, name, backend, mode,
+		!!(flags & UNIX64_OPEN_CLOEXEC), &fd);
+	return status != 0 ? status : fd;
 }
 
 static int64_t unix_anon64(struct PROCESS_IMAGE64 *memory,
@@ -126,12 +233,12 @@ static int64_t unix_anon64(struct PROCESS_IMAGE64 *memory,
 }
 
 int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
-	uint64_t a0, uint64_t a1, uint64_t a2)
+	uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3)
 {
-	struct FDHANDLE64 temporary;
-	struct FDHANDLE64 *file;
-	int64_t base, offset;
+	int64_t offset = (int64_t) a3;
 	int status;
+	int cloexec;
+	int newfd;
 
 	switch (number) {
 	case UNIX64_SYS_SIGNAL_SET: return process64_signal_set64(a0, a1);
@@ -142,38 +249,56 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_GETPID: return process->pid;
 	case UNIX64_SYS_GETPPID: return process->parent_pid;
 	case UNIX64_SYS_WAITPID: return process64_wait_user64((int64_t) a0, (void *) a1, a2);
-	case UNIX64_SYS_READ: return unix_io64(process, a0, (void *) a1, a2, 0);
-	case UNIX64_SYS_WRITE: return unix_io64(process, a0, (void *) a1, a2, 1);
+	case UNIX64_SYS_READ: return unix_io64(process, a0, (void *) a1, a2, 0, NULL);
+	case UNIX64_SYS_WRITE: return unix_io64(process, a0, (void *) a1, a2, 1, NULL);
+	case UNIX64_SYS_PREAD: return unix_io64(process, a0, (void *) a1, a2, 0, &offset);
+	case UNIX64_SYS_PWRITE: return unix_io64(process, a0, (void *) a1, a2, 1, &offset);
 	case UNIX64_SYS_OPEN: return unix_open64(process, (const char *) a0, a1);
+	case UNIX64_SYS_FSTAT: return unix_stat64(process, a0, NULL, 0, (void *) a1);
+	case UNIX64_SYS_STAT: return unix_stat64(process, 0, (const char *) a0, 1, (void *) a1);
+	case UNIX64_SYS_TRUNCATE: return unix_truncate64((const char *) a0, (int64_t) a1);
+	case UNIX64_SYS_DUP2:
+		if (!valid_fd64(process, a0) || a1 >= PROCESS64_MAX_FILES) { return -9; }
+		status = process_file_dup264(process, (int) a0, (int) a1);
+		return status != 0 ? status : (int64_t) a1;
+	case UNIX64_SYS_FCNTL:
+		/* Validate full-width wire values before narrowing to internal ints. */
+		if (!valid_fd64(process, a0)) { return -9; }
+		if (a1 == UNIX64_F_DUPFD || a1 == UNIX64_F_DUPFD_CLOEXEC) {
+			if (a2 >= PROCESS64_MAX_FILES) { return -22; }
+			status = process_file_dup64(process, (int) a0, (int) a2,
+				a1 == UNIX64_F_DUPFD_CLOEXEC, &newfd);
+			return status != 0 ? status : newfd;
+		}
+		if (a1 == UNIX64_F_GETFL) { return unix_getfl64(process, (int) a0); }
+		if (a1 == UNIX64_F_SETFL) { return unix_setfl64(process, (int) a0, a2); }
+		if (a1 == UNIX64_F_GETFD) {
+			status = process_file_get_cloexec64(process, (int) a0, &cloexec);
+			return status != 0 ? status : (cloexec ? UNIX64_FD_CLOEXEC : 0);
+		}
+		if (a1 != UNIX64_F_SETFD || (a2 & ~(uint64_t) UNIX64_FD_CLOEXEC)) {
+			return -22;
+		}
+		return process_file_set_cloexec64(process, (int) a0, !!(a2 & UNIX64_FD_CLOEXEC));
 	case UNIX64_SYS_ANON_ALLOC: return unix_anon64(process->memory, 0, a0, 0);
 	case UNIX64_SYS_ANON_FREE: return unix_anon64(process->memory, a0, a1, 1);
 	case UNIX64_SYS_CLOSE:
-		if (!valid_fd64(process, a0)) { return -9; }
-		if (a0 < 3) { process->closed_stdio |= 1U << a0; }
-		else { process_file_close64(&process->files[a0]); }
-		return 0;
+		if (a0 >= PROCESS64_MAX_FILES) { return -9; }
+		return process_fd_close64(process, (int) a0);
 	case UNIX64_SYS_ISATTY:
 		if (!valid_fd64(process, a0)) { return -9; }
-		return a0 < 3 ? 0 : -25;
+		return process_file_tty64(&process->files[a0]) ? 0 : -25;
 	case UNIX64_SYS_SEEK:
 		if (!valid_fd64(process, a0)) { return -9; }
-		if (a0 < 3) { return -29; }
 		if (a2 > 2) { return -22; }
-		status = process_file_lock64(&process->files[a0], &file);
-		if (status != 0) { return status; }
-		base = a2 == 0 ? 0 : (a2 == 1 ? file->pos : file->info.size);
-		offset = (int64_t) a1;
-		if (offset < -base) { status = -22; goto seek_out; }
-		if (offset > (int64_t) file->info.size - base) { status = -95; goto seek_out; }
-		/* Legacy seek may mutate its cursor before a chain read fails. */
-		temporary = *file;
-		status = fd64_seek(&temporary, offset, (int) a2);
-		if (status != 0) { status = -5; }
-		else { *file = temporary; }
-seek_out:
-		base = file->pos;
-		process_file_unlock64(&process->files[a0]);
-		return status != 0 ? status : base;
+		return process_file_seek64(&process->files[a0], (int64_t) a1, (int) a2);
+	case UNIX64_SYS_FTRUNCATE:
+		if (!valid_fd64(process, a0)) { return -9; }
+		return process_file_truncate64(&process->files[a0], (int64_t) a1);
+	case UNIX64_SYS_FSYNC:
+		if (!valid_fd64(process, a0)) { return -9; }
+		return process_file_sync64(&process->files[a0]);
+	case UNIX64_SYS_SYNC: return fd64_fsync_checked(NULL);
 	default: return -38;
 	}
 }

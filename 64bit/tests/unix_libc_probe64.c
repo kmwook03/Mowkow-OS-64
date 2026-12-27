@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/auxv.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -240,6 +241,32 @@ int main(int argc, char **argv)
 	REQUIRE(fd >= 3);
 	REQUIRE(read(fd, buffer, sizeof(buffer)) == 11 && memcmp(buffer, "libc-input\n", 11) == 0);
 	REQUIRE(read(fd, buffer, sizeof(buffer)) == 0);
+	/* FAT duplicates share the offset; descriptor flags stay per FD. */
+	REQUIRE(fcntl(fd, F_GETFL) == O_RDONLY);
+	REQUIRE(write(fd, "x", 1) == -1 && errno == EBADF);
+	REQUIRE(fcntl(fd, F_GETFD) == FD_CLOEXEC);
+	int copy = fcntl(fd, F_DUPFD, fd);
+
+	REQUIRE(copy > fd && fcntl(copy, F_GETFD) == 0);
+	REQUIRE(lseek(copy, 0, SEEK_CUR) == 11);
+	/* Status flags belong to the shared OFD; console NONBLOCK awaits A3. */
+	REQUIRE(fcntl(copy, F_SETFL, O_RDWR | O_APPEND | O_NONBLOCK) == 0);
+	REQUIRE(fcntl(fd, F_GETFL) == (O_RDONLY | O_APPEND | O_NONBLOCK));
+	REQUIRE(fcntl(fd, F_SETFL, 0) == 0 && fcntl(copy, F_GETFL) == O_RDONLY);
+	REQUIRE(fcntl(0, F_SETFL, O_NONBLOCK) == -1 && errno == ENOTSUP);
+	REQUIRE(fcntl(1, F_GETFL) == O_WRONLY);
+	REQUIRE(fcntl(copy, F_SETFD, FD_CLOEXEC) == 0 && fcntl(copy, F_GETFD) == FD_CLOEXEC);
+	REQUIRE(dup2(fd, copy) == copy && fcntl(copy, F_GETFD) == 0);
+	REQUIRE(close(copy) == 0);
+	/* Stdio is an ordinary OFD: dup takes the lowest FD and stdin redirects. */
+	int saved = dup(0);
+
+	REQUIRE(saved == copy && isatty(saved));
+	REQUIRE(write(saved, "x", 1) == -1 && errno == EBADF);
+	REQUIRE(dup2(fd, 0) == 0 && !isatty(0) && errno == ENOTTY);
+	REQUIRE(lseek(0, 0, SEEK_SET) == 0 && read(0, buffer, 4) == 4);
+	REQUIRE(memcmp(buffer, "libc", 4) == 0 && lseek(fd, 0, SEEK_CUR) == 4);
+	REQUIRE(dup2(saved, 0) == 0 && isatty(0) && close(saved) == 0);
 	REQUIRE(lseek(fd, 5, SEEK_SET) == 5);
 	REQUIRE(read(fd, buffer, sizeof(buffer)) == 6 && memcmp(buffer, "input\n", 6) == 0);
 	REQUIRE(close(fd) == 0);
@@ -252,6 +279,94 @@ int main(int argc, char **argv)
 	REQUIRE(strcmp(buffer, "libc-input\n") == 0);
 	REQUIRE(fgetc(stream) == EOF && feof(stream) && !ferror(stream));
 	REQUIRE(fclose(stream) == 0);
+	/* Checked FAT writes: create/truncate, append across OFDs, then readback. */
+	REQUIRE(open("libc.out", O_RDONLY | O_CREAT) == -1 && errno == EINVAL);
+	REQUIRE(open("libc.out", O_WRONLY | O_EXCL) == -1 && errno == EINVAL);
+	fd = open("libc.out", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	REQUIRE(fd >= 0 && close(fd) == 0);
+	REQUIRE(open("libc.out", O_WRONLY | O_CREAT | O_EXCL) == -1 && errno == EEXIST);
+	fd = open("libc.out", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	REQUIRE(fd >= 0 && fcntl(fd, F_GETFL) == O_WRONLY);
+	REQUIRE(write(fd, "abc", 3) == 3 && read(fd, buffer, 1) == -1 && errno == EBADF);
+	REQUIRE(close(fd) == 0);
+	fd = open("libc.out", O_RDWR | O_APPEND);
+	REQUIRE(fd >= 0 && fcntl(fd, F_GETFL) == (O_RDWR | O_APPEND));
+	REQUIRE(lseek(fd, 0, SEEK_SET) == 0 && write(fd, "de", 2) == 2);
+	REQUIRE(lseek(fd, 0, SEEK_CUR) == 5 && lseek(fd, 0, SEEK_SET) == 0);
+	REQUIRE(read(fd, buffer, sizeof(buffer)) == 5 && memcmp(buffer, "abcde", 5) == 0);
+	REQUIRE(close(fd) == 0);
+	/* Separate OFDs share the FAT entry: another OFD's O_TRUNC shrinks this
+	 * reader's view, and its cursor never follows the freed cluster.
+	 */
+	int reader = open("libc.out", O_RDONLY);
+
+	REQUIRE(reader >= 0 && read(reader, buffer, 2) == 2);
+	fd = open("libc.out", O_WRONLY | O_TRUNC);
+	REQUIRE(fd >= 0 && write(fd, "xyz", 3) == 3 && close(fd) == 0);
+	REQUIRE(lseek(reader, 0, SEEK_CUR) == 2);
+	REQUIRE(read(reader, buffer, sizeof(buffer)) == 1 && buffer[0] == 'z');
+	REQUIRE(close(reader) == 0);
+	/* ftruncate keeps the offset, zero-fills growth and needs write access. */
+	fd = open("libc.out", O_RDWR);
+	REQUIRE(fd >= 0 && lseek(fd, 2, SEEK_SET) == 2);
+	REQUIRE(ftruncate(fd, -1) == -1 && errno == EINVAL);
+	REQUIRE(ftruncate(fd, 600) == 0 && lseek(fd, 0, SEEK_CUR) == 2);
+	REQUIRE(lseek(fd, 0, SEEK_END) == 600 && lseek(fd, 590, SEEK_SET) == 590);
+	REQUIRE(read(fd, buffer, sizeof(buffer)) == 10);
+	REQUIRE(memcmp(buffer, "\0\0\0\0\0\0\0\0\0\0", 10) == 0);
+	REQUIRE(lseek(fd, 0, SEEK_SET) == 0 && read(fd, buffer, 4) == 4);
+	REQUIRE(memcmp(buffer, "xyz\0", 4) == 0);
+	REQUIRE(ftruncate(fd, 1) == 0 && lseek(fd, 0, SEEK_CUR) == 1);
+	REQUIRE(close(fd) == 0);
+	reader = open("libc.out", O_RDONLY);
+	REQUIRE(reader >= 0 && ftruncate(reader, 0) == -1 && errno == EBADF);
+	REQUIRE(read(reader, buffer, sizeof(buffer)) == 1 && buffer[0] == 'x');
+	REQUIRE(close(reader) == 0);
+	REQUIRE(ftruncate(1, 0) == -1 && errno == EINVAL);
+	/* pread/pwrite leave the shared offset alone; APPEND rejects pwrite. */
+	fd = open("libc.out", O_RDWR);
+	REQUIRE(fd >= 0 && pwrite(fd, "pq", 2, 1) == 2 && lseek(fd, 0, SEEK_CUR) == 0);
+	REQUIRE(pread(fd, buffer, sizeof(buffer), 1) == 2 && memcmp(buffer, "pq", 2) == 0);
+	REQUIRE(pread(fd, buffer, 1, 9) == 0 && pread(fd, buffer, 1, -1) == -1 && errno == EINVAL);
+	REQUIRE(pwrite(fd, "z", 1, 9) == -1 && errno == ENOTSUP);
+	REQUIRE(read(fd, buffer, 1) == 1 && buffer[0] == 'x' && close(fd) == 0);
+	fd = open("libc.out", O_WRONLY | O_APPEND);
+	REQUIRE(fd >= 0 && pwrite(fd, "z", 1, 0) == -1 && errno == ENOTSUP);
+	REQUIRE(pread(fd, buffer, 1, 0) == -1 && errno == EBADF && close(fd) == 0);
+	REQUIRE(pread(0, buffer, 1, 0) == -1 && errno == ESPIPE);
+	/* stat/fstat translate FAT metadata; dirfds wait for the VFS. */
+	struct stat info, other;
+
+	fd = open("libc.out", O_RDONLY);
+	REQUIRE(fd >= 0 && fstat(fd, &info) == 0 && stat("libc.out", &other) == 0);
+	REQUIRE(S_ISREG(info.st_mode) && (info.st_mode & 0777) == 0644 && info.st_size == 3);
+	REQUIRE(info.st_ino == other.st_ino && info.st_dev == other.st_dev && info.st_nlink == 1);
+	REQUIRE(info.st_mtim.tv_sec == 1767225600 && info.st_blocks == 1);
+	REQUIRE(fstatat(AT_FDCWD, "libc.out", &other, 0) == 0 && other.st_ino == info.st_ino);
+	REQUIRE(fstatat(fd, "", &other, AT_EMPTY_PATH) == 0 && other.st_size == 3);
+	REQUIRE(fstatat(fd, "libc.out", &other, 0) == -1 && errno == ENOTSUP);
+	REQUIRE(stat("/", &other) == 0 && S_ISDIR(other.st_mode) && other.st_ino == 1);
+	REQUIRE(stat("absent", &other) == -1 && errno == ENOENT && close(fd) == 0);
+	REQUIRE(fstat(1, &info) == 0 && S_ISCHR(info.st_mode));
+	REQUIRE(fstat(99, &info) == -1 && errno == EBADF);
+	/* truncate resizes by path; open OFDs see the new size, offsets stay. */
+	reader = open("libc.out", O_RDONLY);
+	REQUIRE(reader >= 0 && lseek(reader, 2, SEEK_SET) == 2);
+	REQUIRE(truncate("libc.out", 5) == 0 && lseek(reader, 0, SEEK_CUR) == 2);
+	REQUIRE(read(reader, buffer, sizeof(buffer)) == 3 && memcmp(buffer, "q\0\0", 3) == 0);
+	REQUIRE(truncate("libc.out", 3) == 0 && stat("libc.out", &info) == 0);
+	REQUIRE(info.st_size == 3 && close(reader) == 0);
+	REQUIRE(truncate("libc.out", -1) == -1 && errno == EINVAL);
+	REQUIRE(truncate("absent", 0) == -1 && errno == ENOENT);
+	REQUIRE(truncate("", 0) == -1 && errno == ENOENT);
+	REQUIRE(truncate("/", 0) == -1 && errno == EISDIR);
+	/* fsync/fdatasync flush the device for any access mode; streams cannot. */
+	reader = open("libc.out", O_RDONLY);
+	REQUIRE(reader >= 0 && fsync(reader) == 0 && fdatasync(reader) == 0);
+	REQUIRE(close(reader) == 0);
+	REQUIRE(fsync(1) == -1 && errno == EINVAL);
+	REQUIRE(fsync(99) == -1 && errno == EBADF);
+	sync();
 	if (round > 0) {
 		char next[8];
 		char *args[] = {"libcprobe", argv[1], next, NULL};

@@ -25,6 +25,10 @@ static uint32_t fail_data_lba;
 static uint32_t flush_calls;
 static uint32_t fail_read_lba64 = UINT32_MAX;
 static int truncate_order_seen;
+static int fail_flush64;
+static int device_flush_status64;
+static uint32_t device_flush_calls64;
+static uint32_t flushes_at_device64;
 static uint32_t mutex_depth;
 
 int mutex64_lock(struct MUTEX64 *mutex)
@@ -86,6 +90,10 @@ int cache64_flush(uint32_t start, uint32_t end, int meta)
 	(void) end;
 	(void) meta;
 	flush_calls++;
+	if (fail_flush64 > 0) {
+		fail_flush64--;
+		return -1;
+	}
 	if (flush_calls == 1) {
 		entry = (const struct FDINFO64 *) sectors[fd64_data_lba];
 		if (entry->size == 0 && fd64_info_cluster(entry) == 0 &&
@@ -94,6 +102,14 @@ int cache64_flush(uint32_t start, uint32_t end, int meta)
 		}
 	}
 	return 0;
+}
+
+int block64_flush(void)
+{
+	if (mutex_depth != 1) { return -99; }
+	device_flush_calls64++;
+	flushes_at_device64 = flush_calls;
+	return device_flush_status64;
 }
 
 static void write32(uint8_t *p, uint32_t value)
@@ -144,6 +160,9 @@ static void reset_volume(void)
 	flush_calls = 0;
 	fail_read_lba64 = UINT32_MAX;
 	truncate_order_seen = 0;
+	fail_flush64 = 0;
+	device_flush_status64 = 0;
+	device_flush_calls64 = flushes_at_device64 = 0;
 	fat_set(2, FD64_FAT_LAST);
 	for (i = 0; i < FD64_SECTOR_SIZE / sizeof(struct FDINFO64); i++) {
 		entry = (struct FDINFO64 *) sectors[fd64_data_lba] + i;
@@ -298,29 +317,27 @@ static int test_unicode_names64(void)
 
 static int test_file_size_and_seek_bounds(void)
 {
-	struct FDHANDLE64 before;
+	struct FDINFO64 *entry;
 	struct FDHANDLE64 fh;
 	const char byte = 'x';
-	uint32_t i;
 
 	reset_empty_root();
-	for (i = 0; i < sizeof(fh.info); i++) {
-		((uint8_t *) &fh.info)[i] = 0;
-	}
+	entry = (struct FDINFO64 *) sectors[fd64_data_lba];
+	memcpy(entry->name, "BOUNDS  ", sizeof(entry->name));
+	memcpy(entry->ext, "TXT", sizeof(entry->ext));
+	entry->type = 0x20;
+	memset(&fh, 0, sizeof(fh));
+	fh.info = *entry;
 	fh.dir.cluster = 2;
-	fh.dir.offset = 0;
-	fh.pos = UINT32_MAX;
-	fh.cluster = 0;
-	before = fh;
-	CHECK64(fd64_write(&fh, &byte, 1) == 0);
-	CHECK64(fh.pos == before.pos && fh.info.size == before.info.size);
 	if (SIZE_MAX > UINT32_MAX) {
-		fh.pos = 0;
-		CHECK64(fd64_write(&fh, &byte, (size_t) UINT32_MAX + 1) == 0);
+		CHECK64(fd64_write_checked(&fh, &byte, (size_t) UINT32_MAX + 1) == -27);
+		CHECK64(fh.pos == 0 && fh.info.size == 0);
 	}
-	fh.pos = 0;
-	CHECK64(fd64_seek(&fh, INT64_MIN, 1) == -1);
-	CHECK64(fh.pos == 0);
+	/* Another handle may shrink the file under this cursor: reload clamps it. */
+	fh.pos = UINT32_MAX;
+	CHECK64(fd64_seek_checked(&fh, INT64_MIN, 1) == -22 && fh.pos == UINT32_MAX);
+	CHECK64(fd64_seek_checked(&fh, 0, 1) == 0 && fh.pos == 0);
+	CHECK64(fd64_write(&fh, &byte, 1) == 1 && fh.pos == 1 && entry->size == 1);
 	return 0;
 }
 
@@ -366,6 +383,7 @@ static int test_success_and_read_only(void)
 	CHECK64(fh.info.name[0] == 'N');
 	fd64_read_only = 1;
 	CHECK64(fd64_dir_create(&fh, "blocked.txt") == 0);
+	CHECK64(fd64_write_checked(&fh, "x", 1) == -30);
 	return 0;
 }
 
@@ -385,12 +403,23 @@ static int test_write_allocation_rollback(void)
 	fh.cluster = 0;
 	before = fh;
 	fail_data_lba = fd64_data_lba + 1;
-	CHECK64(fd64_write(&fh, &byte, 1) == 0);
+	CHECK64(fd64_write_checked(&fh, &byte, 1) == -5);
 	CHECK64(fat_get(3) == 0);
 	CHECK64(fd64_info_cluster(&fh.info) ==
 		fd64_info_cluster(&before.info));
 	CHECK64(fh.pos == before.pos);
 	CHECK64(fd64_read_only == 0);
+	/* A full FAT is ENOSPC; an unreadable FAT may hide space and is EIO. */
+	for (uint32_t cluster = 3; cluster <= TEST_MAX_CLUSTER; cluster++) {
+		fat_set(cluster, FD64_FAT_LAST);
+	}
+	CHECK64(fd64_write_checked(&fh, &byte, 1) == -28);
+	fat_set(TEST_MAX_CLUSTER, 0);
+	fail_read_lba64 = fd64_reserved_sectors;
+	CHECK64(fd64_write_checked(&fh, &byte, 1) == -5);
+	fail_read_lba64 = UINT32_MAX;
+	CHECK64(fd64_info_cluster(&fh.info) == 0 && fh.pos == before.pos);
+	CHECK64(fd64_read_only == 0 && fat_get(TEST_MAX_CLUSTER) == 0);
 	return 0;
 }
 
@@ -434,21 +463,23 @@ static int test_checked_io64(void)
 	CHECK64(fd64_open_checked(&fh, "NEW.TXT", 7) == -5);
 	CHECK64(sectors[fd64_data_lba][0] == 0 && flush_calls == 0);
 	fail_read_lba64 = UINT32_MAX;
-	CHECK64(fd64_open_checked(&fh, "NEW.TXT", 7) == 0);
+	CHECK64(fd64_open_checked(&fh, "NEW.TXT", 4 | FD64_OPEN_EXCL) == -22);
+	CHECK64(fd64_open_checked(&fh, "NEW.TXT", 5 | FD64_OPEN_EXCL) == 0);
 	memset(data, 'x', sizeof(data));
 	CHECK64(fd64_write(&fh, data, 1024) == 1024);
 	CHECK64(fd64_stat_checked(NULL, "NEW.TXT", &info) == 0 && info.size64 == 1024);
 	CHECK64(info.identity64 == ((uint64_t) fh.dir.cluster << 32 | fh.dir.offset));
-	CHECK64(fd64_seek(&fh, 0, 0) == 0);
+	CHECK64(fd64_seek_checked(&fh, 0, 0) == 0);
 	fail_read_lba64 = fd64_data_lba + 2;
 	CHECK64(fd64_read_checked(&fh, data, 1024) == -5 && fh.pos == 512);
 	fail_read_lba64 = UINT32_MAX;
-	CHECK64(fd64_seek(&fh, 0, 0) == 0);
+	CHECK64(fd64_seek_checked(&fh, 0, 0) == 0);
 	CHECK64(fd64_read_checked(&fh, data, sizeof(data)) == 1024);
 	CHECK64(fd64_read_checked(&fh, data, 1) == 0);
 	CHECK64(fd64_stat_checked(NULL, "/", &info) == 0 && (info.flags64 & FILE_DIRECTORY64));
 	CHECK64(info.identity64 == 0);
 	CHECK64(fd64_open_checked(&saved, "/", 7) == -21);
+	CHECK64(fd64_open_checked(&saved, "/", 5 | FD64_OPEN_EXCL) == -17);
 	/* A long spelling must not match a truncated 8.3 candidate and truncate it. */
 	CHECK64(fd64_stat_checked(NULL, "NEW.TXT.EXTRA", &info) == -2);
 	CHECK64(fd64_open_checked(&saved, "NEW.TXT.EXTRA", 7) == 0);
@@ -456,6 +487,10 @@ static int test_checked_io64(void)
 	CHECK64(fd64_stat_checked(NULL, "NEW.TXT", &info) == 0 && info.size64 == 1024);
 	struct FDINFO64 *entry = fd64_dir_at(&fh.dir, CACHE64_WRITE_META);
 
+	/* EXCL reports an existing name before its directory/read-only state. */
+	saved = fh;
+	CHECK64(fd64_open_checked(&fh, "NEW.TXT", 5 | FD64_OPEN_EXCL) == -17);
+	CHECK64(memcmp(&fh, &saved, sizeof(fh)) == 0 && entry->size == 1024);
 	entry->type |= 1;
 	CHECK64(fd64_open_checked(&saved, "NEW.TXT", 7) == -13 && entry->size == 1024);
 	CHECK64(fd64_open_checked(&saved, "NEW.TXT", 0) == 0);
@@ -471,9 +506,144 @@ static int test_checked_io64(void)
 	return 0;
 }
 
+/* Handles naming one file share its directory entry, never stale copies. */
+static int test_shared_entry_reload64(void)
+{
+	struct FDHANDLE64 a, b, other;
+	unsigned char data[1024];
+	unsigned char got[512];
+
+	reset_empty_root();
+	CHECK64(fd64_open_checked(&a, "SHARE.TXT", 5) == 0);
+	CHECK64(fd64_open_checked(&b, "SHARE.TXT", 0) == 0);
+	memset(data, 'a', sizeof(data));
+	CHECK64(fd64_write_checked(&a, data, sizeof(data)) == 1024);
+	/* B opened before the first cluster existed and still reads A's bytes. */
+	CHECK64(fd64_read_checked(&b, got, 512) == 512 && got[0] == 'a');
+	/* Shrink, let another file take the freed cluster, then regrow A to the
+	 * same size and first cluster: B's cached cursor names OTHER's cluster.
+	 */
+	CHECK64(fd64_truncate(&a, 512) == 0);
+	CHECK64(fd64_open_checked(&other, "OTHER.TXT", 5) == 0);
+	memset(data, 'o', 512);
+	CHECK64(fd64_write_checked(&other, data, 512) == 512);
+	memset(data, 'b', 512);
+	CHECK64(fd64_seek_checked(&a, 512, 0) == 512);
+	CHECK64(fd64_write_checked(&a, data, 512) == 512);
+	CHECK64(fd64_read_checked(&b, got, 512) == 512);
+	CHECK64(got[0] == 'b' && got[511] == 'b');
+	/* A shrink below B's cursor clamps it instead of following freed clusters. */
+	CHECK64(fd64_truncate(&a, 0) == 0);
+	CHECK64(fd64_read_checked(&b, got, 1) == 0 && b.pos == 0);
+	CHECK64(fd64_seek_checked(&b, 0, 1) == 0);
+	CHECK64(fd64_seek_checked(&b, 1, 0) == -95 && b.pos == 0);
+	CHECK64(fd64_seek_checked(&b, -1, 1) == -22 && fd64_seek_checked(&b, 0, 3) == -22);
+	return 0;
+}
+
+/* ftruncate keeps the cursor, zero-fills growth and rolls back failed growth. */
+static int test_truncate_checked64(void)
+{
+	struct FDHANDLE64 fh;
+	struct FDINFO64 *entry;
+	unsigned char data[1400];
+	uint32_t i;
+
+	reset_empty_root();
+	CHECK64(fd64_open_checked(&fh, "GROW.TXT", 5) == 0);
+	entry = fd64_dir_at(&fh.dir, CACHE64_WRITE_META);
+	memset(data, 'x', 700);
+	CHECK64(fd64_write_checked(&fh, data, 700) == 700);
+	CHECK64(fd64_info_cluster(entry) == 3 && fat_get(3) == 4);
+	CHECK64(fd64_seek_checked(&fh, 600, 0) == 600);
+	CHECK64(fd64_truncate_checked(&fh, -1) == -22);
+	CHECK64(fd64_truncate_checked(&fh, (int64_t) UINT32_MAX + 1) == -27);
+	CHECK64(fh.pos == 600 && entry->size == 700);
+	/* Shrink frees the tail and clamps a cursor beyond the new EOF. */
+	CHECK64(fd64_truncate_checked(&fh, 100) == 0);
+	CHECK64(entry->size == 100 && fh.pos == 100);
+	CHECK64(fat_get(3) == FD64_FAT_LAST && fat_get(4) == 0);
+	CHECK64(fd64_read_checked(&fh, data, 1) == 0);
+	/* Growth overwrites stale bytes past the old EOF and keeps the cursor. */
+	CHECK64(fd64_truncate_checked(&fh, 1300) == 0);
+	CHECK64(entry->size == 1300 && fh.pos == 100);
+	CHECK64(fd64_seek_checked(&fh, 0, 0) == 0);
+	CHECK64(fd64_read_checked(&fh, data, sizeof(data)) == 1300);
+	for (i = 0; i < 1300; i++) {
+		CHECK64(data[i] == (i < 100 ? 'x' : 0));
+	}
+	CHECK64(fd64_seek_checked(&fh, 50, 0) == 50);
+	CHECK64(fd64_truncate_checked(&fh, 1300) == 0 && fh.pos == 50);
+	/* A full FAT is ENOSPC without growth. */
+	for (i = 3; i <= TEST_MAX_CLUSTER; i++) {
+		if (fat_get(i) == 0) { fat_set(i, FD64_FAT_LAST); }
+	}
+	CHECK64(fd64_truncate_checked(&fh, 1300 + 512) == -28);
+	CHECK64(entry->size == 1300 && fh.pos == 50 && fd64_read_only == 0);
+	/* One free cluster for a two-cluster growth: the zeroed prefix is undone. */
+	fat_set(TEST_MAX_CLUSTER, 0);
+	CHECK64(fd64_truncate_checked(&fh, 1300 + 1024) == -28);
+	CHECK64(entry->size == 1300 && fh.pos == 50 && fd64_read_only == 0);
+	CHECK64(fat_get(TEST_MAX_CLUSTER) == 0);
+	CHECK64(fd64_read_checked(&fh, data, sizeof(data)) == 1250);
+	fd64_read_only = 1;
+	CHECK64(fd64_truncate_checked(&fh, 0) == -30 && entry->size == 1300);
+	fd64_read_only = 0;
+	fh.dir.cluster = 0;
+	CHECK64(fd64_truncate_checked(&fh, 0) == -22);
+	return 0;
+}
+
+/* fsync writes back the whole cache, then flushes the device; never seals. */
+static int test_fsync_checked64(void)
+{
+	struct FDHANDLE64 fh;
+	struct FDINFO64 *entry;
+	uint32_t flushes;
+
+	reset_empty_root();
+	CHECK64(fd64_open_checked(&fh, "SYNC.TXT", 5) == 0);
+	CHECK64(fd64_write_checked(&fh, "data", 4) == 4);
+	flushes = flush_calls;
+	CHECK64(fd64_fsync_checked(&fh) == 0 && device_flush_calls64 == 1);
+	/* All three ordered writeback ranges precede the device flush. */
+	CHECK64(flushes_at_device64 == flushes + 3 && flush_calls == flushes + 3);
+	CHECK64(fd64_fsync_checked(NULL) == 0 && device_flush_calls64 == 2);
+	device_flush_status64 = -5;
+	CHECK64(fd64_fsync_checked(&fh) == -5 && fd64_read_only == 0);
+	device_flush_status64 = 0;
+	/* One failed pass retries; a repeated failure skips the device flush. */
+	fail_flush64 = 1;
+	CHECK64(fd64_fsync_checked(&fh) == 0 && device_flush_calls64 == 4);
+	fail_flush64 = 2;
+	CHECK64(fd64_fsync_checked(NULL) == -5 && device_flush_calls64 == 4);
+	CHECK64(fd64_read_only == 1);
+	/* A sealed or read-only volume with nothing dirty still syncs. */
+	CHECK64(fd64_fsync_checked(&fh) == 0 && device_flush_calls64 == 5);
+	fd64_read_only = 0;
+	/* A vanished entry fails before any writeback. */
+	entry = fd64_dir_at(&fh.dir, CACHE64_WRITE_META);
+	entry->name[0] = 0xe5;
+	flushes = flush_calls;
+	CHECK64(fd64_fsync_checked(&fh) == -5);
+	CHECK64(flush_calls == flushes && device_flush_calls64 == 5);
+	fh.dir.cluster = 0;
+	CHECK64(fd64_fsync_checked(&fh) == -22);
+	return 0;
+}
+
 int main(void)
 {
 	int status;
+
+	status = test_fsync_checked64();
+	if (status != 0) { return status; }
+
+	status = test_truncate_checked64();
+	if (status != 0) { return status; }
+
+	status = test_shared_entry_reload64();
+	if (status != 0) { return status; }
 
 	status = test_checked_io64();
 	if (status != 0) { return status; }

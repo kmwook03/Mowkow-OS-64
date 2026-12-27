@@ -33,15 +33,15 @@ static int open_result;
 static int create_result;
 static int truncate_result;
 static int seek_result;
+static int seek_mutate64;
 static uint32_t open_calls;
 static uint32_t create_calls;
 static uint32_t truncate_calls;
-static uint32_t read_calls;
 static uint32_t write_calls;
 static uint32_t seek_calls;
 static int64_t last_offset;
 static int last_whence;
-static size_t io_result;
+static int64_t io_result;
 static int64_t console_read_result;
 static uint32_t console_reads;
 static uint32_t console_writes;
@@ -74,6 +74,8 @@ static int pin_failure64;
 static struct TASK64 wait_task64;
 static int irq_off64, wait_mode64, close_wait64, wake_calls64, wake_error64;
 static uint64_t wait_start64;
+static struct PROCESS64 *opening_process64;
+static int opening_fd64;
 
 uint64_t platform_irq_save64(void)
 {
@@ -133,8 +135,21 @@ int process64_execve_user64(const char *path, const void *argv, const void *envp
 	(void) path; (void) argv; (void) envp;
 	return -38;
 }
-int mutex64_lock(struct MUTEX64 *mutex) { (void) mutex; return 0; }
-int mutex64_unlock(struct MUTEX64 *mutex) { (void) mutex; return 0; }
+static struct MUTEX64 *held_mutex64;
+static int mutex_error64;
+int mutex64_lock(struct MUTEX64 *mutex)
+{
+	assert(held_mutex64 == NULL);
+	if (mutex_error64) { return mutex_error64; }
+	held_mutex64 = mutex;
+	return 0;
+}
+int mutex64_unlock(struct MUTEX64 *mutex)
+{
+	assert(held_mutex64 == mutex);
+	held_mutex64 = NULL;
+	return 0;
+}
 int64_t process64_fork_user64(const void *frame, const void *fp)
 {
 	(void) frame; (void) fp; return -38;
@@ -230,6 +245,10 @@ static void capture_name64(char *dst, const char *name)
 
 int fd64_open(struct FDHANDLE64 *fh, const char *name)
 {
+	assert(!irq_off64);
+	if (opening_process64 != NULL) {
+		assert(!opening_process64->files[opening_fd64].used && fh->pos == 0);
+	}
 	capture_name64(opened_name, name);
 	opened_name_pointer = (uintptr_t) name;
 	open_calls++;
@@ -243,6 +262,10 @@ int fd64_open(struct FDHANDLE64 *fh, const char *name)
 
 int fd64_create(struct FDHANDLE64 *fh, const char *name)
 {
+	assert(!irq_off64);
+	if (opening_process64 != NULL) {
+		assert(!opening_process64->files[opening_fd64].used);
+	}
 	(void) fh;
 	capture_name64(created_name, name);
 	created_name_pointer = (uintptr_t) name;
@@ -252,6 +275,10 @@ int fd64_create(struct FDHANDLE64 *fh, const char *name)
 
 int fd64_truncate(struct FDHANDLE64 *fh, uint32_t size)
 {
+	assert(!irq_off64);
+	if (opening_process64 != NULL) {
+		assert(!opening_process64->files[opening_fd64].used);
+	}
 	(void) fh;
 	if (size != 0) {
 		abi_error = 1;
@@ -260,59 +287,94 @@ int fd64_truncate(struct FDHANDLE64 *fh, uint32_t size)
 	return truncate_result;
 }
 
-size_t fd64_read(struct FDHANDLE64 *fh, void *dst, size_t size)
+static const struct FDHANDLE64 *io_handle64;
+int64_t fd64_write_checked(struct FDHANDLE64 *fh, const void *src, size_t size)
 {
-	assert(pins64 > 0);
-	(void) fh;
-	if ((void *) dst != snapshot64) { abi_error = 1; }
-	memset(dst, 0x6b, io_result < size ? io_result : size);
-	read_calls++;
-	return io_result < size ? io_result : size;
-}
-
-size_t fd64_write(struct FDHANDLE64 *fh, const void *src, size_t size)
-{
-	(void) fh;
+	assert(held_mutex64 != NULL);
+	io_handle64 = fh;
 	if ((const void *) src != snapshot64) { abi_error = 1; }
 	write_calls++;
-	return io_result < size ? io_result : size;
+	return io_result < 0 || (uint64_t) io_result < size ? io_result : (int64_t) size;
 }
 
-int fd64_seek(struct FDHANDLE64 *fh, int64_t offset, int whence)
+/* Mirrors the checked FAT contract: range errors before backend work, and a
+ * failed seek leaves the handle untouched.
+ */
+int64_t fd64_seek_checked(struct FDHANDLE64 *fh, int64_t offset, int whence)
 {
-	(void) fh;
+	int64_t base = whence == 0 ? 0 : (whence == 1 ? fh->pos : fh->info.size);
+
+	assert(held_mutex64 != NULL);
+	if (offset < -base) { return -22; }
+	if (offset > (int64_t) fh->info.size - base) { return -95; }
 	seek_calls++;
 	last_offset = offset;
 	last_whence = whence;
-	return seek_result;
+	if (seek_result != 0) { return -5; }
+	if (seek_mutate64) {
+		fh->pos = (uint32_t) (base + offset);
+		fh->cluster++;
+	}
+	return fh->pos;
 }
 
 static int checked_error64, checked_calls64, sync_calls64;
+static uint64_t stat_identity64;
+static uint32_t stat_flags64;
+static uint16_t stat_date64, stat_time64;
 int fd64_stat_checked(struct FDHANDLE64 *fh, const char *name, struct FILE_INFO64 *info)
 {
 	assert(pins64 > 0);
-	(void) fh;
+	if (fh != NULL) { assert(held_mutex64 != NULL && name == NULL); }
 	if (name != NULL) { capture_name64(opened_name, name); }
 	checked_calls64++;
 	if (checked_error64) { return checked_error64; }
-	memset(info, 0, sizeof(*info)); info->size64 = 123; info->identity64 = 0x200000040UL;
+	memset(info, 0, sizeof(*info)); info->size64 = 123; info->identity64 = stat_identity64;
+	info->flags64 = stat_flags64; info->date64 = stat_date64; info->time64 = stat_time64;
 	return 0;
 }
+static unsigned int opened_flags64;
 int fd64_open_checked(struct FDHANDLE64 *fh, const char *name, unsigned int flags)
 {
-	(void) fh; (void) flags;
+	opened_flags64 = flags;
+	assert(!irq_off64);
+	if (opening_process64 != NULL) {
+		assert(!opening_process64->files[opening_fd64].used);
+		assert(fh->pos == 0);
+		fh->pos = 11; /* Even a failed backend may have changed its handle. */
+	}
 	capture_name64(opened_name, name); checked_calls64++;
 	return checked_error64;
 }
 int64_t fd64_read_checked(struct FDHANDLE64 *fh, void *dst, size_t size)
 {
 	assert(pins64 > 0);
-	(void) fh;
+	assert(held_mutex64 != NULL);
+	io_handle64 = fh;
 	if ((void *) dst != snapshot64) { abi_error = 1; }
 	memset(dst, 0x7c, size);
 	checked_calls64++; return checked_error64 ? checked_error64 : 7;
 }
 int fd64_sync(void) { sync_calls64++; return checked_error64 ? -1 : 3; }
+static int fsync_calls64, sync_volume_calls64;
+int fd64_fsync_checked(struct FDHANDLE64 *fh)
+{
+	assert(!irq_off64);
+	if (fh == NULL) { sync_volume_calls64++; }
+	else { assert(held_mutex64 != NULL); fsync_calls64++; }
+	return checked_error64;
+}
+static int truncate_checked_calls64, truncate_error64, truncate_by_path64;
+static int64_t truncate_size64;
+int fd64_truncate_checked(struct FDHANDLE64 *fh, int64_t size)
+{
+	(void) fh;
+	/* FTRUNCATE holds the OFD mutex; path TRUNCATE has no OFD to lock. */
+	assert((truncate_by_path64 ? held_mutex64 == NULL : held_mutex64 != NULL) && !irq_off64);
+	truncate_checked_calls64++;
+	truncate_size64 = size;
+	return truncate_error64 ? truncate_error64 : checked_error64;
+}
 
 void console64_write_con(struct CONSOLE64 *con, const char *src, uint64_t len)
 {
@@ -426,6 +488,7 @@ static uint64_t call64(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
 
 static void reset64(void)
 {
+	process_files_close64(&process, 0);
 	memset(&process, 0, sizeof process);
 	process.memory = &process.images[0];
 	assert(pins64 == 0);
@@ -437,12 +500,16 @@ static void reset64(void)
 	user_limit = sizeof user_buffer;
 	readonly64 = io_failure64 = 0;
 	checked_error64 = checked_calls64 = sync_calls64 = 0;
+	stat_identity64 = 0x200000040UL;
+	stat_flags64 = 0;
+	stat_date64 = stat_time64 = 0;
 	abi_error = 0;
 	mutate_user_name = 0;
 	name_error = 0;
 	opened_name[0] = created_name[0] = '\0';
 	opened_name_pointer = created_name_pointer = 0;
 	process.console = (struct CONSOLE64 *) (void *) &console_token;
+	assert(process_file_stdio64(&process, process.console) == 0);
 	process.memory->heap.base = (uintptr_t) user_buffer;
 	process.memory->heap.size = sizeof user_buffer;
 	process.memory->heap_next = process.memory->heap.base;
@@ -450,8 +517,9 @@ static void reset64(void)
 	create_result = 1;
 	truncate_result = 0;
 	seek_result = 0;
+	seek_mutate64 = 0;
 	open_calls = create_calls = truncate_calls = 0;
-	read_calls = write_calls = seek_calls = 0;
+	write_calls = seek_calls = 0;
 	console_reads = console_writes = 0;
 	io_result = 3;
 	console_read_result = 3;
@@ -472,6 +540,7 @@ static int test_open64(void)
 		reset64();
 		CHECK64(call64(SYS_OPEN, path, flags, 0, 0, 0) == 3);
 		CHECK64(process.files[3].used == 1 && open_calls == 1);
+		CHECK64(process.files[3].shared && process.files[3].shared->references == 1);
 		CHECK64(create_calls == 0);
 		CHECK64(truncate_calls == ((flags & O_TRUNC) != 0));
 		CHECK64(name_error == 0 && strcmp(opened_name, "app.txt") == 0);
@@ -584,25 +653,44 @@ static int test_files64(void)
 	size_t i;
 
 	reset64();
-	/* Stdio slots are reserved even if their unused file fields are nonzero. */
-	process.files[0].used = process.files[1].used = process.files[2].used = 1;
-	process.files[3].used = 1;
+	CHECK64(call64(SYS_OPEN, buffer, 0, 0, 0, 0) == 3);
 	CHECK64(call64(SYS_READ, 0, buffer, 8, 0, 0) == 3);
 	CHECK64(call64(SYS_WRITE, 1, buffer, 8, 0, 0) == 8);
 	CHECK64(call64(SYS_WRITE, 2, buffer, 8, 0, 0) == 8);
 	CHECK64(console_reads == 1 && console_writes == 2);
+	/* Legacy reads report every non-EIO failure, including console EINTR, as -1. */
 	console_read_result = -2;
-	CHECK64(call64(SYS_READ, 0, buffer, 8, 0, 0) == (uint64_t) -2);
+	CHECK64(call64(SYS_READ, 0, buffer, 8, 0, 0) == ERROR64);
 	CHECK64(call64(SYS_WRITE, 0, buffer, 8, 0, 0) == ERROR64);
 	CHECK64(call64(SYS_READ, 1, buffer, 8, 0, 0) == ERROR64);
 	CHECK64(call64(SYS_READ, 2, buffer, 8, 0, 0) == ERROR64);
-	CHECK64(call64(SYS_READ, 3, buffer, 8, 0, 0) == 3);
+	CHECK64(call64(SYS_READ, 3, buffer, 8, 0, 0) == 7);
+	/* A failed FAT read keeps the legacy zero count; other errors are -1. */
+	checked_error64 = -5;
+	CHECK64(call64(SYS_READ, 3, buffer, 8, 0, 0) == 0);
+	checked_error64 = -22;
+	CHECK64(call64(SYS_READ, 3, buffer, 8, 0, 0) == ERROR64);
+	checked_error64 = 0;
 	CHECK64(call64(SYS_WRITE, 3, buffer, 8, 0, 0) == 3);
+	/* Checked FAT failures keep the legacy zero-count result. */
+	const int64_t backend_errors[] = {-5, -27, -28, -30};
+
+	for (i = 0; i < sizeof backend_errors / sizeof backend_errors[0]; i++) {
+		io_result = backend_errors[i];
+		CHECK64(call64(SYS_WRITE, 3, buffer, 8, 0, 0) == 0);
+	}
+	io_result = 3;
+	process.files[3].shared->handle.info.size = 100;
 	CHECK64(call64(SYS_SEEK, 3, (uint64_t) -17, 2, 0, 0) == 0);
 	CHECK64(last_offset == -17 && last_whence == 2 && seek_calls == 1);
+	/* Legacy seek failures stay -1; out-of-range offsets never reach FAT. */
+	CHECK64(call64(SYS_SEEK, 3, 101, 0, 0, 0) == ERROR64);
+	seek_result = -1;
+	CHECK64(call64(SYS_SEEK, 3, 1, 0, 0, 0) == ERROR64);
+	seek_result = 0;
 	CHECK64(call64(SYS_SEEK, 3, 0, (1ULL << 32) | 1, 0, 0) == ERROR64);
 	CHECK64(call64(SYS_SEEK, 3, 0, 3, 0, 0) == ERROR64);
-	CHECK64(seek_calls == 1);
+	CHECK64(seek_calls == 2 && held_mutex64 == NULL);
 	for (i = 0; i < sizeof invalid / sizeof invalid[0]; i++) {
 		CHECK64(call64(SYS_SEEK, invalid[i], 0, 0, 0, 0) == ERROR64);
 		CHECK64(call64(SYS_CLOSE, invalid[i], 0, 0, 0, 0) == ERROR64);
@@ -611,15 +699,15 @@ static int test_files64(void)
 			CHECK64(call64(SYS_WRITE, invalid[i], buffer, 8, 0, 0) == ERROR64);
 		}
 	}
-	CHECK64(read_calls == 1 && write_calls == 1 && seek_calls == 1);
+	CHECK64(checked_calls64 == 3 && write_calls == 5 && seek_calls == 2);
 	CHECK64(call64(SYS_READ, 3, 0, 8, 0, 0) == ERROR64);
 	CHECK64(call64(SYS_WRITE, 3, buffer, UINT64_MAX, 0, 0) == ERROR64);
-	CHECK64(read_calls == 1 && write_calls == 1);
+	CHECK64(checked_calls64 == 3 && write_calls == 5);
 	CHECK64(call64(SYS_CLOSE, 3, 0, 0, 0, 0) == 0);
 	CHECK64(call64(SYS_CLOSE, 3, 0, 0, 0, 0) == ERROR64);
 	CHECK64(call64(SYS_READ, 3, buffer, 8, 0, 0) == ERROR64);
 	CHECK64(call64(SYS_WRITE, 3, buffer, 8, 0, 0) == ERROR64);
-	CHECK64(process.files[0].used == 1 && read_calls == 1 && write_calls == 1);
+	CHECK64(process.files[0].used == 1 && checked_calls64 == 3 && write_calls == 5);
 	return 0;
 }
 
@@ -739,11 +827,38 @@ static int test_checked_files64(void)
 	CHECK64((int64_t) call64(SYS_FILE, FILE_OPEN64, (uintptr_t) user_buffer, 1UL << 32, 0, 0) == -22);
 	CHECK64((int64_t) call64(SYS_FILE, FILE_STAT64, (uintptr_t) user_buffer, 1, 0, 0) == -14);
 	CHECK64(call64(SYS_FILE, FILE_OPEN64, (uintptr_t) user_buffer, 0, 0, 0) == 3);
+	CHECK64(process.files[3].shared && process.files[3].shared->references == 1);
+	int before = checked_calls64;
+
+	CHECK64(process_file_read64(NULL, snapshot64, 8) == -9);
+	CHECK64(process_file_read64(&process.files[4], snapshot64, 8) == -9);
+	CHECK64(process_file_read64(&process.files[3], NULL, 8) == -22);
+	CHECK64(process_file_read64(&process.files[3], snapshot64, SIZE_MAX) == -22);
+	mutex_error64 = -4;
+	memset((void *) output, 0xa5, 8);
+	CHECK64((int64_t) call64(SYS_FILE, FILE_READ64, 3, output, 8, 0) == -4);
+	CHECK64(checked_calls64 == before && user_buffer[161] == 0xa5);
+	CHECK64(pins64 == 0 && held_mutex64 == NULL);
+	mutex_error64 = 0;
 	CHECK64(call64(SYS_FILE, FILE_FSTAT64, 3, output, 0, 0) == 0);
+	memcpy(&info, (void *) output, sizeof(info));
+	CHECK64(info.size64 == 123 && info.identity64 == 0x200000040UL);
+	before = checked_calls64;
+	mutex_error64 = -4;
+	CHECK64((int64_t) call64(SYS_FILE, FILE_FSTAT64, 3, output, 0, 0) == -4);
+	CHECK64(checked_calls64 == before && pins64 == 0 && held_mutex64 == NULL);
+	mutex_error64 = 0;
+	checked_error64 = -5;
+	CHECK64((int64_t) call64(SYS_FILE, FILE_FSTAT64, 3, output, 0, 0) == -5);
+	CHECK64(memcmp(&info, (void *) output, sizeof(info)) == 0);
+	CHECK64(pins64 == 0 && held_mutex64 == NULL);
+	checked_error64 = 0;
 	CHECK64((int64_t) call64(SYS_FILE, FILE_READ64, 3, output, UINT64_MAX, 0) == -22);
 	CHECK64((int64_t) call64(SYS_FILE, FILE_READ64, 3, 1, 1, 0) == -14);
+	memset((void *) output, 0xa5, 8);
 	checked_error64 = -5;
 	CHECK64((int64_t) call64(SYS_FILE, FILE_READ64, 3, output, 8, 0) == -5);
+	CHECK64(pins64 == 0 && held_mutex64 == NULL && user_buffer[161] == 0xa5);
 	CHECK64((int64_t) call64(SYS_FILE, FILE_SYNC64, 3, 0, 0, 0) == -5);
 	checked_error64 = 0;
 	CHECK64(call64(SYS_FILE, FILE_READ64, 3, output, 8, 0) == 7);
@@ -767,7 +882,7 @@ static int test_copy_boundary64(void)
 	struct FILE_INFO64 info;
 
 	reset64();
-	process.files[3].used = 1;
+	CHECK64(call64(SYS_OPEN, buffer, 0, 0, 0, 0) == 3);
 	memset(user_buffer, 0xa5, sizeof(user_buffer));
 	readonly64 = 1;
 	CHECK64(call64(SYS_READ, 0, buffer, 8, 0, 0) == ERROR64);
@@ -775,7 +890,7 @@ static int test_copy_boundary64(void)
 	CHECK64((int64_t) call64(SYS_FILE, FILE_READ64, 3, buffer, 8, 0) == -14);
 	CHECK64((int64_t) call64(SYS_FILE, FILE_FSTAT64, 3, buffer, 0, 0) == -14);
 	CHECK64((int64_t) call64(SYS_FILE, FILE_STAT64, buffer, buffer, 0, 0) == -14);
-	CHECK64(read_calls == 0 && console_reads == 0 && checked_calls64 == 0);
+	CHECK64(console_reads == 0 && checked_calls64 == 0);
 	CHECK64(call64(SYS_WRITE, 1, buffer, 8, 0, 0) == 8);
 	CHECK64(memcmp(snapshot64, user_buffer, 8) == 0);
 	readonly64 = 0;
@@ -783,7 +898,7 @@ static int test_copy_boundary64(void)
 	CHECK64(call64(SYS_READ, 3, buffer, 8, 0, 0) == ERROR64);
 	CHECK64(call64(SYS_WRITE, 3, buffer, 8, 0, 0) == ERROR64);
 	CHECK64((int64_t) call64(SYS_FILE, FILE_READ64, 3, buffer, 8, 0) == -12);
-	CHECK64(read_calls == 0 && write_calls == 0 && checked_calls64 == 0);
+	CHECK64(write_calls == 0 && checked_calls64 == 0);
 	io_failure64 = 0;
 	checked_error64 = -5;
 	CHECK64((int64_t) call64(SYS_FILE, FILE_READ64, 3, buffer, 8, 0) == -5);
@@ -825,6 +940,17 @@ static int test_unix_bridge64(void)
 	console_read_result = -1;
 	CHECK64((int64_t) call64(UNIX64_SYS_READ, 0, buffer, 8, 0, 0) == -4);
 	CHECK64(pins64 == 0);
+	/* A fork child never sleeps on the owner's console FIFO, via any alias. */
+	uint32_t reads = console_reads;
+
+	process.fork_task = (struct TASK64 *) (void *) &console_token;
+	CHECK64((int64_t) call64(UNIX64_SYS_READ, 0, buffer, 8, 0, 0) == -95);
+	CHECK64(call64(UNIX64_SYS_DUP2, 0, 5, 0, 0, 0) == 5);
+	CHECK64((int64_t) call64(UNIX64_SYS_READ, 5, buffer, 8, 0, 0) == -95);
+	CHECK64(call64(SYS_READ, 5, buffer, 8, 0, 0) == ERROR64);
+	CHECK64(console_reads == reads && pins64 == 0);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 5, 0, 0, 0, 0) == 0);
+	process.fork_task = NULL;
 	io_failure64 = 1;
 	CHECK64((int64_t) call64(UNIX64_SYS_WRITE, 1, buffer, 8, 0, 0) == -12);
 	io_failure64 = 0;
@@ -835,17 +961,30 @@ static int test_unix_bridge64(void)
 	memcpy(user_buffer, "app.txt", 8);
 	checked_error64 = -5;
 	CHECK64((int64_t) call64(UNIX64_SYS_OPEN, buffer, 0, 0, 0, 0) == -5);
-	CHECK64(!process.files[3].used);
+	CHECK64(!process.files[1].used && !process.files[3].used);
 	checked_error64 = 0;
+	/* UNIX open takes the lowest free FD, including a closed stdio slot. */
+	CHECK64(call64(UNIX64_SYS_OPEN, buffer, 0, 0, 0, 0) == 1);
+	CHECK64((int64_t) call64(UNIX64_SYS_ISATTY, 1, 0, 0, 0, 0) == -25);
+	CHECK64((int64_t) call64(UNIX64_SYS_WRITE, 1, buffer, 1, 0, 0) == -9);
 	CHECK64(call64(UNIX64_SYS_OPEN, buffer, UNIX64_OPEN_CLOEXEC, 0, 0, 0) == 3);
+	CHECK64(process.files[3].shared && process.files[3].shared->references == 1);
 	CHECK64(process.files[3].cloexec && strcmp(opened_name, "app.txt") == 0);
 	CHECK64((int64_t) call64(UNIX64_SYS_OPEN, buffer, 1ULL << 32, 0, 0, 0) == -22);
-	CHECK64((int64_t) call64(UNIX64_SYS_WRITE, 3, buffer, 8, 0, 0) == -30);
+	CHECK64((int64_t) call64(UNIX64_SYS_WRITE, 3, buffer, 8, 0, 0) == -9);
 	CHECK64(call64(UNIX64_SYS_READ, 3, buffer, 8, 0, 0) == 7);
 	memset(user_buffer, 0xa5, 8);
+	int calls_before = checked_calls64;
+
+	mutex_error64 = -4;
+	CHECK64((int64_t) call64(UNIX64_SYS_READ, 3, buffer, 8, 0, 0) == -4);
+	CHECK64(checked_calls64 == calls_before && user_buffer[0] == 0xa5);
+	CHECK64(pins64 == 0 && held_mutex64 == NULL);
+	mutex_error64 = 0;
 	checked_error64 = -5;
 	CHECK64((int64_t) call64(UNIX64_SYS_READ, 3, buffer, 8, 0, 0) == -5);
 	CHECK64(user_buffer[0] == 0xa5 && pins64 == 0);
+	CHECK64(held_mutex64 == NULL);
 	CHECK64((int64_t) call64(UNIX64_SYS_ISATTY, 3, 0, 0, 0, 0) == -25);
 	CHECK64(call64(UNIX64_SYS_CLOSE, 3, 0, 0, 0, 0) == 0);
 	CHECK64(!process.files[3].used && !process.files[3].cloexec);
@@ -922,13 +1061,652 @@ static int test_unix_wait64(void)
 	return 0;
 }
 
+static int test_unix_fcntl64(void)
+{
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	memcpy(user_buffer, "app.txt", 8);
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, 0, 0, 0, 0) == 3);
+	CHECK64(process_file_dup264(&process, 3, 4) == 0);
+	struct UNIX_FILE64 *shared = process.files[3].shared;
+
+	shared->handle.pos = 17;
+	for (uint64_t fd = 0; fd <= 3; fd++) {
+		CHECK64(call64(UNIX64_SYS_FCNTL, fd, UNIX64_F_GETFD, UINT64_MAX, 0, 0) == 0);
+		CHECK64(call64(UNIX64_SYS_FCNTL, fd, UNIX64_F_SETFD, UNIX64_FD_CLOEXEC, 0, 0) == 0);
+		CHECK64(call64(UNIX64_SYS_FCNTL, fd, UNIX64_F_GETFD, 0, 0, 0) == UNIX64_FD_CLOEXEC);
+		CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, fd, UNIX64_F_SETFD, 2, 0, 0) == -22);
+		CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, fd, UNIX64_F_SETFD,
+			(1ULL << 32) | UNIX64_FD_CLOEXEC, 0, 0) == -22);
+		CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, fd,
+			(1ULL << 32) | UNIX64_F_SETFD, 0, 0, 0) == -22);
+		CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, fd, UINT64_MAX, 0, 0, 0) == -22);
+		CHECK64(call64(UNIX64_SYS_FCNTL, fd, UNIX64_F_GETFD, 0, 0, 0) == UNIX64_FD_CLOEXEC);
+		CHECK64(call64(UNIX64_SYS_FCNTL, fd, UNIX64_F_SETFD, 0, 0, 0) == 0);
+		CHECK64(call64(UNIX64_SYS_FCNTL, fd, UNIX64_F_GETFD, 0, 0, 0) == 0);
+	}
+	CHECK64(call64(UNIX64_SYS_FCNTL, 3, UNIX64_F_SETFD, UNIX64_FD_CLOEXEC, 0, 0) == 0);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 4, UNIX64_F_GETFD, 0, 0, 0) == 0);
+	CHECK64(shared->references == 2 && shared->handle.pos == 17);
+	/* Status is per OFD: access mode comes from open, APPEND/NONBLOCK alias. */
+	CHECK64(call64(UNIX64_SYS_FCNTL, 0, UNIX64_F_GETFL, UINT64_MAX, 0, 0) ==
+		UNIX64_FL_RDONLY);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 2, UNIX64_F_GETFL, 0, 0, 0) == UNIX64_FL_WRONLY);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 3, UNIX64_F_GETFL, 0, 0, 0) == UNIX64_FL_RDONLY);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 3, UNIX64_F_SETFL,
+		UNIX64_FL_RDWR | UNIX64_FL_APPEND | UNIX64_FL_NONBLOCK, 0, 0) == 0);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 4, UNIX64_F_GETFL, 0, 0, 0) ==
+		(UNIX64_FL_RDONLY | UNIX64_FL_APPEND | UNIX64_FL_NONBLOCK));
+	CHECK64((int64_t) call64(UNIX64_SYS_WRITE, 4, (uintptr_t) user_buffer, 1, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, 3, UNIX64_F_SETFL, 16, 0, 0) == -22);
+	CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, 3, UNIX64_F_SETFL,
+		(1ULL << 32) | UNIX64_FL_APPEND, 0, 0) == -22);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 4, UNIX64_F_SETFL, UNIX64_FL_APPEND, 0, 0) == 0);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 3, UNIX64_F_GETFL, 0, 0, 0) == UNIX64_FL_APPEND);
+	/* Console streams accept APPEND, but cannot honor NONBLOCK before A3. */
+	CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, 0, UNIX64_F_SETFL,
+		UNIX64_FL_NONBLOCK, 0, 0) == -95);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 1, UNIX64_F_SETFL, UNIX64_FL_APPEND, 0, 0) == 0);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 2, UNIX64_F_GETFL, 0, 0, 0) ==
+		(UNIX64_FL_WRONLY | UNIX64_FL_APPEND));
+	CHECK64(call64(UNIX64_SYS_FCNTL, 0, UNIX64_F_GETFL, 0, 0, 0) == UNIX64_FL_RDONLY);
+	int fd;
+
+	CHECK64(process_file_open_legacy64(&process, "app.txt", 0, &fd) == 0 && fd == 5);
+	CHECK64(process_file_open64(&process, "app.txt", FILE_WRITING64,
+		PROCESS_FILE_READ64 | PROCESS_FILE_WRITE64, 0, &fd) == 0);
+	CHECK64(fd == 6 && call64(UNIX64_SYS_FCNTL, 5, UNIX64_F_GETFL, 0, 0, 0) ==
+		UNIX64_FL_RDWR);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 6, UNIX64_F_GETFL, 0, 0, 0) == UNIX64_FL_RDWR);
+	/* An inherited legacy read/write FAT FD uses the same checked UNIX write. */
+	CHECK64(call64(UNIX64_SYS_WRITE, 5, (uintptr_t) user_buffer, 1, 0, 0) == 1);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 5, 0, 0, 0, 0) == 0);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 6, 0, 0, 0, 0) == 0);
+	CHECK64((int64_t) call64(UNIX64_SYS_CLOSE, (1ULL << 32) | 4, 0, 0, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_CLOSE, UINT64_MAX, 0, 0, 0, 0) == -9);
+	CHECK64(shared->references == 2 && process.files[4].used);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 1, UNIX64_F_SETFD, UNIX64_FD_CLOEXEC, 0, 0) == 0);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 1, 0, 0, 0, 0) == 0);
+	CHECK64(!process.files[1].used && !process.files[1].cloexec);
+	CHECK64((int64_t) call64(UNIX64_SYS_CLOSE, 1, 0, 0, 0, 0) == -9);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 3, 0, 0, 0, 0) == 0);
+	CHECK64(!process.files[3].cloexec && process.files[3].shared == NULL);
+	CHECK64((int64_t) call64(UNIX64_SYS_CLOSE, 3, 0, 0, 0, 0) == -9);
+	const uint64_t invalid[] = {1, 3, 7, PROCESS64_MAX_FILES, UINT64_MAX, (1ULL << 32) | 4};
+
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, invalid[i], UNIX64_F_GETFD, 0, 0, 0) == -9);
+		CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, invalid[i], UNIX64_F_SETFD, 0, 0, 0) == -9);
+		CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, invalid[i], UNIX64_F_GETFL, 0, 0, 0) == -9);
+		CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, invalid[i], UNIX64_F_SETFL, 0, 0, 0) == -9);
+	}
+	CHECK64(shared->references == 1 && shared->handle.pos == 17);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 4, UNIX64_F_GETFD, 0, 0, 0) == 0);
+	CHECK64(!irq_off64 && abi_error == 0);
+	return 0;
+}
+
+static int test_unix_dupfd64(void)
+{
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	memcpy(user_buffer, "app.txt", 8);
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer,
+		UNIX64_OPEN_CLOEXEC, 0, 0, 0) == 3);
+	struct UNIX_FILE64 *shared = process.files[3].shared;
+
+	shared->handle.pos = 17;
+	const uint64_t commands[] = {UNIX64_F_DUPFD, UNIX64_F_DUPFD_CLOEXEC};
+
+	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+		CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, 7, commands[i], 3, 0, 0) == -9);
+		CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, (1ULL << 32) | 3,
+			commands[i], 3, 0, 0) == -9);
+		const uint64_t minimums[] = {PROCESS64_MAX_FILES, UINT64_MAX, (1ULL << 32) | 3};
+
+		for (size_t j = 0; j < sizeof(minimums) / sizeof(minimums[0]); j++) {
+			CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, 3, commands[i], minimums[j], 0, 0)
+				== -22);
+		}
+	}
+	CHECK64(shared->references == 1 && !process.files[4].used);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 3, UNIX64_F_DUPFD, 5, 0, 0) == 5);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 3, UNIX64_F_DUPFD_CLOEXEC, 3, 0, 0) == 4);
+	CHECK64(process.files[5].shared == shared && process.files[4].shared == shared);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 5, UNIX64_F_GETFD, 0, 0, 0) == 0);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 4, UNIX64_F_GETFD, 0, 0, 0) == UNIX64_FD_CLOEXEC);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 5, UNIX64_F_DUPFD, 3, 0, 0) == 6);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 5, UNIX64_F_DUPFD_CLOEXEC, 7, 0, 0) == 7);
+	CHECK64((int64_t) call64(UNIX64_SYS_FCNTL, 3, UNIX64_F_DUPFD, 3, 0, 0) == -24);
+	CHECK64(shared->references == 5 && shared->handle.pos == 17);
+	process_files_close64(&process, 1);
+	CHECK64(!process.files[3].used && !process.files[4].used && !process.files[7].used);
+	CHECK64(process.files[5].used && process.files[6].used && shared->references == 2);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 5, UNIX64_F_DUPFD, 3, 0, 0) == 3);
+	CHECK64(process.files[3].shared == shared && shared->handle.pos == 17);
+	/* Stdio is an ordinary slot: a closed stdin is the lowest free FD. */
+	struct UNIX_FILE64 *output = process.files[1].shared;
+
+	CHECK64(call64(UNIX64_SYS_CLOSE, 0, 0, 0, 0, 0) == 0);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 5, UNIX64_F_DUPFD, 0, 0, 0) == 0);
+	CHECK64(process.files[0].shared == shared && shared->references == 4);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 1, UNIX64_F_DUPFD_CLOEXEC, 0, 0, 0) == 4);
+	CHECK64(process.files[4].shared == output && output->references == 3);
+	CHECK64(process.files[4].cloexec && call64(UNIX64_SYS_ISATTY, 4, 0, 0, 0, 0) == 0);
+	CHECK64((int64_t) call64(UNIX64_SYS_ISATTY, 0, 0, 0, 0, 0) == -25);
+	CHECK64(!irq_off64 && abi_error == 0);
+	return 0;
+}
+
+static int test_unix_dup264(void)
+{
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	memcpy(user_buffer, "app.txt", 8);
+	for (int fd = 3; fd <= 4; fd++) {
+		CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer,
+			UNIX64_OPEN_CLOEXEC, 0, 0, 0) == (uint64_t) fd);
+	}
+	struct UNIX_FILE64 *source = process.files[3].shared;
+	struct UNIX_FILE64 *target = process.files[4].shared;
+	const uint64_t invalid[] = {PROCESS64_MAX_FILES, UINT64_MAX, (1ULL << 32) | 3};
+
+	source->handle.pos = 17;
+	target->handle.pos = 29;
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		CHECK64((int64_t) call64(UNIX64_SYS_DUP2, invalid[i], 4, 0, 0, 0) == -9);
+		CHECK64((int64_t) call64(UNIX64_SYS_DUP2, 3, invalid[i], 0, 0, 0) == -9);
+	}
+	CHECK64((int64_t) call64(UNIX64_SYS_DUP2, 7, 4, 0, 0, 0) == -9);
+	CHECK64(process.files[4].shared == target && target->references == 1);
+	CHECK64(process.files[4].cloexec && target->handle.pos == 29);
+	CHECK64(call64(UNIX64_SYS_DUP2, 3, 3, 0, 0, 0) == 3);
+	CHECK64(process.files[3].cloexec && source->references == 1);
+	CHECK64(call64(UNIX64_SYS_DUP2, 3, 4, 0, 0, 0) == 4);
+	CHECK64(process.files[4].shared == source && !process.files[4].cloexec);
+	CHECK64(target->references == 0 && source->references == 2);
+	CHECK64(call64(UNIX64_SYS_DUP2, 3, 7, 0, 0, 0) == 7);
+	CHECK64(call64(UNIX64_SYS_DUP2, 3, 4, 0, 0, 0) == 4);
+	CHECK64(source->references == 3 && source->handle.pos == 17);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 3, 0, 0, 0, 0) == 0);
+	CHECK64((int64_t) call64(UNIX64_SYS_DUP2, 3, 3, 0, 0, 0) == -9);
+	CHECK64(source->references == 2 && process.files[7].shared == source);
+	/* Save stdout, redirect it to a file, then restore the console alias. */
+	struct UNIX_FILE64 *output = process.files[1].shared;
+	uintptr_t buffer = (uintptr_t) user_buffer;
+	uint32_t writes = console_writes;
+
+	CHECK64(call64(UNIX64_SYS_FCNTL, 1, UNIX64_F_DUPFD, 0, 0, 0) == 3);
+	CHECK64(call64(UNIX64_SYS_DUP2, 4, 1, 0, 0, 0) == 1);
+	CHECK64(process.files[1].shared == source && output->references == 2);
+	CHECK64(source->references == 3 && !process.files[1].cloexec);
+	CHECK64((int64_t) call64(UNIX64_SYS_ISATTY, 1, 0, 0, 0, 0) == -25);
+	CHECK64((int64_t) call64(UNIX64_SYS_WRITE, 1, buffer, 1, 0, 0) == -9);
+	CHECK64(call64(UNIX64_SYS_DUP2, 3, 1, 0, 0, 0) == 1 && source->references == 2);
+	CHECK64(call64(UNIX64_SYS_WRITE, 1, buffer, 1, 0, 0) == 1);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 3, 0, 0, 0, 0) == 0 && output->references == 2);
+	CHECK64(console_writes == writes + 1);
+	/* Console input stays read-only and output write-only through any alias. */
+	CHECK64(call64(UNIX64_SYS_DUP2, 0, 5, 0, 0, 0) == 5);
+	CHECK64((int64_t) call64(UNIX64_SYS_WRITE, 5, buffer, 0, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_READ, 2, buffer, 1, 0, 0) == -9);
+	CHECK64(console_writes == writes + 1);
+	CHECK64(!irq_off64 && abi_error == 0);
+	return 0;
+}
+
+static int test_unix_seek64(void)
+{
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, 0, 0, 0, 0) == 3);
+	CHECK64(call64(UNIX64_SYS_DUP2, 3, 4, 0, 0, 0) == 4);
+	struct FDHANDLE64 *handle = &process.files[3].shared->handle;
+
+	handle->info.size = 100;
+	handle->cluster = 7;
+	seek_mutate64 = 1;
+	CHECK64(call64(UNIX64_SYS_SEEK, 3, 20, 0, 0, 0) == 20);
+	CHECK64(call64(UNIX64_SYS_SEEK, 4, 5, 1, 0, 0) == 25);
+	CHECK64(call64(UNIX64_SYS_SEEK, 3, (uint64_t) -10, 2, 0, 0) == 90);
+	CHECK64(handle->pos == 90 && handle->cluster == 10);
+	struct FDHANDLE64 saved = *handle;
+	uint32_t calls = seek_calls;
+
+	CHECK64((int64_t) call64(UNIX64_SYS_SEEK, 3, INT64_MIN, 1, 0, 0) == -22);
+	CHECK64((int64_t) call64(UNIX64_SYS_SEEK, 3, INT64_MAX, 1, 0, 0) == -95);
+	CHECK64((int64_t) call64(UNIX64_SYS_SEEK, 3, 11, 1, 0, 0) == -95);
+	CHECK64((int64_t) call64(UNIX64_SYS_SEEK, 3, 0, (1ULL << 32) | 1, 0, 0) == -22);
+	CHECK64((int64_t) call64(UNIX64_SYS_SEEK, 0, 0, 0, 0, 0) == -29);
+	CHECK64((int64_t) call64(UNIX64_SYS_SEEK, 7, 0, 0, 0, 0) == -9);
+	mutex_error64 = -4;
+	CHECK64((int64_t) call64(UNIX64_SYS_SEEK, 3, 0, 0, 0, 0) == -4);
+	mutex_error64 = 0;
+	CHECK64(seek_calls == calls && memcmp(handle, &saved, sizeof(saved)) == 0);
+	seek_result = -1;
+	CHECK64((int64_t) call64(UNIX64_SYS_SEEK, 4, 50, 0, 0, 0) == -5);
+	CHECK64(seek_calls == calls + 1 && memcmp(handle, &saved, sizeof(saved)) == 0);
+	CHECK64(held_mutex64 == NULL);
+	seek_result = 0;
+	CHECK64(call64(UNIX64_SYS_SEEK, 4, 0, 2, 0, 0) == 100);
+	CHECK64(call64(UNIX64_SYS_SEEK, 3, (uint64_t) -100, 1, 0, 0) == 0);
+	CHECK64(held_mutex64 == NULL && !irq_off64 && abi_error == 0);
+	return 0;
+}
+
+static int64_t backend_read64(struct UNIX_FILE64 *file, void *buffer, size_t size)
+{
+	assert(held_mutex64 == &file->mutex && size == 8);
+	memcpy(buffer, "ok", 2);
+	return 2;
+}
+
+static int64_t stream_read64(struct UNIX_FILE64 *file, void *buffer, size_t size)
+{
+	(void) file; (void) buffer; (void) size;
+	assert(held_mutex64 == NULL);
+	return 1;
+}
+
+static int backend_writes64, backend_appends64;
+static int64_t backend_append64;
+static int64_t backend_write64(struct UNIX_FILE64 *file, const void *buffer,
+	size_t size)
+{
+	assert(held_mutex64 == &file->mutex && size == 8);
+	backend_writes64++;
+	return memcmp(buffer, "ok", 2) == 0 ? 3 : -5;
+}
+
+static int64_t backend_seek64(struct UNIX_FILE64 *file, int64_t offset, int whence)
+{
+	assert(held_mutex64 == &file->mutex);
+	if (offset == 0 && whence == 2) {
+		backend_appends64++;
+		return backend_append64;
+	}
+	assert(offset == 7 && whence == 1);
+	return -29;
+}
+
+static int backend_stat_error64;
+static int backend_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info)
+{
+	assert(held_mutex64 == &file->mutex);
+	info->size64 = 42;
+	info->identity64 = 1234;
+	return backend_stat_error64;
+}
+
+static int test_file_ops64(void)
+{
+	static const struct PROCESS_FILE_OPS64 ops = {
+		.read = backend_read64, .write = backend_write64, .seek = backend_seek64,
+		.stat = backend_stat64,
+	};
+	static const struct PROCESS_FILE_OPS64 missing_ops = {0};
+	static const struct PROCESS_FILE_OPS64 stream_ops = {.read = stream_read64};
+	const unsigned int rw = PROCESS_FILE_READ64 | PROCESS_FILE_WRITE64;
+	struct UNIX_FILE64 stream = {
+		.references = 1, .flags = PROCESS_FILE_READ64, .ops = &stream_ops,
+	};
+	struct PROCESS64_FILE stream_file = {.used = 1, .shared = &stream};
+	struct UNIX_FILE64 shared = {.references = 1, .flags = rw, .ops = &ops};
+	struct UNIX_FILE64 unsupported = {.references = 1, .flags = rw, .ops = &missing_ops};
+	struct PROCESS64_FILE file = {.used = 1, .shared = &shared};
+	struct PROCESS64_FILE missing = {.used = 1, .shared = &unsupported};
+	char buffer[8] = {0};
+	int reads = checked_calls64;
+	uint32_t seeks = seek_calls;
+
+	CHECK64(process_file_read64(&file, buffer, sizeof(buffer)) == 2);
+	CHECK64(buffer[0] == 'o' && buffer[1] == 'k' && buffer[2] == 0);
+	CHECK64(process_file_write64(&file, buffer, sizeof(buffer)) == 3);
+	CHECK64(process_file_seek64(&file, 7, 1) == -29);
+	/* Missing directions are EBADF; a stream has no cursor or mutex. */
+	CHECK64(process_file_read64(&missing, buffer, sizeof(buffer)) == -9);
+	CHECK64(process_file_write64(&missing, buffer, sizeof(buffer)) == -9);
+	CHECK64(process_file_write64(NULL, buffer, sizeof(buffer)) == -9);
+	CHECK64(process_file_write64(&file, NULL, sizeof(buffer)) == -22);
+	CHECK64(process_file_write64(&file, buffer, SIZE_MAX) == -22);
+	CHECK64(process_file_seek64(&missing, 7, 1) == -29);
+	CHECK64(process_file_read64(&stream_file, buffer, sizeof(buffer)) == 1);
+	/* Access mode gates direction before any backend call. */
+	int writes = backend_writes64;
+
+	shared.flags = PROCESS_FILE_READ64;
+	CHECK64(process_file_check64(&file, 1) == -9 && process_file_check64(&file, 0) == 0);
+	CHECK64(process_file_write64(&file, buffer, sizeof(buffer)) == -9);
+	shared.flags = PROCESS_FILE_WRITE64;
+	CHECK64(process_file_check64(&file, 0) == -9);
+	CHECK64(process_file_read64(&file, buffer, sizeof(buffer)) == -9);
+	CHECK64(backend_writes64 == writes && backend_appends64 == 0);
+	/* APPEND moves to EOF under the same mutex; a failed move writes nothing. */
+	shared.flags = rw | PROCESS_FILE_APPEND64;
+	CHECK64(process_file_write64(&file, buffer, sizeof(buffer)) == 3);
+	CHECK64(backend_appends64 == 1 && backend_writes64 == writes + 1);
+	backend_append64 = -5;
+	CHECK64(process_file_write64(&file, buffer, sizeof(buffer)) == -5);
+	CHECK64(backend_appends64 == 2 && backend_writes64 == writes + 1);
+	backend_append64 = 0;
+	shared.flags = rw;
+	struct FILE_INFO64 info;
+
+	memset(&info, 0xa5, sizeof(info));
+	CHECK64(process_file_stat64(&file, &info) == 0);
+	CHECK64(info.size64 == 42 && info.identity64 == 1234 && info.reserved64 == 0);
+	struct FILE_INFO64 saved = info;
+
+	backend_stat_error64 = -5;
+	CHECK64(process_file_stat64(&file, &info) == -5);
+	CHECK64(memcmp(&info, &saved, sizeof(info)) == 0);
+	backend_stat_error64 = 0;
+	CHECK64(process_file_stat64(&missing, &info) == -95);
+	CHECK64(process_file_stat64(NULL, &info) == -9);
+	CHECK64(process_file_stat64(&file, NULL) == -22);
+	CHECK64(memcmp(&info, &saved, sizeof(info)) == 0);
+	CHECK64(held_mutex64 == NULL && checked_calls64 == reads && seek_calls == seeks);
+	return 0;
+}
+
+static int test_unix_open_write64(void)
+{
+	const uint64_t invalid[] = {
+		UNIX64_OPEN_WRONLY | UNIX64_OPEN_RDWR, UNIX64_OPEN_CREAT, UNIX64_OPEN_TRUNC,
+		UNIX64_OPEN_RDWR | 128, UNIX64_OPEN_WRONLY | (1ULL << 32),
+		UNIX64_OPEN_WRONLY | UNIX64_OPEN_EXCL,
+	};
+	uintptr_t path = (uintptr_t) user_buffer;
+	uintptr_t data = (uintptr_t) user_buffer + 16;
+
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		CHECK64((int64_t) call64(UNIX64_SYS_OPEN, path, invalid[i], 0, 0, 0) == -22);
+	}
+	CHECK64(checked_calls64 == 0 && !process.files[3].used);
+	/* Write access selects the checked backend's writing mode and OFD access. */
+	CHECK64(call64(UNIX64_SYS_OPEN, path, UNIX64_OPEN_WRONLY | UNIX64_OPEN_CREAT |
+		UNIX64_OPEN_TRUNC | UNIX64_OPEN_APPEND, 0, 0, 0) == 3);
+	CHECK64(opened_flags64 == (FILE_WRITING64 | FILE_CREATE64 | FILE_TRUNCATE64));
+	CHECK64(call64(UNIX64_SYS_FCNTL, 3, UNIX64_F_GETFL, 0, 0, 0) ==
+		(UNIX64_FL_WRONLY | UNIX64_FL_APPEND));
+	CHECK64((int64_t) call64(UNIX64_SYS_READ, 3, data, 8, 0, 0) == -9);
+	/* APPEND seeks to EOF before the checked write under the OFD mutex. */
+	CHECK64(call64(UNIX64_SYS_WRITE, 3, data, 8, 0, 0) == 3);
+	CHECK64(seek_calls == 1 && last_offset == 0 && last_whence == 2 && write_calls == 1);
+	CHECK64(call64(UNIX64_SYS_OPEN, path, UNIX64_OPEN_RDWR, 0, 0, 0) == 4);
+	CHECK64(opened_flags64 == FILE_WRITING64);
+	CHECK64(call64(UNIX64_SYS_FCNTL, 4, UNIX64_F_GETFL, 0, 0, 0) == UNIX64_FL_RDWR);
+	CHECK64(call64(UNIX64_SYS_READ, 4, data, 8, 0, 0) == 7);
+	CHECK64(call64(UNIX64_SYS_OPEN, path, UNIX64_OPEN_APPEND, 0, 0, 0) == 5);
+	CHECK64(opened_flags64 == 0 && call64(UNIX64_SYS_FCNTL, 5, UNIX64_F_GETFL, 0, 0, 0) ==
+		(UNIX64_FL_RDONLY | UNIX64_FL_APPEND));
+	/* EXCL reaches the backend, and its EEXIST publishes no descriptor. */
+	checked_error64 = -17;
+	CHECK64((int64_t) call64(UNIX64_SYS_OPEN, path, UNIX64_OPEN_WRONLY |
+		UNIX64_OPEN_CREAT | UNIX64_OPEN_EXCL, 0, 0, 0) == -17);
+	CHECK64(opened_flags64 == (FILE_WRITING64 | FILE_CREATE64 | FD64_OPEN_EXCL));
+	CHECK64(!process.files[6].used);
+	checked_error64 = 0;
+	/* Checked FAT errors reach UNIX callers unchanged. */
+	const int64_t errors[] = {-5, -27, -28, -30};
+
+	for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); i++) {
+		io_result = errors[i];
+		CHECK64((int64_t) call64(UNIX64_SYS_WRITE, 4, data, 8, 0, 0) == errors[i]);
+	}
+	CHECK64(write_calls == 5 && seek_calls == 1 && held_mutex64 == NULL);
+	CHECK64(!irq_off64 && abi_error == 0 && pins64 == 0);
+	return 0;
+}
+
+static int test_unix_ftruncate64(void)
+{
+	reset64();
+	truncate_checked_calls64 = 0;
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, 0, 0, 0, 0) == 3);
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, UNIX64_OPEN_WRONLY, 0, 0, 0) == 4);
+	/* Closed/out-of-range FDs, read-only OFDs and console streams fail early. */
+	CHECK64((int64_t) call64(UNIX64_SYS_FTRUNCATE, 5, 0, 0, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_FTRUNCATE, 1ULL << 32 | 4, 0, 0, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_FTRUNCATE, 3, 0, 0, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_FTRUNCATE, 0, 0, 0, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_FTRUNCATE, 1, 0, 0, 0, 0) == -22);
+	CHECK64(truncate_checked_calls64 == 0);
+	/* The full signed length reaches the backend under the OFD mutex. */
+	CHECK64(call64(UNIX64_SYS_FTRUNCATE, 4, 1ULL << 33, 0, 0, 0) == 0);
+	CHECK64(truncate_checked_calls64 == 1 && truncate_size64 == 1LL << 33);
+	checked_error64 = -22;
+	CHECK64((int64_t) call64(UNIX64_SYS_FTRUNCATE, 4, (uint64_t) -1, 0, 0, 0) == -22);
+	CHECK64(truncate_size64 == -1);
+	const int64_t errors[] = {-5, -27, -28, -30};
+
+	for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); i++) {
+		checked_error64 = (int) errors[i];
+		CHECK64((int64_t) call64(UNIX64_SYS_FTRUNCATE, 4, 7, 0, 0, 0) == errors[i]);
+	}
+	checked_error64 = 0;
+	mutex_error64 = -4;
+	CHECK64((int64_t) call64(UNIX64_SYS_FTRUNCATE, 4, 7, 0, 0, 0) == -4);
+	mutex_error64 = 0;
+	CHECK64(truncate_checked_calls64 == 6 && held_mutex64 == NULL);
+	CHECK64(!irq_off64 && abi_error == 0 && pins64 == 0);
+	return 0;
+}
+
+static int test_unix_truncate64(void)
+{
+	reset64();
+	truncate_checked_calls64 = truncate_error64 = 0;
+	truncate_by_path64 = 1;
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	/* Path, empty-name and length errors precede any backend work. */
+	CHECK64((int64_t) call64(UNIX64_SYS_TRUNCATE, 0, 0, 0, 0, 0) == -14);
+	CHECK64((int64_t) call64(UNIX64_SYS_TRUNCATE, (uintptr_t) user_buffer,
+		(uint64_t) -1, 0, 0, 0) == -22);
+	CHECK64(checked_calls64 == 0 && truncate_checked_calls64 == 0);
+	/* A writable lookup, then the full signed length, without an FD slot. */
+	CHECK64(call64(UNIX64_SYS_TRUNCATE, (uintptr_t) user_buffer, 1ULL << 33, 0, 0, 0) == 0);
+	CHECK64(strcmp(opened_name, "app.txt") == 0 && opened_flags64 == FILE_WRITING64);
+	CHECK64(truncate_checked_calls64 == 1 && truncate_size64 == 1LL << 33);
+	CHECK64(!process.files[3].used);
+	/* Lookup errors (EISDIR, EACCES, ENOENT) skip the resize. */
+	const int64_t lookup[] = {-21, -13, -2};
+
+	for (size_t i = 0; i < sizeof(lookup) / sizeof(lookup[0]); i++) {
+		checked_error64 = (int) lookup[i];
+		CHECK64((int64_t) call64(UNIX64_SYS_TRUNCATE, (uintptr_t) user_buffer,
+			0, 0, 0, 0) == lookup[i]);
+	}
+	checked_error64 = 0;
+	CHECK64(truncate_checked_calls64 == 1);
+	truncate_error64 = -27;
+	CHECK64((int64_t) call64(UNIX64_SYS_TRUNCATE, (uintptr_t) user_buffer,
+		7, 0, 0, 0) == -27);
+	truncate_error64 = truncate_by_path64 = 0;
+	user_buffer[0] = 0;
+	CHECK64((int64_t) call64(UNIX64_SYS_TRUNCATE, (uintptr_t) user_buffer, 0, 0, 0, 0) == -2);
+	CHECK64(truncate_checked_calls64 == 2 && held_mutex64 == NULL);
+	CHECK64(!irq_off64 && abi_error == 0 && pins64 == 0);
+	return 0;
+}
+
+static int test_unix_fsync64(void)
+{
+	reset64();
+	fsync_calls64 = sync_volume_calls64 = 0;
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, 0, 0, 0, 0) == 3);
+	CHECK64((int64_t) call64(UNIX64_SYS_FSYNC, 4, 0, 0, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_FSYNC, 1ULL << 32 | 3, 0, 0, 0, 0) == -9);
+	/* Console streams cannot synchronize; read-only FAT OFDs can. */
+	CHECK64((int64_t) call64(UNIX64_SYS_FSYNC, 0, 0, 0, 0, 0) == -22);
+	CHECK64((int64_t) call64(UNIX64_SYS_FSYNC, 2, 0, 0, 0, 0) == -22);
+	CHECK64(fsync_calls64 == 0);
+	CHECK64(call64(UNIX64_SYS_FSYNC, 3, 0, 0, 0, 0) == 0 && fsync_calls64 == 1);
+	checked_error64 = -5;
+	CHECK64((int64_t) call64(UNIX64_SYS_FSYNC, 3, 0, 0, 0, 0) == -5);
+	CHECK64((int64_t) call64(UNIX64_SYS_SYNC, 0, 0, 0, 0, 0) == -5);
+	checked_error64 = 0;
+	CHECK64(call64(UNIX64_SYS_SYNC, 0, 0, 0, 0, 0) == 0 && sync_volume_calls64 == 2);
+	mutex_error64 = -4;
+	CHECK64((int64_t) call64(UNIX64_SYS_FSYNC, 3, 0, 0, 0, 0) == -4);
+	mutex_error64 = 0;
+	CHECK64(fsync_calls64 == 2 && held_mutex64 == NULL);
+	CHECK64(!irq_off64 && abi_error == 0 && pins64 == 0);
+	return 0;
+}
+
+static int test_unix_pio64(void)
+{
+	uintptr_t data = (uintptr_t) user_buffer + 16;
+
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, UNIX64_OPEN_RDWR, 0, 0, 0) == 3);
+	struct FDHANDLE64 *handle = &process.files[3].shared->handle;
+
+	handle->info.size = 100;
+	handle->pos = 10;
+	seek_mutate64 = 1;
+	/* A handle copy seeks and transfers; the shared cursor stays at 10. */
+	CHECK64(call64(UNIX64_SYS_PREAD, 3, data, 8, 20, 0) == 7);
+	CHECK64(seek_calls == 1 && last_offset == 20 && last_whence == 0);
+	CHECK64(io_handle64 != handle && handle->pos == 10);
+	CHECK64(user_buffer[16] == 0x7c && user_buffer[22] == 0x7c);
+	CHECK64(call64(UNIX64_SYS_PWRITE, 3, data, 8, 30, 0) == 3);
+	CHECK64(write_calls == 1 && last_offset == 30 && io_handle64 != handle);
+	CHECK64(handle->pos == 10 && handle->cluster == 0);
+	/* Beyond EOF: reads see EOF, writes cannot create holes. */
+	int reads = checked_calls64;
+
+	CHECK64(call64(UNIX64_SYS_PREAD, 3, data, 8, 101, 0) == 0);
+	CHECK64((int64_t) call64(UNIX64_SYS_PWRITE, 3, data, 8, 101, 0) == -95);
+	CHECK64(checked_calls64 == reads && write_calls == 1);
+	CHECK64((int64_t) call64(UNIX64_SYS_PREAD, 3, data, 8, (uint64_t) -1, 0) == -22);
+	CHECK64((int64_t) call64(UNIX64_SYS_PWRITE, 3, data, 0, (uint64_t) -1, 0) == -22);
+	CHECK64(call64(UNIX64_SYS_PREAD, 3, data, 0, 5, 0) == 0);
+	CHECK64(seek_calls == 2);
+	/* Descriptor and direction checks precede ESPIPE on console streams. */
+	CHECK64((int64_t) call64(UNIX64_SYS_PREAD, 9, data, 8, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_PREAD, 1, data, 8, 0, 0) == -9);
+	CHECK64((int64_t) call64(UNIX64_SYS_PREAD, 0, data, 8, 0, 0) == -29);
+	CHECK64((int64_t) call64(UNIX64_SYS_PWRITE, 1, data, 8, 0, 0) == -29);
+	CHECK64(console_reads == 0 && console_writes == 0);
+	/* APPEND OFDs read positionally but reject pwrite before backend I/O. */
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, UNIX64_OPEN_RDWR |
+		UNIX64_OPEN_APPEND, 0, 0, 0) == 4);
+	process.files[4].shared->handle.info.size = 100;
+	CHECK64((int64_t) call64(UNIX64_SYS_PWRITE, 4, data, 8, 0, 0) == -95);
+	CHECK64(call64(UNIX64_SYS_PREAD, 4, data, 8, 0, 0) == 7);
+	CHECK64(write_calls == 1 && seek_calls == 3);
+	/* Seek/read failures propagate and still leave the cursor alone. */
+	seek_result = -1;
+	CHECK64((int64_t) call64(UNIX64_SYS_PREAD, 3, data, 8, 5, 0) == -5);
+	seek_result = 0;
+	checked_error64 = -5;
+	CHECK64((int64_t) call64(UNIX64_SYS_PREAD, 3, data, 8, 5, 0) == -5);
+	checked_error64 = 0;
+	CHECK64(handle->pos == 10 && held_mutex64 == NULL);
+	CHECK64(!irq_off64 && abi_error == 0 && pins64 == 0);
+	return 0;
+}
+
+static int stat_call64(uint64_t number, uint64_t target, struct UNIX_STAT64 *wire)
+{
+	uintptr_t output = (uintptr_t) user_buffer + 256;
+	int64_t result;
+
+	memset(user_buffer + 256, 0xa5, sizeof(*wire));
+	result = (int64_t) call64(number, target, output, 0, 0, 0);
+	memcpy(wire, user_buffer + 256, sizeof(*wire));
+	return (int) result;
+}
+
+static int test_unix_stat64(void)
+{
+	static const struct {
+		uint16_t date, time;
+		int64_t seconds;
+	} times[] = {
+		{0x5c21, 0, 1767225600}, {0x285d, 0x6dbd, 951831958},
+		{0x0021, 0, 315532800}, {0xff9f, 0xbf7d, 4354819198LL},
+		{0, 0, 0}, {0x0001, 0, 0}, {0x01a1, 0, 0}, {0x0021, 24U << 11, 0},
+	};
+	struct UNIX_STAT64 wire;
+
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	CHECK64(call64(UNIX64_SYS_OPEN, (uintptr_t) user_buffer, 0, 0, 0, 0) == 3);
+	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 3, &wire) == 0);
+	CHECK64(wire.device == 1 && wire.inode == 0x200000040UL && wire.links == 1);
+	CHECK64(wire.size == 123 && wire.blocks == 1 && wire.block_size == 512);
+	CHECK64(wire.mode == (UNIX64_S_IFREG | 0644) && wire.uid == 0 && wire.gid == 0);
+	CHECK64(wire.special_device == 0 && wire.reserved[0] == 0 && wire.reserved[1] == 0);
+	CHECK64(wire.modify_time.nanoseconds == 0 && wire.access_time.seconds == 0);
+	/* FAT date/time is read as UTC; absent or invalid fields are 0. */
+	for (size_t i = 0; i < sizeof(times) / sizeof(times[0]); i++) {
+		stat_date64 = times[i].date;
+		stat_time64 = times[i].time;
+		CHECK64(stat_call64(UNIX64_SYS_FSTAT, 3, &wire) == 0);
+		CHECK64(wire.modify_time.seconds == times[i].seconds);
+		CHECK64(wire.access_time.seconds == times[i].seconds);
+		CHECK64(wire.change_time.seconds == times[i].seconds);
+	}
+	stat_flags64 = FILE_READONLY64;
+	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 3, &wire) == 0 && wire.mode == (UNIX64_S_IFREG | 0444));
+	stat_flags64 = FILE_DIRECTORY64 | FILE_VOLUME_READONLY64;
+	stat_identity64 = 0;
+	CHECK64(stat_call64(UNIX64_SYS_STAT, (uintptr_t) user_buffer, &wire) == 0);
+	CHECK64(wire.mode == (UNIX64_S_IFDIR | 0755) && wire.inode == 1);
+	CHECK64(strcmp(opened_name, "app.txt") == 0);
+	stat_flags64 = FILE_DIRECTORY64 | FILE_READONLY64;
+	CHECK64(stat_call64(UNIX64_SYS_STAT, (uintptr_t) user_buffer, &wire) == 0);
+	CHECK64(wire.mode == (UNIX64_S_IFDIR | 0555));
+	/* Consoles report a character device without a backend call. */
+	int calls = checked_calls64;
+
+	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 1, &wire) == 0);
+	CHECK64(wire.mode == (UNIX64_S_IFCHR | 0600) && wire.links == 1 && wire.size == 0);
+	CHECK64(wire.inode == 0 && wire.reserved[0] == 0 && checked_calls64 == calls);
+	/* Failures leave the output untouched and precede backend work. */
+	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 9, &wire) == -9);
+	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 1ULL << 32 | 3, &wire) == -9);
+	CHECK64(wire.size == (int64_t) 0xa5a5a5a5a5a5a5a5ULL);
+	CHECK64((int64_t) call64(UNIX64_SYS_FSTAT, 3, 0, 0, 0, 0) == -14);
+	/* A NULL path is EFAULT, never an FSTAT of fd 0. */
+	CHECK64((int64_t) call64(UNIX64_SYS_STAT, 0, (uintptr_t) user_buffer + 256,
+		0, 0, 0) == -14);
+	user_buffer[0] = 0;
+	CHECK64(stat_call64(UNIX64_SYS_STAT, (uintptr_t) user_buffer, &wire) == -2);
+	CHECK64(checked_calls64 == calls);
+	checked_error64 = -5;
+	CHECK64(stat_call64(UNIX64_SYS_FSTAT, 3, &wire) == -5);
+	CHECK64(wire.size == (int64_t) 0xa5a5a5a5a5a5a5a5ULL);
+	checked_error64 = 0;
+	CHECK64(held_mutex64 == NULL && !irq_off64 && abi_error == 0 && pins64 == 0);
+	return 0;
+}
+
 static int test_unix_reservation64(void)
 {
 	reset64();
 	for (uint64_t number = 0x100; number <= 0x1ff; number++) {
 		CHECK64((int64_t) call64(number, 37, UINT64_MAX, UINT64_MAX, 0, 0) == -38);
 	}
-	CHECK64(process.exited == 0 && open_calls == 0 && read_calls == 0);
+	CHECK64(process.exited == 0 && open_calls == 0 && checked_calls64 == 0);
 	CHECK64(write_calls == 0 && console_writes == 0 && console_reads == 0);
 	CHECK64(call64(0xff, 0, 0, 0, 0, 0) == ERROR64);
 	CHECK64(call64(0x200, 0, 0, 0, 0, 0) == ERROR64);
@@ -936,10 +1714,97 @@ static int test_unix_reservation64(void)
 	return 0;
 }
 
+static int test_open_ownership64(void)
+{
+	static struct PROCESS64 owners[PROCESS64_MAX];
+	const unsigned int capacity = PROCESS64_MAX * (PROCESS64_MAX_FILES - 3);
+	int fd = 99;
+
+	reset64();
+	opening_process64 = &process; opening_fd64 = 3;
+	open_result = create_result = 0;
+	for (unsigned int i = 0; i <= capacity; i++) {
+		CHECK64((int64_t) call64(SYS_OPEN, (uintptr_t) user_buffer, O_CREAT, 0, 0, 0) == -2);
+		CHECK64(!process.files[3].used && !process.files[3].shared);
+	}
+	open_result = create_result = 1; truncate_result = -1;
+	for (unsigned int i = 0; i <= capacity; i++) {
+		CHECK64((int64_t) call64(SYS_OPEN, (uintptr_t) user_buffer, O_TRUNC, 0, 0, 0) == -2);
+		CHECK64(!process.files[3].used && !process.files[3].shared);
+	}
+	truncate_result = 0;
+	CHECK64(call64(SYS_OPEN, (uintptr_t) user_buffer, 0, 0, 0, 0) == 3);
+	CHECK64(process.files[3].shared->references == 1 && !process.files[3].cloexec);
+	CHECK64(call64(SYS_CLOSE, 3, 0, 0, 0, 0) == 0);
+	/* More failures than pool slots must still leave room for a later open. */
+	checked_error64 = -5;
+	for (unsigned int i = 0; i <= capacity; i++) {
+		CHECK64(process_file_open64(&process, "app.txt", 0, PROCESS_FILE_READ64, 1, &fd) == -5);
+		CHECK64(fd == 99 && !process.files[3].used && !process.files[3].shared);
+	}
+	checked_error64 = 0;
+	CHECK64(process_file_open64(&process, "app.txt", 0, PROCESS_FILE_READ64, 1, &fd) == 0 && fd == 3);
+	struct UNIX_FILE64 *shared = process.files[3].shared;
+
+	CHECK64(shared->references == 1 && shared->handle.pos == 11);
+	CHECK64(process_file_inherit64(&process, &owners[0]) == 0);
+	CHECK64(owners[0].files[3].shared == shared && shared->references == 2);
+	process_files_close64(&process, 1);
+	CHECK64(shared->references == 1 && owners[0].files[3].cloexec);
+	process_files_close64(&owners[0], 0);
+	CHECK64(shared->references == 0);
+
+	/* The pool covers every slot, stdio included, of every process table. */
+	process_files_close64(&process, 0);
+	for (unsigned int i = 0; i < PROCESS64_MAX; i++) {
+		opening_process64 = &owners[i];
+		for (int slot = 0; slot < PROCESS64_MAX_FILES; slot++) {
+			opening_fd64 = slot;
+			CHECK64(process_file_open64(&owners[i], "app.txt", 0, PROCESS_FILE_READ64, 0, &fd) == 0);
+			CHECK64(fd == slot && owners[i].files[slot].shared->references == 1);
+		}
+	}
+	int calls = checked_calls64;
+
+	opening_process64 = &process; opening_fd64 = 0; fd = 99;
+	CHECK64(process_file_open64(&process, "app.txt", 0, PROCESS_FILE_READ64, 0, &fd) == -23);
+	CHECK64(fd == 99 && !process.files[0].used && checked_calls64 == calls);
+	CHECK64(process_file_stdio64(&process, process.console) == -23);
+	CHECK64(!process.files[0].used && !process.files[1].used);
+	CHECK64(process_file_open64(&owners[0], "app.txt", 0, PROCESS_FILE_READ64, 0, &fd) == -24);
+	CHECK64(fd == 99 && checked_calls64 == calls);
+	uint32_t legacy_calls = open_calls + create_calls + truncate_calls;
+
+	CHECK64((int64_t) call64(SYS_OPEN, (uintptr_t) user_buffer, O_CREAT, 0, 0, 0) == -3);
+	CHECK64(!process.files[3].used && !process.files[3].shared);
+	CHECK64(open_calls + create_calls + truncate_calls == legacy_calls);
+	process_file_close64(&owners[0].files[3]);
+	CHECK64(process_file_open64(&process, "app.txt", 0, PROCESS_FILE_READ64, 0, &fd) == 0 && fd == 0);
+	CHECK64(process.files[0].shared->references == 1);
+	opening_process64 = NULL;
+	process_files_close64(&process, 0);
+	for (unsigned int i = 0; i < PROCESS64_MAX; i++) {
+		process_files_close64(&owners[i], 0);
+	}
+	CHECK64(!irq_off64);
+	return 0;
+}
+
 int main(void)
 {
 	CHECK64(test_unix_reservation64() == 0);
 	CHECK64(test_unix_bridge64() == 0);
+	CHECK64(test_unix_open_write64() == 0);
+	CHECK64(test_unix_ftruncate64() == 0);
+	CHECK64(test_unix_truncate64() == 0);
+	CHECK64(test_unix_fsync64() == 0);
+	CHECK64(test_unix_pio64() == 0);
+	CHECK64(test_unix_stat64() == 0);
+	CHECK64(test_unix_fcntl64() == 0);
+	CHECK64(test_unix_dupfd64() == 0);
+	CHECK64(test_unix_dup264() == 0);
+	CHECK64(test_unix_seek64() == 0);
+	CHECK64(test_file_ops64() == 0);
 	CHECK64(test_unix_wait64() == 0);
 	CHECK64(test_copy_boundary64() == 0);
 	CHECK64(test_checked_files64() == 0);
@@ -948,5 +1813,6 @@ int main(void)
 	CHECK64(test_files64() == 0);
 	CHECK64(test_tty64() == 0);
 	CHECK64(test_dispatch_and_heap64() == 0);
+	CHECK64(test_open_ownership64() == 0);
 	return 0;
 }

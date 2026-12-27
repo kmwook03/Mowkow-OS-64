@@ -20,8 +20,32 @@
 #include "../src64/arch/x86_64/user_signal64.c"
 #endif
 
+void console64_write_con(struct CONSOLE64 *console, const char *text, uint64_t size)
+{
+	(void) console; (void) text; (void) size;
+	assert(!"process lifecycle fixture must not write the console");
+}
+uint64_t console64_read_con(struct CONSOLE64 *console, char *buffer, uint64_t size)
+{
+	(void) console; (void) buffer; (void) size;
+	assert(!"process lifecycle fixture must not read the console");
+	return 0;
+}
 int mutex64_lock(struct MUTEX64 *mutex) { assert(!mutex->locked); mutex->locked = 1; return 0; }
 int mutex64_unlock(struct MUTEX64 *mutex) { assert(mutex->locked); mutex->locked = 0; return 0; }
+static void install_file_fixture64(struct PROCESS64 *owner, int fd, uint32_t pos,
+	int cloexec)
+{
+	uint64_t irq = platform_irq_save64();
+	struct UNIX_FILE64 *shared = allocate_file64(PROCESS_FILE_READ64 | PROCESS_FILE_WRITE64);
+
+	assert(!owner->files[fd].used && shared != NULL);
+	shared->handle.pos = pos;
+	owner->files[fd] = (struct PROCESS64_FILE) {
+		.used = 1, .cloexec = cloexec, .shared = shared,
+	};
+	platform_irq_restore64(irq);
+}
 static struct TASK64 fork_tasks64[4];
 static int fork_admit_fail64, fork_entry_fail64;
 struct TASK64 *task_alloc64(void)
@@ -188,7 +212,7 @@ int enter_user_mode64(uintptr_t entry, uintptr_t stack, uint64_t argc, uintptr_t
 	assert(!process64_user_range_valid((void *) process->thread.entry_storage.kernel_address, 1));
 	assert(!process64_user_write_valid((void *) UINTPTR_MAX, 2));
 	*saved_kernel_rsp = 0x123000 + depth * 0x1000;
-	process->files[3].used = 1;
+	install_file_fixture64(process, 3, 0, 0);
 	unsigned char *snapshot = process64_io_buffer(17);
 
 	assert(snapshot != NULL && process->io_ready);
@@ -246,6 +270,41 @@ int fd64_open_checked(struct FDHANDLE64 *file, const char *name, unsigned int fl
 	if (open_error64) { return -2; }
 	file->info.size = sizeof(elf_bytes64);
 	return 0;
+}
+
+int64_t fd64_seek_checked(struct FDHANDLE64 *file, int64_t offset, int whence)
+{
+	(void) file; (void) offset; (void) whence;
+	assert(!"process lifecycle fixture must not seek FAT files");
+	return -95;
+}
+
+int64_t fd64_write_checked(struct FDHANDLE64 *file, const void *buffer, size_t size)
+{
+	(void) file; (void) buffer; (void) size;
+	assert(!"process lifecycle fixture must not write FAT files");
+	return -95;
+}
+
+int fd64_fsync_checked(struct FDHANDLE64 *file)
+{
+	(void) file;
+	assert(!"process lifecycle fixture must not sync FAT files");
+	return -95;
+}
+
+int fd64_truncate_checked(struct FDHANDLE64 *file, int64_t size)
+{
+	(void) file; (void) size;
+	assert(!"process lifecycle fixture must not truncate FAT files");
+	return -95;
+}
+
+int fd64_stat_checked(struct FDHANDLE64 *file, const char *name, struct FILE_INFO64 *info)
+{
+	(void) file; (void) name; (void) info;
+	assert(!"process lifecycle fixture must not stat FAT files");
+	return -95;
 }
 
 int64_t fd64_read_checked(struct FDHANDLE64 *file, void *buffer, size_t size)
@@ -842,6 +901,7 @@ static void lifecycle64(void)
 
 #include "process_exec_fixture64.h"
 #include "process_fork_fixture64.h"
+#include "process_file_fixture64.h"
 
 int main(void)
 {
@@ -851,6 +911,9 @@ int main(void)
 	user_copy64(); failures_process64(); permissions_process64();
 	execution64(); close_lifetime64(); command_limits64();
 	lifecycle64(); exec_transaction64(); fork_transaction64();
+	file_duplicates64(); file_pool_exhaustion64();
+	file_cloexec64();
+	stdio_cloexec64();
 	puts("process memory: private ELF, argv, W^X, slots, execution, exit/reap and rollback PASS");
 	return 0;
 }
