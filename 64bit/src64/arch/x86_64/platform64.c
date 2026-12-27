@@ -64,6 +64,14 @@ void platform_wait_for_interrupt64(void)
 	io_hlt();
 }
 
+uint64_t platform_counter64(void)
+{
+	uint32_t low, high;
+
+	__asm__ volatile ("rdtsc" : "=a" (low), "=d" (high));
+	return (uint64_t) high << 32 | low;
+}
+
 extern void task_start64(void);
 
 int platform_task_context_init64(struct CONTEXT64 *context,

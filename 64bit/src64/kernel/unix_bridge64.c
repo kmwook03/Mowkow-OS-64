@@ -4,6 +4,7 @@
 #include <signal64.h>
 #include <process64.h>
 #include <process_file64.h>
+#include <socket64.h>
 #include <syscall64.h>
 #include <tty64.h>
 #include <uapi/unix64.h>
@@ -89,7 +90,8 @@ static void unix_stat_fill64(struct UNIX_STAT64 *wire, const struct FILE_INFO64 
 	wire->blocks = ((int64_t) info->size64 + 511) / 512;
 	wire->mode = info->flags64 & FILE_DIRECTORY64 ? UNIX64_S_IFDIR | 0755 :
 		info->flags64 & FILE_DEVICE64 ? UNIX64_S_IFCHR | 0666 :
-		info->flags64 & FILE_PIPE64 ? UNIX64_S_IFIFO | 0600 : UNIX64_S_IFREG | 0755;
+		info->flags64 & FILE_PIPE64 ? UNIX64_S_IFIFO | 0600 :
+		info->flags64 & FILE_SOCKET64 ? UNIX64_S_IFSOCK | 0777 : UNIX64_S_IFREG | 0755;
 	if (info->flags64 & FILE_DEVICE64) { wire->special_device = wire->inode; }
 	wire->access_time.seconds = wire->modify_time.seconds =
 		wire->change_time.seconds = time;
@@ -585,6 +587,11 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_CLOSE:
 		if (a0 >= PROCESS64_MAX_FILES) { return -9; }
 		return process_fd_close64(process, (int) a0);
+	case UNIX64_SYS_SOCKET: case UNIX64_SYS_SOCKETPAIR: case UNIX64_SYS_BIND:
+	case UNIX64_SYS_LISTEN: case UNIX64_SYS_ACCEPT: case UNIX64_SYS_CONNECT:
+	case UNIX64_SYS_SHUTDOWN: case UNIX64_SYS_SEND: case UNIX64_SYS_RECEIVE:
+	case UNIX64_SYS_SOCKET_NAME: case UNIX64_SYS_SOCKET_OPTION:
+		return socket64_call(process, number, a0, a1, a2, a3);
 	case UNIX64_SYS_SYNC: return fd64_fsync_checked(NULL);
 	default: return -38;
 	}

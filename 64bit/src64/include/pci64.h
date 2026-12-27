@@ -7,6 +7,7 @@
 #define PCI64_NONE 0xffffffff
 
 #define PCI64_REG_COMMAND 0x04
+#define PCI64_REG_BAR0 0x10
 #define PCI64_REG_BAR5 0x24
 #define PCI64_COMMAND_IO 0x0001
 #define PCI64_COMMAND_MEMORY 0x0002

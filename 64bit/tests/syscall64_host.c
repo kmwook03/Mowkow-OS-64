@@ -7,6 +7,7 @@
 #include <memory64.h>
 #include <mtask64.h>
 #include <pipe64.h>
+#include <net64.h>
 #include <process64.h>
 #include <process_file64.h>
 #include <stdio.h>
@@ -161,6 +162,42 @@ int64_t process64_wait_user64(int64_t pid, void *status, uint64_t options)
 	(void) pid; (void) status; (void) options; return -38;
 }
 void process64_wake_tick64(void) { }
+void net64_tick(void) { }
+void net64_settle(void) { }
+/* INET needs lwIP: tools/socket_regression64.py tests it in QEMU. */
+int inet64_create(struct SOCKET64 *socket) { (void) socket; return -105; }
+int inet64_bind(struct SOCKET64 *socket, const struct UNIX_ADDRESS64 *address)
+{
+	(void) socket; (void) address;
+	return -22;
+}
+int inet64_listen(struct SOCKET64 *socket) { (void) socket; return -22; }
+void inet64_accepted(struct SOCKET64 *socket) { (void) socket; }
+int inet64_connect(struct UNIX_FILE64 *file, const struct UNIX_ADDRESS64 *address)
+{
+	(void) file; (void) address;
+	return -22;
+}
+void inet64_shutdown(struct SOCKET64 *socket, uint64_t how) { (void) socket; (void) how; }
+int64_t inet64_send(struct UNIX_FILE64 *file, const void *buffer, size_t size,
+	unsigned int flags, const struct UNIX_ADDRESS64 *address)
+{
+	(void) file; (void) buffer; (void) size; (void) flags; (void) address;
+	return -22;
+}
+int64_t inet64_receive(struct UNIX_FILE64 *file, void *buffer, size_t size,
+	unsigned int flags, struct UNIX_ADDRESS64 *address, uint32_t *result_flags)
+{
+	(void) file; (void) buffer; (void) size; (void) flags; (void) address; (void) result_flags;
+	return -22;
+}
+int inet64_option(struct SOCKET64 *socket, uint64_t option, int64_t *value, int writing)
+{
+	(void) socket; (void) option; (void) value; (void) writing;
+	return -92;
+}
+int inet64_poll(const struct SOCKET64 *socket) { (void) socket; return 0; }
+void inet64_free(struct SOCKET64 *socket) { (void) socket; }
 struct MEMMAN64 memman64;
 static int pipe_alloc_fail64;
 uintptr_t memman64_alloc_4k(struct MEMMAN64 *man, size_t size)
@@ -535,6 +572,7 @@ static struct VFS_NODE64 cwd_node64;
 static int chdir_error64, chdir_calls64;
 void vfs_node_get64(struct VFS_NODE64 *node) { node->references++; }
 void vfs_node_put64(struct VFS_NODE64 *node) { assert(node->references > 0); node->references--; }
+int vfs_node_same64(const struct VFS_NODE64 *a, const struct VFS_NODE64 *b) { return a == b; }
 int vfs_chdir64(struct VFS_NODE64 **cwd, char *cwd_path, const char *text)
 {
 	assert(cwd == &process.cwd && cwd_path == process.cwd_path && !irq_off64);
@@ -2292,7 +2330,7 @@ static int64_t pipe_io64(uint64_t number, uint64_t fd, uint64_t size)
 
 static int test_unix_pipe64(void)
 {
-	static struct PROCESS64 owners[4];
+	static struct PROCESS64 owners[PIPE64_MAX / 15 + 2];
 	struct UNIX_STAT64 stat;
 	int fds[2] = {99, 99};
 
@@ -2391,7 +2429,7 @@ static int test_unix_pipe64(void)
 	CHECK64(call64(UNIX64_SYS_CLOSE, 3, 0, 0, 0, 0) == 0);
 
 	/* One free slot is not enough, and a failure returns both OFDs. */
-	struct PROCESS64 *last = &owners[3];
+	struct PROCESS64 *last = &owners[PIPE64_MAX / 15 + 1];
 
 	for (int i = 0; i < PIPE64_MAX; i++) {
 		CHECK64(process_file_pipe64(&owners[i / 15], 0, 0, fds) == 0);
@@ -2404,7 +2442,63 @@ static int test_unix_pipe64(void)
 		CHECK64(process_file_dup264(last, 0, fd) == 0);
 	}
 	CHECK64(process_file_pipe64(last, 0, 0, fds) == -24);
-	for (int i = 0; i < 4; i++) { process_files_close64(&owners[i], 0); }
+	for (size_t i = 0; i < sizeof(owners) / sizeof(owners[0]); i++) {
+		process_files_close64(&owners[i], 0);
+	}
+	CHECK64(!irq_off64 && pins64 == 0 && abi_error == 0);
+	return 0;
+}
+
+static int64_t socket_call64(uint64_t number, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
+{
+	return (int64_t) call64(number, a, b, c, d, 0);
+}
+
+static int64_t socket_pair64(void)
+{
+	return socket_call64(UNIX64_SYS_SOCKETPAIR, UNIX64_AF_LOCAL, UNIX64_SOCK_STREAM, 0,
+		(uintptr_t) user_buffer);
+}
+
+/* What fails for want of anything leaves nothing behind: tests/
+ * unix_socket_probe64.c has the rest.
+ */
+static int test_unix_socket64(void)
+{
+	int32_t fds[2];
+	int newfd;
+
+	reset64();
+	process.state = PROCESS_RUNNING64;
+	process.memory->abi = UNIX64_ABI_VERSION;
+	CHECK64(socket_call64(UNIX64_SYS_SOCKET, 9, UNIX64_SOCK_STREAM, 0, 0) == -97);
+	CHECK64(socket_call64(UNIX64_SYS_SOCKET, UNIX64_AF_LOCAL, 9, 0, 0) == -94);
+	CHECK64(socket_call64(UNIX64_SYS_SOCKET, UNIX64_AF_LOCAL, UNIX64_SOCK_STREAM, 9, 0) == -93);
+	CHECK64(socket_call64(UNIX64_SYS_SOCKETPAIR, UNIX64_AF_LOCAL, UNIX64_SOCK_STREAM, 0, 0) ==
+		-14);
+	CHECK64(socket_call64(UNIX64_SYS_LISTEN, 0, 1, 0, 0) == -88);
+	CHECK64(socket_call64(UNIX64_SYS_LISTEN, 31, 1, 0, 0) == -9);
+	readonly64 = 1; CHECK64(socket_pair64() == -14); readonly64 = 0;
+	CHECK64(socket_pair64() == 0);
+	memcpy(fds, user_buffer, sizeof(fds));
+	CHECK64(fds[0] == 3 && fds[1] == 4);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 3, 0, 0, 0, 0) == 0);
+	CHECK64(call64(UNIX64_SYS_CLOSE, 4, 0, 0, 0, 0) == 0);
+	/* One descriptor is too few, many times over: no socket, pipe or OFD goes. */
+	for (int fd = 3; fd < PROCESS64_MAX_FILES - 1; fd++) {
+		CHECK64(process_file_dup64(&process, 0, 0, 0, &newfd) == 0 && newfd == fd);
+	}
+	for (int i = 0; i < 300; i++) {
+		CHECK64(socket_pair64() == -24 && !process.files[PROCESS64_MAX_FILES - 1].used);
+	}
+	for (int fd = 3; fd < PROCESS64_MAX_FILES - 1; fd++) {
+		CHECK64(call64(UNIX64_SYS_CLOSE, (uint64_t) fd, 0, 0, 0, 0) == 0);
+	}
+	for (int i = 0; i < 300; i++) {
+		CHECK64(socket_pair64() == 0);
+		CHECK64(call64(UNIX64_SYS_CLOSE, 3, 0, 0, 0, 0) == 0);
+		CHECK64(call64(UNIX64_SYS_CLOSE, 4, 0, 0, 0, 0) == 0);
+	}
 	CHECK64(!irq_off64 && pins64 == 0 && abi_error == 0);
 	return 0;
 }
@@ -2571,6 +2665,7 @@ int main(void)
 	CHECK64(test_unix_signals64() == 0);
 	CHECK64(test_unix_reserved64() == 0);
 	CHECK64(test_unix_pipe64() == 0);
+	CHECK64(test_unix_socket64() == 0);
 	CHECK64(test_unix_poll64() == 0);
 	CHECK64(test_unix_seek64() == 0);
 	CHECK64(test_file_ops64() == 0);

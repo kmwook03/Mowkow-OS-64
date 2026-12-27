@@ -9,21 +9,10 @@
 #include <kstring64.h>
 #include <memory64.h>
 #include <pipe64.h>
+#include <unix_wait64.h>
 
-#define PIPE_READER64 0
-#define PIPE_WRITER64 1
 /* Clear of every filesystem's identities (vfs64.h). */
 #define PIPE_IDENTITY64 (1ULL << 60)
-
-struct PIPE64 {
-	/* Allocated for the slot's first pipe and kept for the next ones. */
-	uint8_t *buffer;
-	uint32_t head;
-	uint32_t count;
-	/* Ends still open; also what the other end's sleepers wait on. */
-	int open[2];
-	uint64_t identity;
-};
 
 static struct PIPE64 pipes64[PIPE64_MAX];
 
@@ -40,13 +29,13 @@ static const struct PROCESS_FILE_OPS64 pipe_ops64 = {
 	.poll = pipe_poll64,
 };
 
-int pipe64_create(struct UNIX_FILE64 *reader, struct UNIX_FILE64 *writer)
+int pipe64_open(struct PIPE64 **result)
 {
 	static uint64_t serial64;
 	struct PIPE64 *pipe = NULL;
 
 	for (size_t i = 0; i < PIPE64_MAX && pipe == NULL; i++) {
-		if (!pipes64[i].open[PIPE_READER64] && !pipes64[i].open[PIPE_WRITER64]) {
+		if (!pipes64[i].held[PIPE64_READER] && !pipes64[i].held[PIPE64_WRITER]) {
 			pipe = &pipes64[i];
 		}
 	}
@@ -56,56 +45,90 @@ int pipe64_create(struct UNIX_FILE64 *reader, struct UNIX_FILE64 *writer)
 		if (pipe->buffer == NULL) { return -12; }
 	}
 	pipe->head = pipe->count = 0;
-	pipe->open[PIPE_READER64] = pipe->open[PIPE_WRITER64] = 1;
+	for (int end = 0; end < 2; end++) { pipe->open[end] = pipe->held[end] = 1; }
 	pipe->identity = PIPE_IDENTITY64 | ++serial64;
+	*result = pipe;
+	return 0;
+}
+
+int pipe64_create(struct UNIX_FILE64 *reader, struct UNIX_FILE64 *writer)
+{
+	struct PIPE64 *pipe;
+	int status = pipe64_open(&pipe);
+
+	if (status != 0) { return status; }
 	reader->ops = writer->ops = &pipe_ops64;
 	reader->pipe = writer->pipe = pipe;
 	return 0;
 }
 
-/* Everything buffered, up to size. Blocks only while the pipe is empty; an
- * empty pipe without a writer is EOF.
- */
-static int64_t pipe_read64(struct UNIX_FILE64 *file, void *buffer, size_t size)
+void pipe64_shut(struct PIPE64 *pipe, int end)
 {
-	struct PIPE64 *pipe = file->pipe;
+	pipe->open[end] = 0;
+	process64_wake_on64(&pipe->open[!end]);
+	process64_wake_on64(&pipe->open[end]);
+}
+
+void pipe64_close(struct PIPE64 *pipe, int end)
+{
+	pipe->held[end] = 0;
+	pipe64_shut(pipe, end);
+}
+
+int pipe64_wait(const void *channel, uint64_t start, uint64_t ticks)
+{
+	uint64_t elapsed = unix_ticks64() - start;
+
+	if (ticks != 0 && elapsed >= ticks) { return -11; }
+	return process64_wait_time64(channel, ticks != 0 ? ticks - elapsed : 0);
+}
+
+/* Blocks only while it has nothing; an empty pipe without a writer is EOF. */
+int64_t pipe64_read(struct PIPE64 *pipe, void *buffer, size_t size, unsigned int flags,
+	uint64_t ticks)
+{
+	const uint64_t start = unix_ticks64();
 	size_t done = 0;
 
 	while (done < size) {
 		uint64_t irq = platform_irq_save64();
-		uint32_t chunk = PIPE64_CAPACITY - pipe->head;
+		uint32_t skip = flags & PIPE64_PEEK ? (uint32_t) done : 0;
+		uint32_t at = (pipe->head + skip) % PIPE64_CAPACITY;
+		uint32_t chunk = PIPE64_CAPACITY - at;
 		int status = 0;
 
-		if (pipe->count == 0) {
-			if (done == 0 && pipe->open[PIPE_WRITER64]) {
-				status = file->flags & PROCESS_FILE_NONBLOCK64 ? -11 :
-					process64_wait_on64(&pipe->open[PIPE_WRITER64]);
+		if (pipe->count <= skip) {
+			if ((done == 0 || (flags & (PIPE64_WAITALL | PIPE64_PEEK)) == PIPE64_WAITALL) &&
+				pipe->open[PIPE64_WRITER] && pipe->open[PIPE64_READER]) {
+				status = flags & PIPE64_NONBLOCK ? -11 :
+					pipe64_wait(&pipe->open[PIPE64_WRITER], start, ticks);
 				platform_irq_restore64(irq);
-				if (status != 0) { return status; }
+				if (status != 0) { return done != 0 ? (int64_t) done : status; }
 				continue;
 			}
 			platform_irq_restore64(irq);
 			break;
 		}
-		if (chunk > pipe->count) { chunk = pipe->count; }
+		if (chunk > pipe->count - skip) { chunk = pipe->count - skip; }
 		if (chunk > size - done) { chunk = (uint32_t) (size - done); }
 		if (chunk > PIPE64_ATOMIC) { chunk = PIPE64_ATOMIC; }
-		memcpy((uint8_t *) buffer + done, pipe->buffer + pipe->head, chunk);
-		pipe->head = (pipe->head + chunk) % PIPE64_CAPACITY;
-		pipe->count -= chunk;
+		memcpy((uint8_t *) buffer + done, pipe->buffer + at, chunk);
+		if (!(flags & PIPE64_PEEK)) {
+			pipe->head = (pipe->head + chunk) % PIPE64_CAPACITY;
+			pipe->count -= chunk;
+			process64_wake_on64(&pipe->open[PIPE64_READER]);
+		}
 		done += chunk;
-		process64_wake_on64(&pipe->open[PIPE_READER64]);
 		platform_irq_restore64(irq);
 	}
 	return (int64_t) done;
 }
 
-/* All of it, or what fit before an error. Without a reader it is SIGPIPE and,
- * where that does not kill, EPIPE.
- */
-static int64_t pipe_write64(struct UNIX_FILE64 *file, const void *buffer, size_t size)
+/* Without a reader it is SIGPIPE and, where that does not kill, EPIPE. */
+int64_t pipe64_write(struct PIPE64 *pipe, const void *buffer, size_t size,
+	unsigned int flags, uint64_t ticks)
 {
-	struct PIPE64 *pipe = file->pipe;
+	const uint64_t start = unix_ticks64();
 	const uint32_t needed = size <= PIPE64_ATOMIC ? (uint32_t) size : 1;
 	size_t done = 0;
 
@@ -116,12 +139,14 @@ static int64_t pipe_write64(struct UNIX_FILE64 *file, const void *buffer, size_t
 		uint32_t chunk = space, first;
 		int status = 0;
 
-		if (!pipe->open[PIPE_READER64]) {
-			signal64_send_thread(process64_current_thread(), UNIX64_SIGPIPE);
+		if (!pipe->open[PIPE64_READER] || !pipe->open[PIPE64_WRITER]) {
+			if (!(flags & PIPE64_NOSIGNAL)) {
+				signal64_send_thread(process64_current_thread(), UNIX64_SIGPIPE);
+			}
 			status = -32;
 		} else if (space < needed) {
-			status = file->flags & PROCESS_FILE_NONBLOCK64 ? -11 :
-				process64_wait_on64(&pipe->open[PIPE_READER64]);
+			status = flags & PIPE64_NONBLOCK ? -11 :
+				pipe64_wait(&pipe->open[PIPE64_READER], start, ticks);
 			if (status == 0) {
 				platform_irq_restore64(irq);
 				continue;
@@ -138,10 +163,20 @@ static int64_t pipe_write64(struct UNIX_FILE64 *file, const void *buffer, size_t
 		memcpy(pipe->buffer, (const uint8_t *) buffer + done + first, chunk - first);
 		pipe->count += chunk;
 		done += chunk;
-		process64_wake_on64(&pipe->open[PIPE_WRITER64]);
+		process64_wake_on64(&pipe->open[PIPE64_WRITER]);
 		platform_irq_restore64(irq);
 	}
 	return (int64_t) done;
+}
+
+static int64_t pipe_read64(struct UNIX_FILE64 *file, void *buffer, size_t size)
+{
+	return pipe64_read(file->pipe, buffer, size, file->flags & PIPE64_NONBLOCK, 0);
+}
+
+static int64_t pipe_write64(struct UNIX_FILE64 *file, const void *buffer, size_t size)
+{
+	return pipe64_write(file->pipe, buffer, size, file->flags & PIPE64_NONBLOCK, 0);
 }
 
 static int pipe_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info)
@@ -153,13 +188,10 @@ static int pipe_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info)
 	return 0;
 }
 
-/* The other end's sleepers see EOF or EPIPE. */
 static void pipe_release64(struct UNIX_FILE64 *file)
 {
-	int end = file->flags & PROCESS_FILE_WRITE64 ? PIPE_WRITER64 : PIPE_READER64;
-
-	file->pipe->open[end] = 0;
-	process64_wake_on64(&file->pipe->open[end]);
+	pipe64_close(file->pipe,
+		file->flags & PROCESS_FILE_WRITE64 ? PIPE64_WRITER : PIPE64_READER);
 }
 
 /* Writable means that an atomic write would not wait. */
@@ -168,9 +200,9 @@ static int pipe_poll64(const struct UNIX_FILE64 *file)
 	const struct PIPE64 *pipe = file->pipe;
 
 	if (file->flags & PROCESS_FILE_WRITE64) {
-		return (pipe->open[PIPE_READER64] ? 0 : UNIX64_POLLERR) |
+		return (pipe->open[PIPE64_READER] ? 0 : UNIX64_POLLERR) |
 			(PIPE64_CAPACITY - pipe->count >= PIPE64_ATOMIC ? UNIX64_POLLOUT : 0);
 	}
-	return (pipe->open[PIPE_WRITER64] ? 0 : UNIX64_POLLHUP) |
+	return (pipe->open[PIPE64_WRITER] ? 0 : UNIX64_POLLHUP) |
 		(pipe->count > 0 ? UNIX64_POLLIN : 0);
 }

@@ -19,6 +19,8 @@ void platform_irq_enable64(void);
 void platform_halt64(void);
 void platform_halt_with_irq64(void);
 void platform_wait_for_interrupt64(void);
+/* Free-running cycle counter of unspecified rate and origin. */
+uint64_t platform_counter64(void);
 /* Final power transition, called with IRQs disabled after storage is sealed.
  * Returns negative errno if unavailable/unsuccessful; caller must halt safely.
  */

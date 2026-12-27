@@ -166,6 +166,11 @@ uint64_t aarch64_boot_counter64(void)
 	return value;
 }
 
+uint64_t platform_counter64(void)
+{
+	return aarch64_boot_counter64();
+}
+
 uint64_t aarch64_boot_frequency64(void)
 {
 	uint64_t frequency;

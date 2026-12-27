@@ -1,0 +1,1183 @@
+--- a/options/posix/generic/arpa-inet.cpp
++++ b/options/posix/generic/arpa-inet.cpp
+@@ -103,6 +103,8 @@ int inet_aton(const char *string, struct in_addr *dest) {
+ 			dest->s_addr = htonl((array[0] << 24) | (array[1] << 16) |
+ 				(array[2] << 8) | array[3]);
+ 			break;
++		default:
++			return 0;
+ 	}
+ 
+ 	return 1;
+@@ -194,10 +196,12 @@ int inet_pton(int af, const char *__restrict src, void *__restrict dst) {
+ 			uint8_t array[4] = {};
+ 			for (int i = 0; i < 4; i++) {
+ 				char *end;
++				if (!isdigit(*src))
++					return 0;
+ 				long int value = strtol(src, &end, 10);
+ 				if (value > 255)
+ 					return 0;
+-				if (*end != '\0' && *end != '.')
++				if (*end != (i < 3 ? '.' : '\0'))
+ 					return 0;
+ 				src = end + 1;
+ 				array[i] = value;
+@@ -267,6 +271,10 @@ int inet_pton(int af, const char *__restrict src, void *__restrict dst) {
+ 					break;
+ 			}
+ 
++			// All eight parts, unless :: stands for some.
++			if(!doubleColonOffset && i != 7)
++				return 0;
++
+ 			auto addr = reinterpret_cast<struct in6_addr *>(dst);
+ 
+ 			if(doubleColonOffset) {
+--- a/options/posix/generic/lookup.cpp
++++ b/options/posix/generic/lookup.cpp
+@@ -1,8 +1,5 @@
+ #include <mlibc/lookup.hpp>
+ #include <mlibc/resolv_conf.hpp>
+-#include <mlibc/debug.hpp>
+-#include <mlibc/services.hpp>
+-#include <bits/ensure.h>
+ 
+ #include <frg/string.hpp>
+ #include <mlibc/allocator.hpp>
+@@ -12,436 +9,347 @@
+ #include <unistd.h>
+ #include <stdio.h>
+ #include <ctype.h>
++#include <poll.h>
++#include <pthread.h>
++#include <sys/socket.h>
++#include <time.h>
+ 
+ namespace mlibc {
+ 
+ namespace {
+-	constexpr unsigned short RETURN_NOERROR [[maybe_unused]] = 0x0;
+-	constexpr unsigned short RETURN_NXDOMAIN = 0x3;
+ 
+-	constexpr unsigned int RECORD_A = 1;
+-	constexpr unsigned int RECORD_CNAME = 5;
+-	constexpr unsigned int RECORD_PTR = 12;
+-	constexpr unsigned int RECORD_AAAA = 28;
+-} // namespace
++constexpr uint16_t RECORD_A = 1;
++constexpr uint16_t RECORD_CNAME = 5;
++constexpr uint16_t RECORD_PTR = 12;
++constexpr uint16_t RECORD_AAAA = 28;
+ 
+-static frg::string<MemoryAllocator> read_dns_name(char *buf, char *&it) {
+-	frg::string<MemoryAllocator> res{getAllocator()};
+-	while (true) {
+-		char code = *it++;
+-		if ((code & 0xC0) == 0xC0) {
+-			// pointer
+-			uint8_t offset = ((code & 0x3F) << 8) | *it++;
+-			auto offset_it = buf + offset;
+-			return res + read_dns_name(buf, offset_it);
+-		} else if (!(code & 0xC0)) {
+-			if (!code)
+-				break;
++constexpr unsigned int RETURN_SERVFAIL = 2;
++constexpr unsigned int RETURN_NXDOMAIN = 3;
+ 
+-			for (int i = 0; i < code; i++)
+-				res += (*it++);
++// Without EDNS a server sends no more over UDP. A longer answer comes cut; its
++// whole records are used. There is no second try over TCP.
++constexpr size_t PACKET_SIZE = 512;
++constexpr size_t NAME_SIZE = 256;
++constexpr int ATTEMPTS = 3;
++constexpr int ATTEMPT_MS = 2000;
+ 
+-			if (*it)
+-				res += '.';
+-		} else {
+-			break;
+-		}
+-	}
++using frg_string = frg::string<MemoryAllocator>;
+ 
+-	return res;
+-}
+-
+-int lookup_name_dns(struct lookup_result &buf, const char *name,
+-		frg::string<MemoryAllocator> &canon_name, int family) {
+-	frg::string<MemoryAllocator> request{getAllocator()};
+-
+-	int num_q = 1;
+-	struct dns_header header;
+-	header.identification = htons(123);
+-	header.flags = htons(0x100);
+-	header.no_q = htons(num_q);
+-	header.no_ans = htons(0);
+-	header.no_auths = htons(0);
+-	header.no_additional = htons(0);
+-
+-	request.resize(sizeof(header));
+-	memcpy(request.data(), &header, sizeof(header));
+-
+-	const char *end = name;
+-	while (*end != '\0') {
+-		end = strchrnul(name, '.');
+-		size_t length = end - name;
+-		frg::string_view substring{name, length};
+-		name += length + 1;
+-		request += char(length);
+-		request += substring;
+-	}
++struct dns_packet {
++	uint8_t data[PACKET_SIZE];
++	size_t size;
+ 
+-	request += char(0);
+-	// set question type to fetch A or AAAA records
+-	uint16_t qtype = RECORD_A;
+-	if (family == AF_INET6)
+-		qtype = RECORD_AAAA;
+-
+-	request += qtype >> 8;
+-	request += qtype & 0xFF;
+-	// set CLASS to IN
+-	request += 0;
+-	request += 1;
+-
+-	mlibc::service_result serv_buf{getAllocator()};
+-	int serv_count = mlibc::lookup_serv_by_name(serv_buf, "domain", IPPROTO_UDP, SOCK_DGRAM, 0);
+-	if (serv_count < 0) {
+-		mlibc::infoLogger() << "mlibc: could not resolve DNS service" << frg::endlog;
+-		return -EAI_SERVICE;
++	uint16_t get16(size_t offset) const { return data[offset] << 8 | data[offset + 1]; }
++	void add16(uint16_t value) {
++		data[size++] = value >> 8;
++		data[size++] = value & 0xff;
+ 	}
+-
+-	struct sockaddr_in sin = {};
+-	sin.sin_family = AF_INET;
+-	sin.sin_port = htons(serv_buf[0].port);
+-
+-	auto nameserver = get_nameserver();
+-	if (!inet_aton(nameserver ? nameserver->name.data() : "127.0.0.1", &sin.sin_addr)) {
+-		mlibc::infoLogger() << "lookup_name_dns(): inet_aton() failed!" << frg::endlog;
+-		return -EAI_SYSTEM;
+-	}
+-
+-	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+-	if (fd < 0) {
+-		mlibc::infoLogger() << "lookup_name_dns(): socket() failed" << frg::endlog;
+-		return -EAI_SYSTEM;
+-	}
+-
+-	size_t sent = sendto(fd, request.data(), request.size(), 0,
+-			(struct sockaddr*)&sin, sizeof(sin));
+-	if (sent != request.size()) {
+-		mlibc::infoLogger() << "lookup_name_dns(): sendto() failed to send everything" << frg::endlog;
+-		return -EAI_SYSTEM;
+-	}
+-
+-	char response[256];
+-	ssize_t rlen;
+-	int num_ans = 0;
+-	while ((rlen = recvfrom(fd, response, 256, 0, nullptr, nullptr)) >= 0) {
+-		if ((size_t)rlen < sizeof(struct dns_header))
++};
++
++// Turn the name at offset into text without its last dot. Returns the offset after
++// it, 0 if it is malformed.
++size_t expand_name(const dns_packet &packet, size_t offset, char (&out)[NAME_SIZE]) {
++	size_t next = 0, length = 0;
++	int jumps = 0;
++
++	while (offset < packet.size) {
++		uint8_t code = packet.data[offset++];
++		if (!code) {
++			out[length ? length - 1 : 0] = '\0';
++			return next ? next : offset;
++		}
++		if ((code & 0xC0) == 0xC0) {
++			if (offset >= packet.size || ++jumps > 32)
++				return 0;
++			if (!next)
++				next = offset + 1;
++			offset = (code & 0x3F) << 8 | packet.data[offset];
+ 			continue;
+-		auto response_header = reinterpret_cast<struct dns_header*>(response);
+-		if (response_header->identification != header.identification)
+-			return -EAI_FAIL;
+-
+-		if ((ntohs(response_header->flags) & 0xF) == RETURN_NXDOMAIN)
+-			return -EAI_NONAME;
+-
+-		auto it = response + sizeof(struct dns_header);
+-		for (int i = 0; i < ntohs(response_header->no_q); i++) {
+-			auto dns_name = read_dns_name(response, it);
+-			(void) dns_name;
+-			it += 4;
+ 		}
+-
+-		for (int i = 0; i < ntohs(response_header->no_ans); i++) {
+-			struct dns_addr_buf buffer;
+-			auto dns_name = read_dns_name(response, it);
+-
+-			uint16_t rr_type = (it[0] << 8) | it[1];
+-			uint16_t rr_class = (it[2] << 8) | it[3];
+-			uint16_t rr_length = (it[8] << 8) | it[9];
+-			it += 10;
+-			(void)rr_class;
+-
+-			switch (rr_type) {
+-				case RECORD_A:
+-					if (family != AF_UNSPEC && family != AF_INET)
+-						continue;
+-
+-					memcpy(buffer.addr, it, rr_length);
+-					it += rr_length;
+-					buffer.family = AF_INET;
+-					buffer.name = std::move(dns_name);
+-					buf.buf.push(std::move(buffer));
+-					break;
+-				case RECORD_AAAA:
+-					if (family != AF_UNSPEC && family != AF_INET6)
+-						continue;
+-
+-					memcpy(buffer.addr, it, rr_length);
+-					it += rr_length;
+-					buffer.family = AF_INET6;
+-					buffer.name = std::move(dns_name);
+-					buf.buf.push(std::move(buffer));
+-					break;
+-				case RECORD_CNAME:
+-					canon_name = read_dns_name(response, it);
+-					buf.aliases.push(std::move(dns_name));
+-					break;
+-				default:
+-					mlibc::infoLogger() << "lookup_name_dns: unknown rr type "
+-						<< rr_type << frg::endlog;
+-					break;
+-			}
++		if ((code & 0xC0) || code > packet.size - offset || length + code + 1 > NAME_SIZE)
++			return 0;
++		for (size_t i = 0; i < code; i++) {
++			// Text that a program may print or compare.
++			if (packet.data[offset + i] <= ' ' || packet.data[offset + i] >= 0x7f)
++				return 0;
++			out[length++] = packet.data[offset + i];
+ 		}
+-		num_ans += ntohs(response_header->no_ans);
++		out[length++] = '.';
++		offset += code;
++	}
++	return 0;
++}
+ 
+-		if (num_ans >= num_q)
+-			break;
++bool build_query(dns_packet &packet, const char *name, uint16_t type) {
++	static unsigned int serial;
++	struct timespec now;
++	size_t total = 0;
++
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	packet.size = 0;
++	// The port is hard to guess as well, but neither is cryptographically random.
++	packet.add16(now.tv_nsec / 1000 + now.tv_sec * 7919 +
++		__atomic_add_fetch(&serial, 40503, __ATOMIC_RELAXED));
++	packet.add16(0x100); // recursion desired
++	packet.add16(1);
++	packet.add16(0);
++	packet.add16(0);
++	packet.add16(0);
++	if (!*name)
++		return false;
++	while (*name) {
++		size_t length = strchrnul(name, '.') - name;
++		total += length + 1;
++		if (!length || length > 63 || total > 254)
++			return false;
++		packet.data[packet.size++] = length;
++		memcpy(packet.data + packet.size, name, length);
++		packet.size += length;
++		name += length;
++		if (*name)
++			name++;
+ 	}
++	packet.data[packet.size++] = 0;
++	packet.add16(type);
++	packet.add16(1); // IN
++	return true;
++}
+ 
+-	close(fd);
+-	return buf.buf.size();
++// The answer to our question, not to an older or somebody else's.
++bool answers(const dns_packet &query, const dns_packet &answer) {
++	if (answer.size < query.size || answer.get16(0) != query.get16(0) ||
++			!(answer.data[2] & 0x80) || answer.get16(4) != 1)
++		return false;
++	for (size_t i = sizeof(struct dns_header); i < query.size; i++) {
++		// Label lengths stay clear of the letters.
++		if (tolower(answer.data[i]) != tolower(query.data[i]))
++			return false;
++	}
++	return true;
+ }
+ 
+-int lookup_addr_dns(frg::span<char> name, frg::array<uint8_t, 16> &addr, int family) {
+-	frg::string<MemoryAllocator> request{getAllocator()};
+-
+-	int num_q = 1;
+-	struct dns_header header;
+-	header.identification = htons(123);
+-	header.flags = htons(0x100);
+-	header.no_q = htons(num_q);
+-	header.no_ans = htons(0);
+-	header.no_auths = htons(0);
+-	header.no_additional = htons(0);
+-
+-	request.resize(sizeof(header));
+-	memcpy(request.data(), &header, sizeof(header));
+-
+-	char addr_str[64];
+-	if(!inet_ntop(family, addr.data(), addr_str, sizeof(addr_str))) {
+-		switch(errno) {
+-			case EAFNOSUPPORT:
+-				return -EAI_FAMILY;
+-			case ENOSPC:
+-				return -EAI_OVERFLOW;
+-			default:
+-				return -EAI_FAIL;
++int exchange(int fd, const dns_packet &query, dns_packet &answer) {
++	for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
++		struct timespec start, now;
++		clock_gettime(CLOCK_MONOTONIC, &start);
++
++		if (send(fd, query.data, query.size, MSG_NOSIGNAL) != (ssize_t)query.size &&
++				errno != ENOBUFS)
++			return -EAI_AGAIN;
++		while (true) {
++			clock_gettime(CLOCK_MONOTONIC, &now);
++			long left = ATTEMPT_MS - (now.tv_sec - start.tv_sec) * 1000 -
++				(now.tv_nsec - start.tv_nsec) / 1000000;
++			struct pollfd entry = {fd, POLLIN, 0};
++			if (left <= 0)
++				break;
++			int ready = poll(&entry, 1, left);
++			if (ready <= 0)
++				continue;
++			ssize_t size = recv(fd, answer.data, sizeof(answer.data), MSG_DONTWAIT);
++			if (size < 0)
++				continue;
++			answer.size = size;
++			if (!answers(query, answer))
++				continue;
++			switch (answer.data[3] & 0xF) {
++				case 0: return 0;
++				case RETURN_NXDOMAIN: return -EAI_NONAME;
++				case RETURN_SERVFAIL: return -EAI_AGAIN;
++				default: return -EAI_FAIL;
++			}
+ 		}
+ 	}
+-	frg::string<MemoryAllocator> req_str{getAllocator(), addr_str};
+-	req_str += ".in-addr.arpa";
+-
+-	frg::string_view req_view{req_str.data(), req_str.size()};
+-	size_t ptr = 0;
+-	do {
+-		size_t next = req_view.find_first('.', ptr);
+-		size_t length = next != (size_t)-1 ? next - ptr : req_view.size() - ptr;
+-		frg::string_view substring = req_view.sub_string(ptr, length);
+-		request += char(length);
+-		request += substring;
+-		ptr = next + 1;
+-	} while(ptr != 0);
+-
+-	request += char(0);
+-	// set question type to fetch PTR records
+-	request += 0;
+-	request += 12;
+-	// set CLASS to IN
+-	request += 0;
+-	request += 1;
+-
+-	mlibc::service_result serv_buf{getAllocator()};
+-	int serv_count = mlibc::lookup_serv_by_name(serv_buf, "domain", IPPROTO_UDP, SOCK_DGRAM, 0);
+-	if (serv_count < 0) {
+-		mlibc::infoLogger() << "mlibc: could not resolve DNS service" << frg::endlog;
+-		return -EAI_SERVICE;
+-	}
++	return -EAI_AGAIN;
++}
+ 
++int ask(const char *name, uint16_t type, dns_packet &query, dns_packet &answer) {
+ 	struct sockaddr_in sin = {};
+-	sin.sin_family = AF_INET;
+-	sin.sin_port = htons(serv_buf[0].port);
++	int state;
+ 
++	if (!build_query(query, name, type))
++		return -EAI_NONAME;
++	sin.sin_family = AF_INET;
++	sin.sin_port = htons(53);
+ 	auto nameserver = get_nameserver();
+-	if (!inet_aton(nameserver ? nameserver->name.data() : "127.0.0.1", &sin.sin_addr)) {
+-		mlibc::infoLogger() << "lookup_name_dns(): inet_aton() failed!" << frg::endlog;
+-		return -EAI_SYSTEM;
++	if (!inet_aton(nameserver ? nameserver->name.data() : "127.0.0.1", &sin.sin_addr))
++		return -EAI_FAIL;
++
++	// Not a cancellation point: the descriptor would stay open.
++	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &state);
++	int result = -EAI_SYSTEM;
++	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++	if (fd >= 0) {
++		// Connected, it hears nobody but the server.
++		result = connect(fd, (struct sockaddr *)&sin, sizeof(sin)) ? -EAI_AGAIN :
++			exchange(fd, query, answer);
++		int saved = errno;
++		close(fd);
++		errno = saved;
+ 	}
++	pthread_setcancelstate(state, nullptr);
++	return result;
++}
+ 
+-	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+-	if (fd < 0) {
+-		mlibc::infoLogger() << "lookup_name_dns(): socket() failed" << frg::endlog;
+-		return -EAI_SYSTEM;
++// Call each(owner, type, offset, length) for every whole record of the answer.
++template<typename F>
++void each_record(const dns_packet &query, const dns_packet &answer, F each) {
++	size_t offset = query.size;
++	char owner[NAME_SIZE];
++
++	for (int i = answer.get16(6); i > 0; i--) {
++		offset = expand_name(answer, offset, owner);
++		if (!offset || answer.size - offset < 10)
++			return;
++		size_t length = answer.get16(offset + 8);
++		if (length > answer.size - offset - 10)
++			return;
++		if (answer.get16(offset + 2) == 1)
++			each(owner, answer.get16(offset), offset + 10, length);
++		offset += 10 + length;
+ 	}
++}
+ 
+-	size_t sent = sendto(fd, request.data(), request.size(), 0,
+-			(struct sockaddr*)&sin, sizeof(sin));
+-	if (sent != request.size()) {
+-		mlibc::infoLogger() << "lookup_name_dns(): sendto() failed to send everything" << frg::endlog;
+-		return -EAI_SYSTEM;
+-	}
++frg_string text(const char *string) {
++	return frg_string{string, strlen(string), getAllocator()};
++}
+ 
+-	char response[256];
+-	ssize_t rlen;
+-	int num_ans = 0;
+-	while ((rlen = recvfrom(fd, response, 256, 0, nullptr, nullptr)) >= 0) {
+-		if ((size_t)rlen < sizeof(struct dns_header))
++// Call each(address, names) for every line of /etc/hosts until it returns true.
++// The names are still separated by spaces.
++template<typename F>
++int each_host(F each) {
++	char line[512];
++	auto file = fopen("/etc/hosts", "r");
++	if (!file)
++		return errno == ENOENT || errno == ENOTDIR || errno == EACCES ?
++			-EAI_SERVICE : -EAI_SYSTEM;
++
++	while (fgets(line, sizeof(line), file)) {
++		char *rest, *address;
++		if (!strchr(line, '\n') && !feof(file)) {
++			// skip truncated lines
++			for (int c = getc(file); c != '\n' && c != EOF; c = getc(file));
+ 			continue;
+-		auto response_header = reinterpret_cast<struct dns_header*>(response);
+-		if (response_header->identification != header.identification)
+-			return -EAI_FAIL;
+-
+-		auto it = response + sizeof(struct dns_header);
+-		for (int i = 0; i < ntohs(response_header->no_q); i++) {
+-			auto dns_name = read_dns_name(response, it);
+-			(void) dns_name;
+-			it += 4;
+-		}
+-
+-		for (int i = 0; i < ntohs(response_header->no_ans); i++) {
+-			struct dns_addr_buf buffer;
+-			auto dns_name = read_dns_name(response, it);
+-
+-			uint16_t rr_type = (it[0] << 8) | it[1];
+-			uint16_t rr_class = (it[2] << 8) | it[3];
+-			uint16_t rr_length = (it[8] << 8) | it[9];
+-			it += 10;
+-			(void)rr_class;
+-			(void)rr_length;
+-
+-			(void)dns_name;
+-
+-			switch (rr_type) {
+-				case RECORD_PTR: {
+-					auto ptr_name = read_dns_name(response, it);
+-					if (ptr_name.size() >= name.size())
+-						return -EAI_OVERFLOW;
+-					std::copy(ptr_name.begin(), ptr_name.end(), name.data());
+-					name.data()[ptr_name.size()] = '\0';
+-					return 1;
+-				}
+-				default:
+-					mlibc::infoLogger() << "lookup_addr_dns: unknown rr type "
+-						<< rr_type << frg::endlog;
+-					break;
+-			}
+-			num_ans += ntohs(response_header->no_ans);
+-
+-			if (num_ans >= num_q)
+-				break;
+ 		}
++		*strchrnul(line, '#') = '\0';
++		address = strtok_r(line, " \t\r\n", &rest);
++		if (address && each(address, rest))
++			break;
+ 	}
+-
+-	close(fd);
++	fclose(file);
+ 	return 0;
+ }
+ 
+-int lookup_name_hosts(struct lookup_result &buf, const char *name,
++} // namespace
++
++int lookup_name_dns(struct lookup_result &buf, const char *name,
+ 		frg::string<MemoryAllocator> &canon_name, int family) {
+-	auto file = fopen("/etc/hosts", "r");
+-	if (!file) {
+-		switch (errno) {
+-			case ENOENT:
+-			case ENOTDIR:
+-			case EACCES:
+-				return -EAI_SERVICE;
+-			default:
+-				return -EAI_SYSTEM;
++	const uint16_t type = family == AF_INET6 ? RECORD_AAAA : RECORD_A;
++	const size_t size = family == AF_INET6 ? 16 : 4;
++	dns_packet query, answer;
++
++	if (int e = ask(name, type, query, answer); e)
++		return e;
++	each_record(query, answer, [&] (const char *owner, uint16_t got, size_t offset,
++			size_t length) {
++		if (got == RECORD_CNAME) {
++			buf.aliases.push(text(owner));
++		} else if (got == type && length == size) {
++			struct dns_addr_buf buffer;
++			buffer.family = family == AF_INET6 ? AF_INET6 : AF_INET;
++			buffer.name = text(owner);
++			memcpy(buffer.addr, answer.data + offset, size);
++			canon_name = buffer.name;
++			buf.buf.push(std::move(buffer));
+ 		}
+-	}
++	});
++	return buf.buf.size() ? (int)buf.buf.size() : -EAI_NONAME;
++}
+ 
+-	char line[128];
+-	int name_length = strlen(name);
+-	while (fgets(line, 128, file)) {
+-		char *pos;
+-		// same way to deal with comments as in services.cpp
+-		if ((pos = strchr(line, '#'))) {
+-			*pos++ = '\n';
+-			*pos = '\0';
++// 0 if there is no name or no server that knows.
++int lookup_addr_dns(frg::span<char> name, frg::array<uint8_t, 16> &addr, int family) {
++	dns_packet query, answer;
++	char question[64];
++	int result = 0;
++
++	if (family != AF_INET)
++		return 0;
++	snprintf(question, sizeof(question), "%d.%d.%d.%d.in-addr.arpa",
++			addr[3], addr[2], addr[1], addr[0]);
++	if (ask(question, RECORD_PTR, query, answer))
++		return 0;
++	each_record(query, answer, [&] (const char *, uint16_t got, size_t offset, size_t) {
++		char found[NAME_SIZE];
++		if (got != RECORD_PTR || result || !expand_name(answer, offset, found))
++			return;
++		if (strlen(found) >= name.size()) {
++			result = -EAI_OVERFLOW;
++			return;
+ 		}
++		strcpy(name.data(), found);
++		result = 1;
++	});
++	return result;
++}
+ 
+-		for(pos = line + 1; (pos = strstr(pos, name)) &&
+-				(!isspace(pos[-1]) || !isspace(pos[name_length])); pos++);
+-		if (!pos)
+-			continue;
+-
+-		for (pos = line; !isspace(*pos); pos++);
+-		*pos = '\0';
+-
++int lookup_name_hosts(struct lookup_result &buf, const char *name,
++		frg::string<MemoryAllocator> &canon_name, int family) {
++	int e = each_host([&] (const char *address, char *rest) {
+ 		struct dns_addr_buf buffer;
++		const char *first = nullptr;
++		bool found = false;
+ 
+-		if ((family == AF_UNSPEC || family == AF_INET) && inet_pton(AF_INET, line, buffer.addr)) {
++		if (family != AF_INET6 && inet_pton(AF_INET, address, buffer.addr) == 1)
+ 			buffer.family = AF_INET;
+-		} else if((family == AF_UNSPEC || family == AF_INET6) && inet_pton(AF_INET6, line, buffer.addr)) {
++		else if (family != AF_INET && inet_pton(AF_INET6, address, buffer.addr) == 1)
+ 			buffer.family = AF_INET6;
+-		} else {
+-			continue; // not a valid address
++		else
++			return false;
++
++		// Two passes over a copy: only a line that has the name counts.
++		char copy[512], *state;
++		strcpy(copy, rest);
++		for (char *it = strtok_r(copy, " \t\r\n", &state); it;
++				it = strtok_r(nullptr, " \t\r\n", &state))
++			found |= !strcasecmp(it, name);
++		if (!found)
++			return false;
++		for (char *it = strtok_r(rest, " \t\r\n", &state); it;
++				it = strtok_r(nullptr, " \t\r\n", &state)) {
++			if (!first)
++				first = it;
++			else
++				buf.aliases.push(text(it));
+ 		}
+-
+-		pos++;
+-		for(; *pos && isspace(*pos); pos++);
+-		char *end;
+-		for(end = pos; *end && !isspace(*end); end++);
+-
+-		buffer.name = frg::string<MemoryAllocator>{pos,
+-			static_cast<size_t>(end - pos), getAllocator()};
++		buffer.name = text(first);
+ 		canon_name = buffer.name;
+-
+ 		buf.buf.push(std::move(buffer));
+-
+-		pos = end;
+-		while (pos[1]) {
+-			for (; *pos && isspace(*pos); pos++);
+-			for (end = pos; *end && !isspace(*end); end++);
+-			auto name = frg::string<MemoryAllocator>{pos,
+-				static_cast<size_t>(end - pos), getAllocator()};
+-			buf.aliases.push(std::move(name));
+-			pos = end;
+-		}
+-	}
+-
+-	fclose(file);
+-	return buf.buf.size();
++		return false;
++	});
++	return e ? e : buf.buf.size();
+ }
+ 
+ int lookup_addr_hosts(frg::span<char> name, frg::array<uint8_t, 16> &addr, int family) {
+-	auto file = fopen("/etc/hosts", "r");
+-	if (!file) {
+-		switch (errno) {
+-			case ENOENT:
+-			case ENOTDIR:
+-			case EACCES:
+-				return -EAI_SERVICE;
+-			default:
+-				return -EAI_SYSTEM;
+-		}
+-	}
+-
+-	// Buffer to hold ASCII version of address
+-	char addr_str[64];
+-	if(!inet_ntop(family, addr.data(), addr_str, sizeof(addr_str))) {
+-		switch(errno) {
+-			case EAFNOSUPPORT:
+-				return -EAI_FAMILY;
+-			case ENOSPC:
+-				return -EAI_OVERFLOW;
+-			default:
+-				return -EAI_FAIL;
+-		}
+-	}
+-	int addr_str_len = strlen(addr_str);
+-
+-	char line[128];
+-	while (fgets(line, 128, file)) {
+-		char *pos;
+-		// same way to deal with comments as in services.cpp
+-		if ((pos = strchr(line, '#'))) {
+-			*pos++ = '\n';
+-			*pos = '\0';
++	int result = 0;
++	int e = each_host([&] (const char *address, char *rest) {
++		uint8_t line[16];
++		char *state;
++		if (inet_pton(family, address, line) != 1 ||
++				memcmp(line, addr.data(), family == AF_INET ? 4 : 16))
++			return false;
++		const char *first = strtok_r(rest, " \t\r\n", &state);
++		if (!first)
++			return false;
++		if (strlen(first) >= name.size()) {
++			result = -EAI_OVERFLOW;
++		} else {
++			strcpy(name.data(), first);
++			result = 1;
+ 		}
+-		if (strncmp(line, addr_str, addr_str_len))
+-			continue;
+-
+-		for (pos = line + addr_str_len + 1; isspace(*pos); pos++);
+-		char *begin = pos;
+-		for (; !isspace(*pos); pos++);
+-		char *end = pos;
+-
+-		size_t size = end - begin;
+-		if (size >= name.size())
+-			return -EAI_OVERFLOW;
+-		std::copy(begin, end, name.data());
+-		name.data()[size] = '\0';
+-		return 1;
+-	}
+-	return 0;
++		return true;
++	});
++	// Without the file there is still DNS.
++	return e ? 0 : result;
+ }
+ 
+ int lookup_name_null(struct lookup_result &buf, int flags, int family) {
+@@ -469,7 +377,7 @@ int lookup_name_null(struct lookup_result &buf, int flags, int family) {
+ 			struct dns_addr_buf addr_buf;
+ 			addr_buf.family = AF_INET;
+ 
+-			in_addr_t addr = INADDR_LOOPBACK;
++			in_addr_t addr = htonl(INADDR_LOOPBACK);
+ 			memcpy(&addr_buf.addr, &addr, 4);
+ 
+ 			buf.buf.push_back(addr_buf);
+--- a/options/posix/generic/netdb.cpp
++++ b/options/posix/generic/netdb.cpp
+@@ -53,6 +53,17 @@ void freeaddrinfo(struct addrinfo *ptr) {
+ }
+ 
+ const char *gai_strerror(int code) {
++	switch (code) {
++		case 0: return "Success";
++		case EAI_AGAIN: return "Temporary failure in name resolution";
++		case EAI_FAIL: return "Name resolution failed";
++		case EAI_NONAME: return "Name or service not known";
++		case EAI_SERVICE: return "Service not known";
++		case EAI_FAMILY: return "Address family not supported";
++		case EAI_BADFLAGS: return "Bad flags";
++		case EAI_OVERFLOW: return "Buffer too small";
++		case EAI_SYSTEM: return "System error";
++	}
+ 	static thread_local char buffer[128];
+ 	snprintf(buffer, sizeof(buffer), "Unknown error (%d)", code);
+ 	return buffer;
+@@ -92,7 +103,8 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service,
+ 				return EAI_SYSTEM;
+ 			}
+ 
+-			if (!ipv4 && !ipv6)
++			if ((!ipv4 && family == AF_INET) || (!ipv6 && family == AF_INET6) ||
++					(!ipv4 && !ipv6))
+ 				return EAI_NONAME;
+ 			else if (ipv4 != ipv6)
+ 				family = ipv4 ? AF_INET : AF_INET6;
+@@ -132,17 +144,20 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service,
+ 
+ 	auto out = (struct mlibc::ai_buf *) calloc(serv_count * addr_count,
+ 			sizeof(struct mlibc::ai_buf));
++	if (!out)
++		return EAI_MEMORY;
+ 
+ 	if (node && !canon.size() && (flags & AI_CANONNAME))
+ 		canon = frg::string<MemoryAllocator>{node, getAllocator()};
++	bool named = node && (flags & AI_CANONNAME);
+ 
+ 	for (int i = 0, k = 0; i < addr_count; i++) {
+ 		for (int j = 0; j < serv_count; j++, k++) {
+-			out[i].ai.ai_family = addr_buf.buf[i].family;
+-			out[i].ai.ai_socktype = serv_buf[j].socktype;
+-			out[i].ai.ai_protocol = serv_buf[j].protocol;
+-			out[i].ai.ai_flags = flags;
+-			out[i].ai.ai_addr = (struct sockaddr *) &out[i].sa;
++			out[k].ai.ai_family = addr_buf.buf[i].family;
++			out[k].ai.ai_socktype = serv_buf[j].socktype;
++			out[k].ai.ai_protocol = serv_buf[j].protocol;
++			out[k].ai.ai_flags = flags;
++			out[k].ai.ai_addr = (struct sockaddr *) &out[k].sa;
+ 
+ 			// If `node` is not null, and if requested by the AI_CANONNAME flag,
+ 			// the `ai_canonname` field of the first returned addrinfo structure
+@@ -150,32 +165,29 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service,
+ 			// corresponding to the node argument. If the canonical name is not available,
+ 			// then the ai_canonname field shall refer to the `node` argument or a string with
+ 			// the same contents.
+-			if (node && (flags & AI_CANONNAME) && i == 0)
+-				out[i].ai.ai_canonname = canon.data();
++			if (named && k == 0)
++				out[k].ai.ai_canonname = canon.data();
+ 
+-			if(i)
+-				out[i - 1].ai.ai_next = &out[i].ai;
++			if(k)
++				out[k - 1].ai.ai_next = &out[k].ai;
+ 
+ 			switch (addr_buf.buf[i].family) {
+ 				case AF_INET:
+-					out[i].ai.ai_addrlen = sizeof(struct sockaddr_in);
+-					out[i].sa.sin.sin_port = htons(serv_buf[j].port);
+-					out[i].sa.sin.sin_family = AF_INET;
+-					memcpy(&out[i].sa.sin.sin_addr, addr_buf.buf[i].addr, 4);
++					out[k].ai.ai_addrlen = sizeof(struct sockaddr_in);
++					out[k].sa.sin.sin_port = htons(serv_buf[j].port);
++					out[k].sa.sin.sin_family = AF_INET;
++					memcpy(&out[k].sa.sin.sin_addr, addr_buf.buf[i].addr, 4);
+ 					break;
+ 				case AF_INET6:
+-					out[i].ai.ai_addrlen = sizeof(struct sockaddr_in6);
+-					out[i].sa.sin6.sin6_port = htons(serv_buf[j].port);
+-					out[i].sa.sin6.sin6_family = AF_INET6;
+-					memcpy(&out[i].sa.sin6.sin6_addr, addr_buf.buf[i].addr, 16);
++					out[k].ai.ai_addrlen = sizeof(struct sockaddr_in6);
++					out[k].sa.sin6.sin6_port = htons(serv_buf[j].port);
++					out[k].sa.sin6.sin6_family = AF_INET6;
++					memcpy(&out[k].sa.sin6.sin6_addr, addr_buf.buf[i].addr, 16);
+ 					break;
+ 			}
+ 		}
+ 	}
+-	if (addr_count)
+-		out[addr_count - 1].ai.ai_next = nullptr;
+-
+-	if (canon.size())
++	if (named)
+ 		canon.detach();
+ 
+ 	*res = &out[0].ai;
+@@ -202,7 +214,6 @@ int getnameinfo(const struct sockaddr *__restrict addr, socklen_t addr_len,
+ 			break;
+ 		}
+ 		case AF_INET6: {
+-			mlibc::infoLogger() << "getnameinfo(): ipv6 is not fully supported in this function" << frg::endlog;
+ 			if (addr_len < sizeof(struct sockaddr_in6))
+ 				return EAI_FAMILY;
+ 			auto sockaddr = reinterpret_cast<const struct sockaddr_in6*>(addr);
+@@ -241,8 +252,18 @@ int getnameinfo(const struct sockaddr *__restrict addr, socklen_t addr_len,
+ 	}
+ 
+ 	if (serv && serv_len) {
+-		__ensure("getnameinfo(): not implemented service resolution yet!");
+-		__builtin_unreachable();
++		// The port is at the same place in both.
++		int port = ntohs(reinterpret_cast<const struct sockaddr_in*>(addr)->sin_port);
++		int protocol = flags & NI_DGRAM ? IPPROTO_UDP : IPPROTO_TCP;
++		mlibc::service_result serv_buf{getAllocator()};
++		int length;
++		if (!(flags & NI_NUMERICSERV) &&
++				mlibc::lookup_serv_by_port(serv_buf, protocol, port) > 0)
++			length = snprintf(serv, serv_len, "%s", serv_buf[0].name.data());
++		else
++			length = snprintf(serv, serv_len, "%d", port);
++		if (length < 0 || (socklen_t)length >= serv_len)
++			return EAI_OVERFLOW;
+ 	}
+ 
+ 	return 0;
+@@ -272,10 +293,11 @@ struct hostent *gethostbyname(const char *name) {
+ 	struct mlibc::lookup_result buf;
+ 	frg::string<MemoryAllocator> canon{getAllocator()};
+ 	int ret = 0;
+-	if ((ret = mlibc::lookup_name_hosts(buf, name, canon, AF_UNSPEC)) <= 0)
+-		ret = mlibc::lookup_name_dns(buf, name, canon, AF_UNSPEC);
++	if ((ret = mlibc::lookup_name_ip(buf, name, AF_INET)) <= 0 &&
++			(ret = mlibc::lookup_name_hosts(buf, name, canon, AF_INET)) <= 0)
++		ret = mlibc::lookup_name_dns(buf, name, canon, AF_INET);
+ 	if (ret <= 0) {
+-		h_errno = HOST_NOT_FOUND;
++		h_errno = ret == -EAI_AGAIN ? TRY_AGAIN : HOST_NOT_FOUND;
+ 		return nullptr;
+ 	}
+ 
+--- a/options/posix/generic/services.cpp
++++ b/options/posix/generic/services.cpp
+@@ -7,153 +7,59 @@
+ #include <ctype.h>
+ #include <sys/socket.h>
+ #include <netinet/in.h>
+-#include <mlibc/debug.hpp>
+ 
+ namespace mlibc {
+ 
+-static int parse_rest(service_buf &buf, char *end, int proto) {
+-	if (!strncmp(end, "/udp", 4)) {
+-		if (proto == IPPROTO_TCP && proto != -1)
+-			return 0;
+-		buf.protocol = IPPROTO_UDP;
+-		buf.socktype = SOCK_DGRAM;
+-	} else if (!strncmp(end, "/tcp", 4)) {
+-		if (proto == IPPROTO_UDP && proto != -1)
+-			return 0;
+-		buf.protocol = IPPROTO_TCP;
+-		buf.socktype = SOCK_STREAM;
+-	} else {
+-		return 0;
+-	}
+-
+-	//TODO(geert): also parse aliases.
+-
+-	return 1;
+-}
+-
+-static int lookup_serv_file_port(service_result &buf, int proto, int port) {
++// The lines of the file for a name or alias, or for a port without a name.
++static int lookup_serv_file(service_result &buf, const char *name, int port, int proto) {
++	char line[256];
+ 	auto file = fopen(_PATH_SERVICES, "r");
+-	if (!file) {
+-		switch (errno) {
+-			case ENOENT:
+-			case ENOTDIR:
+-			case EACCES:
+-				return -EAI_SERVICE;
+-			default:
+-				return -EAI_SYSTEM;
+-		}
+-	}
+-
+-	char line_buf[129] = {0};
+-	char *line = line_buf + 1;
+-	while(fgets(line, 128, file)) {
+-		int name_length = 0;
+-		char *pos;
+-		// easy way to handle comments, just move the end of the line
+-		// to the beginning of the comment
+-		if ((pos = strchr(line, '#'))) {
+-			*pos++ = '\n';
+-			*pos = '\0';
+-		}
+-
+-		char *end = nullptr;
+-		for (pos = line; *pos; pos++) {
+-			for (; isalpha(*pos); pos++);
+-			int rport = strtoul(pos, &end, 10);
+-			if (rport != port || rport > 65535) {
+-				pos = end;
+-				continue;
+-			}
++	if (!file)
++		return errno == ENOENT || errno == ENOTDIR || errno == EACCES ?
++			-EAI_SERVICE : -EAI_SYSTEM;
+ 
+-			// We have found the port, time to rewind to the start
+-			// of the line.
+-			for (; pos[-1]; pos--)
+-				if(!isspace(pos[-1]))
+-					name_length++;
+-			break;
++	while (fgets(line, sizeof(line), file)) {
++		struct service_buf sbuf;
++		char *rest, *end;
++		if (!strchr(line, '\n') && !feof(file)) {
++			// skip truncated lines
++			for (int c = getc(file); c != '\n' && c != EOF; c = getc(file));
++			continue;
+ 		}
+-
+-		if (!pos)
++		*strchrnul(line, '#') = '\0';
++		const char *first = strtok_r(line, " \t\r\n", &rest);
++		const char *number = strtok_r(nullptr, " \t\r\n", &rest);
++		if (!number || !isdigit(*number))
+ 			continue;
+-
+-		if (!name_length)
++		unsigned long value = strtoul(number, &end, 10);
++		if (value > 65535)
+ 			continue;
+-
+-		auto name = frg::string<MemoryAllocator>(pos, name_length,
+-				getAllocator());
+-
+-		struct service_buf sbuf = {};
+-		sbuf.port = port;
+-		sbuf.name = std::move(name);
+-		if (!parse_rest(sbuf, end, proto))
++		if (!strcmp(end, "/tcp") && proto != IPPROTO_UDP) {
++			sbuf.protocol = IPPROTO_TCP;
++			sbuf.socktype = SOCK_STREAM;
++		} else if (!strcmp(end, "/udp") && proto != IPPROTO_TCP) {
++			sbuf.protocol = IPPROTO_UDP;
++			sbuf.socktype = SOCK_DGRAM;
++		} else {
+ 			continue;
+-		buf.push_back(std::move(sbuf));
+-	}
+-
+-	fclose(file);
+-	return buf.size();
+-}
+-
+-static int lookup_serv_file_name(service_result &buf, const char *name,
+-		int proto) {
+-	auto file = fopen(_PATH_SERVICES, "r");
+-	if (!file) {
+-		switch (errno) {
+-			case ENOENT:
+-			case ENOTDIR:
+-			case EACCES:
+-				return -EAI_SERVICE;
+-			default:
+-				return -EAI_SYSTEM;
+ 		}
+-	}
+ 
+-	char line[128];
+-	int name_length = strlen(name);
+-	while(fgets(line, 128, file)) {
+-		char *pos;
+-		// easy way to handle comments, just move the end of the line
+-		// to the beginning of the comment
+-		if ((pos = strchr(line, '#'))) {
+-			*pos++ = '\n';
+-			*pos = '\0';
++		bool found = name ? !strcmp(first, name) : (int)value == port;
++		while (char *alias = strtok_r(nullptr, " \t\r\n", &rest)) {
++			found |= name && !strcmp(alias, name);
++			sbuf.aliases.push(frg::string<MemoryAllocator>(alias, getAllocator()));
+ 		}
+-
+-		for (pos = line; (pos = strstr(pos, name)); pos++) {
+-			// the name must start and end with a space
+-			if (pos > line && !isspace(pos[-1]))
+-				continue;
+-			if (pos[name_length] && !isspace(pos[name_length]))
+-				continue;
+-			break;
+-		}
+-		if (!pos)
+-			continue;
+-
+-		// Skip the name at the beginning of the line.
+-		for(pos = line; *pos && !isspace(*pos); pos++)
+-			;
+-
+-		char *end = nullptr;
+-		int port = strtoul(pos, &end, 10);
+-		if (port > 65535 || end == pos)
+-			continue;
+-
+-		struct service_buf sbuf;
+-		sbuf.port = port;
+-		sbuf.name = frg::string<MemoryAllocator>(name, getAllocator());
+-		if (!parse_rest(sbuf, end, proto))
++		if (!found)
+ 			continue;
+-
+-		buf.push_back(sbuf);
+-
++		sbuf.port = value;
++		sbuf.name = frg::string<MemoryAllocator>(first, getAllocator());
++		buf.push_back(std::move(sbuf));
+ 	}
+ 
+ 	fclose(file);
+-	return buf.size();
++	return buf.size() ? (int)buf.size() : -EAI_SERVICE;
+ }
+ 
+-
+ // This function returns a negative error code, since a positive
+ // return code means success.
+ int lookup_serv_by_name(service_result &buf, const char *name, int proto,
+@@ -194,6 +100,8 @@ int lookup_serv_by_name(service_result &buf, const char *name, int proto,
+ 	// The end pointer is a null pointer so the name was a port
+ 	// or the name was not specified.
+ 	if (!end || !*end) {
++		if (port > 65535 || (name && !isdigit(*name)))
++			return -EAI_SERVICE;
+ 		if (proto != IPPROTO_UDP) {
+ 			buf[count].port = port;
+ 			buf[count].protocol = IPPROTO_TCP;
+@@ -212,11 +120,11 @@ int lookup_serv_by_name(service_result &buf, const char *name, int proto,
+ 	if (flags & AI_NUMERICSERV)
+ 		return -EAI_NONAME;
+ 
+-	return lookup_serv_file_name(buf, name, proto);
++	return lookup_serv_file(buf, name, 0, proto);
+ }
+ 
+ int lookup_serv_by_port(service_result &buf, int proto, int port) {
+-	return lookup_serv_file_port(buf, proto, port);
++	return lookup_serv_file(buf, nullptr, port, proto);
+ }
+ 
+ } // namespace mlibc
+--- a/options/posix/generic/sys-socket.cpp
++++ b/options/posix/generic/sys-socket.cpp
+@@ -72,7 +72,11 @@ int getsockname(int fd, struct sockaddr *__restrict addr_ptr, socklen_t *__restr
+ int getsockopt(int fd, int layer, int number,
+ 		void *__restrict buffer, socklen_t *__restrict size) {
+ 	MLIBC_CHECK_OR_ENOSYS(mlibc::sys_getsockopt, -1);
+-	return mlibc::sys_getsockopt(fd, layer, number, buffer, size);
++	if(int e = mlibc::sys_getsockopt(fd, layer, number, buffer, size); e) {
++		errno = e;
++		return -1;
++	}
++	return 0;
+ }
+ 
+ int listen(int fd, int backlog) {
+@@ -164,8 +168,10 @@ ssize_t sendto(int fd, const void *buffer, size_t size, int flags,
+ }
+ 
+ ssize_t sendmsg(int fd, const struct msghdr *hdr, int flags) {
+-	if(hdr->msg_iovlen > IOV_MAX)
+-		return EMSGSIZE;
++	if(hdr->msg_iovlen > IOV_MAX) {
++		errno = EMSGSIZE;
++		return -1;
++	}
+ 
+ 	ssize_t length;
+ 	MLIBC_CHECK_OR_ENOSYS(mlibc::sys_msg_send, -1);
+@@ -184,7 +190,11 @@ int sendmmsg(int, struct mmsghdr *, unsigned int, int) {
+ int setsockopt(int fd, int layer, int number,
+ 		const void *buffer, socklen_t size) {
+ 	MLIBC_CHECK_OR_ENOSYS(mlibc::sys_setsockopt, -1);
+-	return mlibc::sys_setsockopt(fd, layer, number, buffer, size);
++	if(int e = mlibc::sys_setsockopt(fd, layer, number, buffer, size); e) {
++		errno = e;
++		return -1;
++	}
++	return 0;
+ }
+ 
+ int shutdown(int sockfd, int how) {
