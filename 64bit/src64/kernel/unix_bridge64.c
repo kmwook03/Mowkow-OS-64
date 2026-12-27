@@ -78,15 +78,16 @@ static void unix_stat_fill64(struct UNIX_STAT64 *wire, const struct FILE_INFO64 
 
 	memset(wire, 0, sizeof(*wire));
 	wire->device = 1;
-	/* FAT identities are directory slot positions (cluster >= 2) and its root
-	 * is 0; tmpfs identities set bit 63, so one device number suffices.
+	/* FAT's root is identity 0; every other one is unique across mounts, so
+	 * one device number suffices.
 	 */
 	wire->inode = info->identity64 != 0 ? info->identity64 : 1;
 	wire->links = 1;
 	wire->size = info->size64;
 	wire->blocks = ((int64_t) info->size64 + 511) / 512;
 	wire->mode = info->flags64 & FILE_DIRECTORY64 ? UNIX64_S_IFDIR | 0755 :
-		UNIX64_S_IFREG | 0644;
+		info->flags64 & FILE_DEVICE64 ? UNIX64_S_IFCHR | 0666 : UNIX64_S_IFREG | 0644;
+	if (info->flags64 & FILE_DEVICE64) { wire->special_device = wire->inode; }
 	if (info->flags64 & FILE_READONLY64) { wire->mode &= ~0222U; }
 	wire->block_size = 512;
 	wire->access_time.seconds = wire->modify_time.seconds =
@@ -114,17 +115,12 @@ static int64_t unix_stat64(struct PROCESS64 *process, uint64_t fd,
 	}
 	status = user_access_begin64(&access, buffer, sizeof(wire), USER_WRITE64);
 	if (status != 0) { return status; }
-	if (!by_path && process_file_tty64(&process->files[fd])) {
-		memset(&wire, 0, sizeof(wire));
-		wire.links = 1;
-		wire.mode = UNIX64_S_IFCHR | 0600;
-		wire.block_size = 512;
-	} else {
-		status = by_path ? vfs_stat_path64(process->cwd, name, &info) :
-			process_file_stat64(&process->files[fd], &info);
-		if (status == 0) { unix_stat_fill64(&wire, &info); }
+	status = by_path ? vfs_stat_path64(process->cwd, name, &info) :
+		process_file_stat64(&process->files[fd], &info);
+	if (status == 0) {
+		unix_stat_fill64(&wire, &info);
+		status = copy_to_user_access64(&access, &wire, sizeof(wire));
 	}
-	if (status == 0) { status = copy_to_user_access64(&access, &wire, sizeof(wire)); }
 	user_access_end64(&access);
 	return status;
 }
@@ -152,6 +148,29 @@ static int64_t unix_chdir64(struct PROCESS64 *process, const char *path)
 	if (status < 0) { return status; }
 	if (status == 0) { return -2; }
 	return vfs_chdir64(&process->cwd, process->cwd_path, name);
+}
+
+/* `target` is the second path of RENAME and LINK, else unused. */
+static int64_t unix_change64(struct PROCESS64 *process, unsigned int op, const char *path,
+	const char *target)
+{
+	char name[VFS_PATH_MAX64];
+	char other[VFS_PATH_MAX64];
+	int64_t length = copy_string_from_user64(name, sizeof(name), path);
+	int two = op == VFS_RENAME64 || op == VFS_LINK64;
+
+	if (length < 0) { return length; }
+	if (length == 0) { return -2; }
+	/* "dir/" names the directory itself; "/" keeps its slash. */
+	if (op == VFS_MKDIR64 || op == VFS_RMDIR64) {
+		while (length > 1 && name[length - 1] == '/') { name[--length] = '\0'; }
+	}
+	if (two) {
+		length = copy_string_from_user64(other, sizeof(other), target);
+		if (length < 0) { return length; }
+		if (length == 0) { return -2; }
+	}
+	return vfs_change_path64(process->cwd, op, name, two ? other : NULL);
 }
 
 static int64_t unix_getcwd64(struct PROCESS64 *process, void *buffer, uint64_t size)
@@ -279,6 +298,13 @@ int64_t unix_bridge_call64(struct PROCESS64 *process, uint64_t number,
 	case UNIX64_SYS_TRUNCATE: return unix_truncate64(process, (const char *) a0, (int64_t) a1);
 	case UNIX64_SYS_CHDIR: return unix_chdir64(process, (const char *) a0);
 	case UNIX64_SYS_GETCWD: return unix_getcwd64(process, (void *) a0, a1);
+	case UNIX64_SYS_UNLINK: return unix_change64(process, VFS_UNLINK64, (const char *) a0, NULL);
+	case UNIX64_SYS_RMDIR: return unix_change64(process, VFS_RMDIR64, (const char *) a0, NULL);
+	case UNIX64_SYS_MKDIR: return unix_change64(process, VFS_MKDIR64, (const char *) a0, NULL);
+	case UNIX64_SYS_RENAME:
+		return unix_change64(process, VFS_RENAME64, (const char *) a0, (const char *) a1);
+	case UNIX64_SYS_LINK:
+		return unix_change64(process, VFS_LINK64, (const char *) a0, (const char *) a1);
 	case UNIX64_SYS_DUP2:
 		if (!valid_fd64(process, a0) || a1 >= PROCESS64_MAX_FILES) { return -9; }
 		status = process_file_dup264(process, (int) a0, (int) a1);

@@ -24,6 +24,8 @@
 #define FILE_READONLY64 1
 #define FILE_DIRECTORY64 2
 #define FILE_VOLUME_READONLY64 4
+/* Character device; internal to UNIX stat, since SYS_FILE names only FAT. */
+#define FILE_DEVICE64 8
 
 /* FAT has no uid/gid or POSIX permissions. Expose actual attributes and FAT
  * modification date/time instead. Identity is the directory entry location.

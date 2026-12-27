@@ -16,8 +16,9 @@
  * 255 bytes, valid UTF-8 (EILSEQ); empty is ENOENT. Relative paths start at
  * the working directory. ".", ".." and repeated slashes resolve component by
  * component; a non-directory prefix or a trailing slash on a file is ENOTDIR.
- * Only the FAT root's entries are reachable (ENOTSUP inside a FAT
- * subdirectory), and FAT bounds each name to 159 bytes and its own charset.
+ * ext2 is "/" and FAT "/boot", or FAT is "/" on a disk without usable ext2.
+ * On FAT only the root's entries are reachable (ENOTSUP inside a
+ * subdirectory), with names of at most 159 bytes in its own charset.
  */
 #define UNIX64_SYS_EXIT 0x100       /* status */
 #define UNIX64_SYS_READ 0x101       /* fd, buffer, count -> signed byte count */
@@ -58,6 +59,7 @@
 #define UNIX64_SYS_FTRUNCATE 0x118
 /* fd -> 0 once all dirty FAT data/metadata and the device cache are flushed.
  * Any access mode; console streams are EINVAL. fdatasync uses the same call.
+ * On ext2 a failure is final: the volume takes no more writes (EIO).
  */
 #define UNIX64_SYS_FSYNC 0x119
 /* -> 0 or the writeback/device errno; libc sync() discards it. Failed
@@ -74,7 +76,8 @@
  * or permission bits: uid/gid are 0 and mode is S_IFREG 0644 or S_IFDIR 0755,
  * minus write bits for the read-only attribute. All three times are the FAT
  * modification time read as UTC (0 if absent); links is 1 and blocks counts
- * 512-byte units. The root directory is inode 1. Console FSTAT is S_IFCHR.
+ * 512-byte units. FAT's root directory is inode 1. Devices and console
+ * stdio are S_IFCHR 0666; stdio reports /dev/tty's inode.
  */
 #define UNIX64_SYS_FSTAT 0x11d
 #define UNIX64_SYS_STAT 0x11e
@@ -95,6 +98,19 @@
  * ("/" first). ERANGE if size is smaller; the buffer is untouched then.
  */
 #define UNIX64_SYS_GETCWD 0x121
+/* path -> 0. UNLINK drops a file's name; an open file keeps its data until
+ * closed. RMDIR removes an empty directory. MKDIR (path, mode) makes one;
+ * mode is ignored: new directories are 0755. RENAME (old, new) replaces a
+ * file, or an empty directory with a directory, atomically for other
+ * callers. LINK (old, new) adds a name for a file; both paths of RENAME and
+ * LINK must be on one filesystem (EXDEV). MKDIR and RMDIR accept trailing
+ * slashes. Filesystems without these are ENOTSUP (FAT and /tmp for now).
+ */
+#define UNIX64_SYS_UNLINK 0x122
+#define UNIX64_SYS_RMDIR 0x123
+#define UNIX64_SYS_MKDIR 0x124
+#define UNIX64_SYS_RENAME 0x125
+#define UNIX64_SYS_LINK 0x126
 /* Wire commands are independent of libc's F_* values. GETFD ignores argument;
  * SETFD accepts only FD_CLOEXEC bits. Unsupported commands return EINVAL.
  */
@@ -121,7 +137,7 @@
 #define UNIX64_FL_NONBLOCK 8
 #define UNIX64_FD_CLOEXEC 1
 /* OPEN flags: no access bit is read-only; WRONLY and RDWR are exclusive.
- * CREAT/TRUNC need write access and act on the bounded FAT root only;
+ * CREAT/TRUNC need write access;
  * CREAT alone opens an existing file; CREAT|EXCL makes an existing name
  * EEXIST, and EXCL without CREAT is EINVAL. APPEND sets UNIX64_FL_APPEND.
  * Other bits are EINVAL.

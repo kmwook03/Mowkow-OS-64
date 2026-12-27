@@ -197,6 +197,12 @@ int main(int argc, char **argv)
 	REQUIRE(argc == 3 && constructor_ran);
 	identifier = atoi(argv[1]); round = atoi(argv[2]);
 	REQUIRE(identifier == 1 || identifier == 2);
+	/* exec keeps the caller's directory; the launcher never set one. The FAT
+	 * payload below is named relative to /boot.
+	 */
+	REQUIRE(getcwd(buffer, sizeof(buffer)) == buffer);
+	REQUIRE(strcmp(buffer, round == 0 ? "/dir" : round == 1 ? "/boot" : "/") == 0);
+	REQUIRE(chdir("/boot") == 0);
 	if (round < 2) {
 		REQUIRE(read(3, buffer, sizeof(buffer)) == 6 && memcmp(buffer, "input\n", 6) == 0);
 		REQUIRE(read(4, buffer, sizeof(buffer)) == -1 && errno == EBADF);
@@ -345,7 +351,8 @@ int main(int argc, char **argv)
 	REQUIRE(fstatat(AT_FDCWD, "libc.out", &other, 0) == 0 && other.st_ino == info.st_ino);
 	REQUIRE(fstatat(fd, "", &other, AT_EMPTY_PATH) == 0 && other.st_size == 3);
 	REQUIRE(fstatat(fd, "libc.out", &other, 0) == -1 && errno == ENOTSUP);
-	REQUIRE(stat("/", &other) == 0 && S_ISDIR(other.st_mode) && other.st_ino == 1);
+	REQUIRE(stat("/boot", &other) == 0 && S_ISDIR(other.st_mode) && other.st_ino == 1);
+	REQUIRE(stat("/", &other) == 0 && S_ISDIR(other.st_mode) && other.st_ino != 1);
 	REQUIRE(stat("absent", &other) == -1 && errno == ENOENT && close(fd) == 0);
 	REQUIRE(fstat(1, &info) == 0 && S_ISCHR(info.st_mode));
 	REQUIRE(fstat(99, &info) == -1 && errno == EBADF);
@@ -360,15 +367,16 @@ int main(int argc, char **argv)
 	REQUIRE(truncate("absent", 0) == -1 && errno == ENOENT);
 	REQUIRE(truncate("", 0) == -1 && errno == ENOENT);
 	REQUIRE(truncate("/", 0) == -1 && errno == EISDIR);
-	/* chdir/getcwd over the FAT root. */
+	/* chdir/getcwd over the FAT mount. */
 	char cwd[8];
 
-	REQUIRE(getcwd(cwd, sizeof(cwd)) == cwd && strcmp(cwd, "/") == 0);
+	REQUIRE(getcwd(cwd, sizeof(cwd)) == cwd && strcmp(cwd, "/boot") == 0);
 	REQUIRE(chdir("libc.out") == -1 && errno == ENOTDIR);
 	REQUIRE(chdir("absent") == -1 && errno == ENOENT);
 	REQUIRE(chdir("/./") == 0 && getcwd(cwd, 1) == NULL && errno == ERANGE);
+	REQUIRE(chdir("boot/") == 0);
 	fd = open("./libc.out", O_RDONLY);
-	REQUIRE(fd >= 0 && stat("../libc.out", &other) == 0 && close(fd) == 0);
+	REQUIRE(fd >= 0 && stat("../boot/libc.out", &other) == 0 && close(fd) == 0);
 	REQUIRE(fchdir(0) == -1 && errno == ENOTDIR);
 	REQUIRE(fchdir(99) == -1 && errno == EBADF);
 	/* tmpfs on /tmp: holes, path and fd truncate, cwd across the mount. */
@@ -388,9 +396,66 @@ int main(int argc, char **argv)
 	REQUIRE(pread(fd, buffer, sizeof(buffer), 0) == 4 && memcmp(buffer, "he\0\0", 4) == 0);
 	REQUIRE(chdir("/tmp") == 0 && getcwd(cwd, sizeof(cwd)) == cwd);
 	REQUIRE(strcmp(cwd, "/tmp") == 0 && stat(temporary + 5, &other) == 0);
-	REQUIRE(other.st_ino == info.st_ino && stat("../libc.out", &other) == 0);
+	REQUIRE(other.st_ino == info.st_ino && stat("../boot/libc.out", &other) == 0);
 	REQUIRE(open("absent", O_RDONLY) == -1 && errno == ENOENT && close(fd) == 0);
 	REQUIRE(chdir("..") == 0 && getcwd(cwd, sizeof(cwd)) == cwd && strcmp(cwd, "/") == 0);
+	/* /dev: null, and the console under its device name with stdio's inode. */
+	fd = open("/dev/null", O_RDWR | O_CREAT | O_TRUNC, 0666);
+	REQUIRE(fd >= 0 && write(fd, "gone", 4) == 4 && read(fd, buffer, 4) == 0);
+	REQUIRE(fstat(fd, &info) == 0 && S_ISCHR(info.st_mode) && !isatty(fd) && close(fd) == 0);
+	fd = open("/dev/tty", O_RDWR);
+	REQUIRE(fd >= 0 && isatty(fd) && fstat(fd, &info) == 0 && fstat(1, &other) == 0);
+	REQUIRE(info.st_ino == other.st_ino && lseek(fd, 0, SEEK_CUR) == -1 && errno == ESPIPE);
+	REQUIRE(write(fd, "libc: DEVTTY\n", 13) == 13 && close(fd) == 0);
+	fd = open("/dev/console", O_WRONLY);
+	REQUIRE(fd >= 0 && isatty(fd) && read(fd, buffer, 1) == -1 && errno == EBADF);
+	REQUIRE(close(fd) == 0 && open("/dev/new", O_WRONLY | O_CREAT, 0666) == -1);
+	REQUIRE(errno == EACCES && rmdir("/dev") == -1 && errno == EBUSY);
+	/* ext2 on "/" is read-write: overwrite, create with a hole, fsync. The
+	 * runner checks the files with e2fsck and debugfs after QEMU exits.
+	 */
+	fd = open("/hello.txt", O_RDWR);
+	REQUIRE(fd >= 0 && read(fd, buffer, sizeof(buffer)) == 6);
+	REQUIRE(memcmp(buffer + 2, "llo\n", 4) == 0 && fstat(fd, &info) == 0);
+	REQUIRE(S_ISREG(info.st_mode) && (info.st_mode & 0777) == 0644);
+	REQUIRE(pwrite(fd, "HE", 2, 0) == 2 && fsync(fd) == 0 && close(fd) == 0);
+	REQUIRE(snprintf(temporary, sizeof(temporary), "/dir/o%d-%d", identifier, round) > 0);
+	fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL, 0644);
+	REQUIRE(fd >= 0 && write(fd, "ext2-out\n", 9) == 9 && ftruncate(fd, 5000) == 0);
+	REQUIRE(lseek(fd, 0, SEEK_END) == 5000 && write(fd, "!", 1) == 1);
+	REQUIRE(fsync(fd) == 0 && close(fd) == 0);
+	REQUIRE(open(temporary, O_WRONLY | O_CREAT | O_EXCL, 0644) == -1 && errno == EEXIST);
+	REQUIRE(stat(temporary, &other) == 0 && other.st_size == 5001);
+	/* Names: mkdir, rename across directories, a hard link, an open file
+	 * outliving its name, rmdir through remove(). /tmp has no name changes.
+	 */
+	char name[32], target[32];
+
+	REQUIRE(snprintf(name, sizeof(name), "/d%d-%d/", identifier, round) > 0);
+	REQUIRE(mkdir(name, 0700) == 0 && mkdir(name, 0700) == -1 && errno == EEXIST);
+	name[strlen(name) - 1] = '\0';
+	REQUIRE(snprintf(target, sizeof(target), "/dir/D%d-%d", identifier, round) > 0);
+	REQUIRE(rename(name, target) == 0 && stat(name, &other) == -1 && errno == ENOENT);
+	REQUIRE(stat(target, &other) == 0 && S_ISDIR(other.st_mode));
+	REQUIRE(rmdir("/dir") == -1 && errno == ENOTEMPTY);
+	/* A mounted-on directory is busy, whatever its own filesystem allows. */
+	REQUIRE(rmdir("/boot") == -1 && errno == EBUSY);
+	REQUIRE(rename("/boot", "/other") == -1 && errno == EBUSY);
+	REQUIRE(snprintf(name, sizeof(name), "/l%d-%d", identifier, round) > 0);
+	REQUIRE(link(temporary, name) == 0 && link(target, "/x") == -1 && errno == EPERM);
+	REQUIRE(link(temporary, "/tmp/x") == -1 && errno == EXDEV);
+	REQUIRE(rename(temporary, "/boot/x") == -1 && errno == EXDEV);
+	REQUIRE(unlink("/tmp/x") == -1 && errno == ENOTSUP);
+	REQUIRE(snprintf(name, sizeof(name), "%s/gone", target) > 0);
+	fd = open(name, O_RDWR | O_CREAT | O_EXCL, 0644);
+	REQUIRE(fd >= 0 && write(fd, "gone", 4) == 4 && unlink(name) == 0);
+	REQUIRE(stat(name, &other) == -1 && errno == ENOENT);
+	REQUIRE(pread(fd, buffer, 4, 0) == 4 && memcmp(buffer, "gone", 4) == 0 && close(fd) == 0);
+	REQUIRE(mkdir(name, 0700) == 0 && remove(name) == 0);
+	REQUIRE(stat(name, &other) == -1 && errno == ENOENT);
+	REQUIRE(chdir("/dir") == 0 && stat("note.txt", &other) == 0 && other.st_size == 5);
+	REQUIRE(stat("..", &other) == 0 && stat("/", &info) == 0);
+	REQUIRE(other.st_ino == info.st_ino && chdir("/boot") == 0);
 	/* fsync/fdatasync flush the device for any access mode; streams cannot. */
 	reader = open("libc.out", O_RDONLY);
 	REQUIRE(reader >= 0 && fsync(reader) == 0 && fdatasync(reader) == 0);
@@ -410,7 +475,11 @@ int main(int argc, char **argv)
 		REQUIRE(execve("libc.txt", args, env) == -1 && errno == ENOEXEC);
 		REQUIRE(lseek(3, 0, SEEK_CUR) == 5 && lseek(4, 0, SEEK_CUR) == 0);
 		REQUIRE(initialized == (unsigned int) identifier && zeroed == (unsigned int) pid);
-		execve("libcprobe", args, env);
+		REQUIRE(execve("/dir", args, env) == -1 && errno == EACCES);
+		REQUIRE(execve("/hello.txt", args, env) == -1 && errno == ENOEXEC);
+		/* One round runs from ext2 by a relative path, the other from FAT. */
+		if (round == 1) { REQUIRE(chdir("/dir") == 0); }
+		execve(round == 1 ? "../bin/libcprobe" : "libcprobe", args, env);
 		REQUIRE(0);
 	}
 	fork_probe64();

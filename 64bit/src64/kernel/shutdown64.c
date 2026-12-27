@@ -2,6 +2,7 @@
 #include <console64.h>
 #include <fd64.h>
 #include <shutdown64.h>
+#include <vfs64.h>
 
 static int shutdown_busy64;
 
@@ -20,8 +21,13 @@ void shutdown64(struct CONSOLE64 *con)
 	platform_irq_restore64(state);
 
 	console64_message_con(con, MESSAGE_SHUTDOWN_SYNC64);
-	/* Do not disable scheduling while another task may own the storage mutex. */
-	status = fd64_shutdown();
+	/* Do not disable scheduling while another task may own a storage mutex.
+	 * ext2 is marked clean before FAT seals; both share the device flush.
+	 */
+	status = vfs_ext2_shutdown64();
+	if (status == 0) {
+		status = fd64_shutdown();
+	}
 	if (status != 0) {
 		console64_message_con(con, MESSAGE_SHUTDOWN_FAILED64);
 		state = platform_irq_save64();

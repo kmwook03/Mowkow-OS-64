@@ -53,7 +53,15 @@ static struct VFS_NODE64 *root_a64, *root_b64;
 static int fake_lookup64(struct VFS_NODE64 *dir, const char *name,
 	struct VFS_NODE64 **out);
 static void fake_release64(struct VFS_NODE64 *node);
-static const struct VFS_NODE_OPS64 fake_ops64 = {fake_lookup64, NULL, fake_release64, NULL};
+static int fake_remove64(struct VFS_NODE64 *dir, const char *name, int directory);
+static int fake_rename64(struct VFS_NODE64 *dir, const char *name, struct VFS_NODE64 *to,
+	const char *target);
+static const struct VFS_NODE_OPS64 fake_ops64 = {
+	.lookup = fake_lookup64,
+	.release = fake_release64,
+	.remove = fake_remove64,
+	.rename = fake_rename64,
+};
 
 static struct VFS_NODE64 *make64(struct VFS_MOUNT64 *mount, const struct FAKE_ENTRY64 *entry)
 {
@@ -91,6 +99,23 @@ static void fake_release64(struct VFS_NODE64 *node)
 {
 	((struct FAKE_NODE64 *) node)->used = 0;
 	live64--;
+}
+
+static int changes64;
+
+static int fake_remove64(struct VFS_NODE64 *dir, const char *name, int directory)
+{
+	(void) dir; (void) name; (void) directory;
+	changes64++;
+	return 0;
+}
+
+static int fake_rename64(struct VFS_NODE64 *dir, const char *name, struct VFS_NODE64 *to,
+	const char *target)
+{
+	(void) dir; (void) name; (void) to; (void) target;
+	changes64++;
+	return 0;
 }
 
 static int clean64(int before)
@@ -139,6 +164,7 @@ static int test_mount_rules64(void)
 	root_b64 = make64(&mount_b64, &tree_b64[0]);
 	mnt = make64(&mount_a64, &tree_a64[3]);
 	file = make64(&mount_a64, &tree_a64[4]);
+	CHECK64(vfs_mount_at64(&mount_b64, root_b64, "/mnt") == -5);
 	/* B cannot cover a directory of a tree that is not mounted yet. */
 	CHECK64(vfs_mount64(&mount_b64, root_b64, mnt) == -22);
 	CHECK64(vfs_mount64(&mount_a64, root_b64, NULL) == -22);
@@ -149,6 +175,9 @@ static int test_mount_rules64(void)
 	CHECK64(vfs_mount64(&mount_b64, root_b64, NULL) == -16);
 	CHECK64(vfs_mount64(&mount_b64, root_b64, file) == -20);
 	CHECK64(vfs_mount64(&mount_b64, root_b64, root_a64) == -16);
+	CHECK64(vfs_mount_at64(&mount_b64, root_b64, "/missing") == -2);
+	CHECK64(vfs_mount_at64(&mount_b64, root_b64, "/file") == -20);
+	CHECK64(vfs_mount_at64(&mount_b64, root_b64, "/") == -16);
 	CHECK64(vfs_mount64(&mount_b64, root_b64, mnt) == 0);
 	CHECK64(mnt->references == 2 && root_b64->references == 2);
 	/* Busy by identity: another node for /mnt is still covered. */
@@ -329,6 +358,35 @@ static int test_chdir64(void)
 	return clean64(before);
 }
 
+/* `calls` is whether the backend may see the change. */
+static int change_is64(unsigned int op, const char *text, const char *target, int status,
+	int calls)
+{
+	int before = live64;
+
+	changes64 = 0;
+	CHECK64(vfs_change_path64(NULL, op, text, target) == status && changes64 == calls);
+	return clean64(before);
+}
+
+/* B covers /mnt in A; nothing is mounted inside B. */
+static int test_covered_names64(void)
+{
+	CHECK64(change_is64(VFS_RMDIR64, "/mnt", NULL, -16, 0) == 0);
+	CHECK64(change_is64(VFS_RMDIR64, "/etc/../mnt", NULL, -16, 0) == 0);
+	CHECK64(change_is64(VFS_RENAME64, "/mnt", "/new", -16, 0) == 0);
+	CHECK64(change_is64(VFS_RENAME64, "/etc/deep", "/mnt", -16, 0) == 0);
+	CHECK64(change_is64(VFS_RENAME64, "/etc", "/mnt/sub", -18, 0) == 0);
+	CHECK64(change_is64(VFS_RENAME64, "/file", "/eio", -5, 0) == 0);
+	/* Other names, a missing one, and the mounted tree reach the backend. */
+	CHECK64(change_is64(VFS_RMDIR64, "/etc", NULL, 0, 1) == 0);
+	CHECK64(change_is64(VFS_RMDIR64, "/etc/mnt", NULL, 0, 1) == 0);
+	CHECK64(change_is64(VFS_RENAME64, "/file", "/new", 0, 1) == 0);
+	CHECK64(change_is64(VFS_RMDIR64, "/mnt/sub", NULL, 0, 1) == 0);
+	CHECK64(change_is64(VFS_RENAME64, "/mnt/eio", "/mnt/sub", 0, 1) == 0);
+	return 0;
+}
+
 /* Last, because a full table changes nothing else here. */
 static int test_mount_table_full64(void)
 {
@@ -362,6 +420,7 @@ int main(void)
 	CHECK64(test_walks64() == 0);
 	CHECK64(test_walk_parent64() == 0);
 	CHECK64(test_chdir64() == 0);
+	CHECK64(test_covered_names64() == 0);
 	CHECK64(test_mount_table_full64() == 0);
 	puts("VFS: mount rules, walk, dot-dot, mount crossing, roots and references: PASS");
 	return 0;

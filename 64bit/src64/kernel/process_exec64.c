@@ -7,12 +7,13 @@
 #include <process_file64.h>
 #include <uapi/unix64.h>
 #include <user_access64.h>
+#include <vfs64.h>
 
 #define EXEC_BYTES64 65536U
 #define EXEC_VECTOR64 256U
 
 struct EXEC_ARGS64 {
-	char path[FD64_NAME_MAX];
+	char path[VFS_PATH_MAX64];
 	char bytes[EXEC_BYTES64];
 	size_t offsets[2][EXEC_VECTOR64];
 	size_t count[2];
@@ -58,7 +59,7 @@ static int initial_stack64(struct PROCESS_IMAGE64 *image, const struct EXEC_ARGS
 	uint64_t seed, irq;
 
 	if (args->used > EXEC_BYTES64 || args->count[0] > EXEC_VECTOR64 ||
-		args->count[1] > EXEC_VECTOR64 || path_size > FD64_NAME_MAX ||
+		args->count[1] > EXEC_VECTOR64 || path_size > VFS_PATH_MAX64 ||
 		image->stack.size > UINTPTR_MAX - image->stack.base) { return -7; }
 	payload = args->used + path_size + 16;
 	words = 1 + args->count[0] + 1 + args->count[1] + 1 + 32;
@@ -99,11 +100,29 @@ static int initial_stack64(struct PROCESS_IMAGE64 *image, const struct EXEC_ARGS
 	return 0;
 }
 
-static int prepare_unix64(struct PROCESS_IMAGE64 *image, const struct EXEC_ARGS64 *args)
+/* The image is copied whole, so the file closes before the switch and a
+ * later write or unlink cannot change the running program.
+ * NOTE: no execute-permission check until B1 adds credentials.
+ */
+static int load_image64(struct PROCESS64 *process, struct PROCESS_IMAGE64 *image,
+	const char *path)
+{
+	struct UNIX_FILE64 file;
+	int status = process_file_open_private64(process, &file, path, 0);
+
+	/* exec reports a directory as EACCES. */
+	if (status != 0) { return status == -21 ? -13 : status; }
+	status = elf64_prepare_unix64(&file, image);
+	process_file_close_private64(&file);
+	return status;
+}
+
+static int prepare_unix64(struct PROCESS64 *process, struct PROCESS_IMAGE64 *image,
+	const struct EXEC_ARGS64 *args)
 {
 	int status = address_space_create64(&image->space);
 
-	if (status == 0) { status = elf64_prepare_image_abi(args->path, image, UNIX64_ABI_VERSION); }
+	if (status == 0) { status = load_image64(process, image, args->path); }
 	if (status != 0) { return status; }
 	status = user_backing_alloc64(&image->stack_storage, USER_STACK_END64 - USER_STACK_BASE64);
 	if (status == 0) {
@@ -151,7 +170,7 @@ int process64_execve_user64(const char *path, const void *argv, const void *envp
 	status = length < 0 ? (int) length : length == 0 ? -2 : 0;
 	if (status == 0) { status = snapshot_vector64(args, argv, 0); }
 	if (status == 0) { status = snapshot_vector64(args, envp, 1); }
-	if (status == 0) { status = prepare_unix64(next, args); }
+	if (status == 0) { status = prepare_unix64(process, next, args); }
 	if (status != 0) { goto failed; }
 	irq = platform_irq_save64();
 	if (console64_close_requested(process->console)) { status = -4; }

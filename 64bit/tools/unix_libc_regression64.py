@@ -71,12 +71,20 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str) -> None:
             build_probe(folder, "aarch64", aarch64)
         data = folder / "input.txt"
         data.write_bytes(b"libc-input\n")
+        tree = folder / "ext2"
+        (tree / "dir").mkdir(parents=True)
+        (tree / "bin").mkdir()
+        shutil.copyfile(probe, tree / "bin" / "libcprobe")
+        (tree / "hello.txt").write_bytes(b"hello\n")
+        (tree / "dir" / "note.txt").write_bytes(b"ext2\n")
         image = folder / "disk.img"
-        mkfat32_64.build(image, (ROOT / "build64/boot/boot64.bin").read_bytes(),
+        mkfat32_64.build(image, (ROOT / "build64/boot/mbr64.bin").read_bytes(),
+                        (ROOT / "build64/boot/boot64.bin").read_bytes(),
                         (ROOT / "build64/boot/loader64.bin").read_bytes(),
                         (ROOT / "build64/kernel/kernel64.bin").read_bytes(),
                         (ROOT / "common/font/H04.FNT").read_bytes(),
-                        [f"libclaunch={launcher}", f"libcprobe={probe}", f"libc.txt={data}"])
+                        [f"libclaunch={launcher}", f"libcprobe={probe}", f"libc.txt={data}"],
+                        ext2_root=tree)
         with LibcConsole(str(image), ahci, log) as console:
             console.setup_windows()
             before = len(console.text())
@@ -97,12 +105,27 @@ def run(sysroot: Path, aarch64: Path | None, ahci: bool, log: str) -> None:
                 console.wait_seen(offset, "libc: DTOR\n", 20)
                 console.wait_seen(offset, "종료 코드: 37\n", 20)
             output = console.text()[before:]
+            # Three rounds of each probe write one line through /dev/tty.
             if (output.count("종료 코드: 37") != 2 or "FAIL" in output or
+                    output.count("libc: DEVTTY\n") != 6 or
                     output.count("USER EXCEPTION") != 2):
                 raise AssertionError(output)
+        # QEMU is gone without a shutdown: still mounted read-write, yet every
+        # write is already on disk.
+        # Each probe round leaves a file, a hard link to it and a moved
+        # directory; the unlinked open file and the removed one are gone.
+        runs = [f"{identifier}-{round}" for identifier in (1, 2) for round in (0, 1, 2)]
+        names = tuple(f"/dir/o{run}" for run in runs) + tuple(f"/l{run}" for run in runs)
+        folders = tuple(f"/dir/D{run}" for run in runs)
+        files = mkfat32_64.verify_ext2(image, "not clean", ("/hello.txt",) + names + folders)
+        expected = b"ext2-out\n" + bytes(5000 - 9) + b"!"
+        if (files["/hello.txt"] != b"HEllo\n" or any(files[name] != expected for name in names)
+                or any(len(files[folder]) != 4096 or b".." not in files[folder]
+                       for folder in folders)):
+            raise AssertionError(f"ext2 contents after the probe: {files!r}")
         print("mlibc startup, constructors, auxv, alloc, stdio, files, futex timeout, "
               "TLS/errno isolation, fork/exec/wait/OFD, child fault, internal signal/FP return, "
-              "atexit: PASS")
+              "atexit, ext2 writes and names: PASS")
 
 
 def main() -> None:

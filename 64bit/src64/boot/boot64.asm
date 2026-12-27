@@ -38,6 +38,10 @@ org 0x7c00
 %ifndef VOLUME_ID
 %define VOLUME_ID 0x646b776d
 %endif
+; First disk LBA of this FAT partition; the MBR chainloads this sector.
+%ifndef PARTITION_LBA
+%define PARTITION_LBA 2048
+%endif
 
 stage2_addr equ 0x8000
 
@@ -92,8 +96,8 @@ sectors_per_track:              ; 0x18
 	dw 63
 heads:                          ; 0x1a
 	dw 255
-hidden_sectors:                 ; 0x1c
-	dd 0
+hidden_sectors:                 ; 0x1c 파티션 시작 LBA
+	dd PARTITION_LBA
 total_sectors32:                ; 0x20
 	dd TOTAL_SECTORS
 sectors_per_fat32:              ; 0x24
@@ -182,7 +186,7 @@ stage2_packet:
 	dw STAGE2_SECTORS
 	dw stage2_addr
 	dw 0x0000
-	dd STAGE2_LBA
+	dd PARTITION_LBA + STAGE2_LBA
 	dd 0
 
 times 510 - ($ - $$) db 0

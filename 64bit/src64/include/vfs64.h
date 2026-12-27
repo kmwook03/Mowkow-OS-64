@@ -47,6 +47,11 @@ int vfs_path_join64(char *out, const char *base, const char *text);
 #define VFS_NODE_DIR64 1U
 #define VFS_NODE_FILE64 2U
 #define VFS_MOUNTS64 4
+/* Identities are unique across mounts: FAT stays below 1 << 60, /dev, ext2 and
+ * tmpfs set bits 61, 62 and 63. Console stdio reports the tty's.
+ */
+#define VFS_DEV_IDENTITY64 (1ULL << 61)
+#define VFS_TTY_IDENTITY64 (VFS_DEV_IDENTITY64 + 2)
 
 struct VFS_NODE64;
 struct VFS_MOUNT64;
@@ -67,6 +72,16 @@ struct UNIX_FILE64;
  * existing directory is EISDIR (EEXIST with EXCL). On success it may replace
  * file->ops and store a node reference in file->node that the OFD releases;
  * failure leaves the OFD unchanged. Missing open is ENOTSUP.
+ * The name operations change one directory, or two of the same mount, in one
+ * backend transaction; names follow lookup's rules and missing ones are
+ * ENOTSUP. mkdir makes an empty directory (EEXIST). remove drops a name:
+ * rmdir with `directory` (ENOTDIR, ENOTEMPTY, EBUSY while a node names the
+ * directory), else unlink (EISDIR); a file a node still names keeps its
+ * data until the last one goes. link names the file `node` in `dir` (EPERM
+ * for a directory, EEXIST, EMLINK). rename moves `name` to `target` in `to`,
+ * replacing a file, or an empty directory with a directory: ENOTDIR, EISDIR,
+ * ENOTEMPTY, EBUSY, EINVAL for a directory into itself or below; a second
+ * name of the same file is left alone.
  */
 struct VFS_NODE_OPS64 {
 	int (*lookup)(struct VFS_NODE64 *dir, const char *name, struct VFS_NODE64 **out);
@@ -74,6 +89,11 @@ struct VFS_NODE_OPS64 {
 	void (*release)(struct VFS_NODE64 *node);
 	int (*open)(struct VFS_NODE64 *dir, const char *name, unsigned int flags,
 		struct UNIX_FILE64 *file);
+	int (*mkdir)(struct VFS_NODE64 *dir, const char *name);
+	int (*remove)(struct VFS_NODE64 *dir, const char *name, int directory);
+	int (*link)(struct VFS_NODE64 *node, struct VFS_NODE64 *dir, const char *name);
+	int (*rename)(struct VFS_NODE64 *dir, const char *name, struct VFS_NODE64 *to,
+		const char *target);
 };
 
 /* A referenced handle to one backend object. `identity` is unique and stable
@@ -115,6 +135,10 @@ int vfs_node_same64(const struct VFS_NODE64 *a, const struct VFS_NODE64 *b);
  */
 int vfs_mount64(struct VFS_MOUNT64 *mount, struct VFS_NODE64 *root,
 	struct VFS_NODE64 *covered);
+/* vfs_mount64() on the directory `path` names: "/" mounts the first root, any
+ * other path must resolve (EIO before "/" is mounted, else walk errors).
+ */
+int vfs_mount_at64(struct VFS_MOUNT64 *mount, struct VFS_NODE64 *root, const char *path);
 /* New reference to the root of "/", or NULL before it is mounted. */
 struct VFS_NODE64 *vfs_root64(void);
 /* Resolve a kernel-owned path from borrowed root/cwd references; absolute
@@ -156,17 +180,47 @@ int vfs_chdir64(struct VFS_NODE64 **cwd, char *cwd_path, const char *text);
  */
 int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char *text,
 	unsigned int flags);
-/* Boot, after fd64_init(): mount the FAT32 root directory as "/". Entries are
+#define VFS_UNLINK64 0U
+#define VFS_RMDIR64 1U
+#define VFS_MKDIR64 2U
+#define VFS_RENAME64 3U
+#define VFS_LINK64 4U
+/* UNIX name changes, resolved like the process-path helpers: UNLINK, RMDIR
+ * and MKDIR name `text`; RENAME moves `text` to `target`, LINK names the
+ * file `text` as `target`, both on one mount (EXDEV). A path without a plain
+ * last name ("/", ".", "..", a trailing slash) is EISDIR for UNLINK, EEXIST
+ * for MKDIR and a LINK target, else EINVAL. RMDIR and either name of RENAME
+ * are EBUSY when a mount covers them. Then the backend's errors.
+ */
+int vfs_change_path64(struct VFS_NODE64 *cwd, unsigned int op, const char *text,
+	const char *target);
+/* Boot, after fd64_init(): mount the FAT32 root directory on `path`. Entries are
  * reachable only in that root; lookups inside a FAT subdirectory are ENOTSUP
  * (".." of a root entry is the root). Names longer than FD64_NAME_MAX - 1
  * bytes are ENAMETOOLONG, other names FAT cannot store EINVAL. Node
  * exhaustion is ENFILE. FAT OFDs keep the default ops and no node.
  */
-int vfs_fat_mount_root64(void);
+int vfs_fat_mount64(const char *path);
 /* Boot, after "/" is mounted: mount the in-memory tmpfs on the "/tmp"
  * directory. Returns 0, walk errors (ENOENT without the directory) or
  * vfs_mount64() errors; the system runs without /tmp on failure.
  */
 int vfs_tmpfs_mount64(void);
+/* Boot, after "/" is mounted: mount the device files null, tty and console on
+ * the "/dev" directory. Same errors as tmpfs; the system runs without /dev.
+ */
+int vfs_devfs_mount64(void);
+/* Boot, after block64_init(): mount the first MBR slice of type 0x83 as ext2
+ * on `path`. ENODEV without such a slice, EINVAL/
+ * ENOTSUP/EIO for a superblock outside the supported format, EBUSY when
+ * mounted, else walk or vfs_mount64() errors. A cleanly unmounted volume is
+ * marked dirty and mounted read-write; any other stays read-only (EROFS).
+ */
+int vfs_ext2_mount64(const char *path);
+/* Task context, at shutdown: mark a read-write ext2 clean, flush, and seal
+ * it read-only. 0, also when it was never writable, or EIO (power must stay
+ * on; the volume is left marked with errors for host fsck).
+ */
+int vfs_ext2_shutdown64(void);
 
 #endif

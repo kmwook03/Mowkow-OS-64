@@ -14,6 +14,9 @@
    체인을 가리키는 디렉터리 항목은 생기지 않는다. */
 #define CACHE64_WRITE_META 2
 
+/* NOTE: one volume (FAT's slice) and volume-relative tags; key by device
+ * LBA before a second volume shares the cache, or sectors would alias.
+ */
 int cache64_init(void);
 /* 섹터 하나의 캐시된 사본을 가리킨다. 입출력 오류면 NULL. 쓰기 모드면 그
    블록을 dirty로 표시한다. 알 수 없는 mode와 장치 범위 밖 LBA도 NULL이다.

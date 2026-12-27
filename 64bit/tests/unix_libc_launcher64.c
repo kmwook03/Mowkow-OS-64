@@ -8,7 +8,7 @@ void exec_probe_entry64(uintptr_t argc, char **argv)
 	char *env[] = {"MOWKOW_LIBC=static", NULL};
 	static const char error[] = "libc: FAIL launcher\n";
 
-	(void) unix64_syscall6(UNIX64_SYS_EXECVE, (uintptr_t) "libcprobe",
+	(void) unix64_syscall6(UNIX64_SYS_EXECVE, (uintptr_t) "/boot/libcprobe",
 		(uintptr_t) args, (uintptr_t) env, 0, 0, 0);
 	(void) unix64_syscall6(2, 2, (uintptr_t) error, sizeof(error) - 1, 0, 0, 0);
 	(void) unix64_syscall6(1, 1, 0, 0, 0, 0, 0);

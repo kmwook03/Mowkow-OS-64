@@ -64,12 +64,12 @@ void exec_probe_entry64(uintptr_t argument, char **legacy_argv)
 	tcb64[0] = (uintptr_t) tcb64;
 	REQUIRE64(call64(UNIX64_SYS_TCB_SET, (uintptr_t) tcb64, 0, 0) == 0);
 	REQUIRE64(call64(UNIX64_SYS_EXECVE, (uintptr_t) "absent", 0, 0) == -2);
-	REQUIRE64(call64(UNIX64_SYS_EXECVE, (uintptr_t) "uxprobe", UINTPTR_MAX, 0) == -14);
-	REQUIRE64(call64(UNIX64_SYS_EXECVE, (uintptr_t) "uxbad", 0, 0) == -8);
+	REQUIRE64(call64(UNIX64_SYS_EXECVE, (uintptr_t) "/boot/uxprobe", UINTPTR_MAX, 0) == -14);
+	REQUIRE64(call64(UNIX64_SYS_EXECVE, (uintptr_t) "/boot/uxbad", 0, 0) == -8);
 	REQUIRE64(witness64 == 0x7198);
 	REQUIRE64(read_tp64() == (uintptr_t) tcb64);
 	message64("exec: ROLLBACK PASS\n");
-	(void) call64(UNIX64_SYS_EXECVE, (uintptr_t) "uxprobe", (uintptr_t) args, (uintptr_t) env);
+	(void) call64(UNIX64_SYS_EXECVE, (uintptr_t) "/boot/uxprobe", (uintptr_t) args, (uintptr_t) env);
 	REQUIRE64(0);
 }
 #else
@@ -158,7 +158,7 @@ void exec_probe_entry64(uintptr_t argument, char **legacy_argv)
 		if (type == 25) { random = value; }
 		if (type == 31) { execfn = (void *) value; }
 	}
-	REQUIRE64(phdr != NULL && count > 0 && random != 0 && equal64(execfn, "uxprobe"));
+	REQUIRE64(phdr != NULL && count > 0 && random != 0 && equal64(execfn, "/boot/uxprobe"));
 	REQUIRE64(*(volatile unsigned char *) random || *(volatile unsigned char *) (random + 1));
 	fp64(0);
 	initialize_tls64(phdr, count);
@@ -175,21 +175,23 @@ void exec_probe_entry64(uintptr_t argument, char **legacy_argv)
 		char *next[] = {argv[0], argv[1], next_round, NULL};
 
 		fp64(1);
-		(void) call64(UNIX64_SYS_EXECVE, (uintptr_t) "uxprobe", (uintptr_t) next, (uintptr_t) env);
+		(void) call64(UNIX64_SYS_EXECVE, (uintptr_t) "/boot/uxprobe", (uintptr_t) next, (uintptr_t) env);
 		REQUIRE64(0);
 	}
-	/* Read-only v1 VFS path smoke before WAIT: spellings of one FAT entry,
-	 * "/" and ENOTDIR. Pre-exec legacy images get ENOSYS for these calls.
+	/* Read-only v1 VFS path smoke before WAIT: spellings of one FAT entry
+	 * under /boot, "/" and ENOTDIR. Pre-exec legacy images get ENOSYS for these calls.
 	 */
 	static struct UNIX_STAT64 first, second;
 
 	REQUIRE64(call64(UNIX64_SYS_STAT, (uintptr_t) "/..", (uintptr_t) &first, 0) == 0);
+	REQUIRE64((first.mode & UNIX64_S_IFMT) == UNIX64_S_IFDIR && first.inode != 1);
+	REQUIRE64(call64(UNIX64_SYS_STAT, (uintptr_t) "/boot", (uintptr_t) &first, 0) == 0);
 	REQUIRE64((first.mode & UNIX64_S_IFMT) == UNIX64_S_IFDIR && first.inode == 1);
-	REQUIRE64(call64(UNIX64_SYS_STAT, (uintptr_t) "./uxprobe", (uintptr_t) &first, 0) == 0);
-	REQUIRE64(call64(UNIX64_SYS_STAT, (uintptr_t) "//UXPROBE", (uintptr_t) &second, 0) == 0);
+	REQUIRE64(call64(UNIX64_SYS_STAT, (uintptr_t) "./boot/uxprobe", (uintptr_t) &first, 0) == 0);
+	REQUIRE64(call64(UNIX64_SYS_STAT, (uintptr_t) "//boot//UXPROBE", (uintptr_t) &second, 0) == 0);
 	REQUIRE64(first.inode == second.inode && first.inode != 1 && first.size > 0);
-	REQUIRE64(call64(UNIX64_SYS_STAT, (uintptr_t) "uxprobe/", (uintptr_t) &second, 0) == -20);
-	REQUIRE64(call64(UNIX64_SYS_OPEN, (uintptr_t) "uxprobe/..", 0, 0) == -20);
+	REQUIRE64(call64(UNIX64_SYS_STAT, (uintptr_t) "/boot/uxprobe/", (uintptr_t) &second, 0) == -20);
+	REQUIRE64(call64(UNIX64_SYS_OPEN, (uintptr_t) "/boot/uxprobe/..", 0, 0) == -20);
 	REQUIRE64(call64(UNIX64_SYS_OPEN, (uintptr_t) "/.", 0, 0) == -21);
 	message64(id == 1 ? "exec 1: WAIT\n" : "exec 2: WAIT\n");
 	char input[8];

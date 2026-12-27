@@ -50,6 +50,7 @@ KERNEL64_OBJS = $(KERNEL64_ASM_OBJS) $(KERNEL64_C_OBJS) $(MPY_OBJS) $(MPY_PORT_O
 
 KERNEL64_ELF = $(BUILD64_DIR)/kernel/kernel64.elf
 KERNEL64_BIN = $(BUILD64_DIR)/kernel/kernel64.bin
+MBR64_BIN = $(BUILD64_DIR)/boot/mbr64.bin
 BOOT64_BIN = $(BUILD64_DIR)/boot/boot64.bin
 LOADER64_BIN = $(BUILD64_DIR)/boot/loader64.bin
 IMG64_FILE = $(IMG64_DIR)/mowkow64.img
@@ -69,6 +70,10 @@ APP64_CRT_OBJS = $(BUILD64_DIR)/app/crt/crt0.o \
 
 # -- 부트로더 (1단계 부트 섹터, 2단계 로더) --
 # 두 단계 모두 flat binary라 BPB와 커널 LBA를 -D로 심어 준다.
+$(MBR64_BIN) : $(SRC64_DIR)/boot/mbr64.asm Makefile 64bit/mk/x86_64.mk
+	@$(MKDIR) $(dir $@)
+	$(X64_ASM) $(X64_BOOT_ASMFLAGS) $< -o $@
+
 $(BOOT64_BIN) : $(SRC64_DIR)/boot/boot64.asm Makefile 64bit/mk/x86_64.mk $(MKFAT32)
 	@$(MKDIR) $(dir $@)
 	$(X64_ASM) $(X64_BOOT_ASMFLAGS) -DSTAGE2_SECTORS=$(STAGE2_64_SECTORS) \
@@ -77,11 +82,12 @@ $(BOOT64_BIN) : $(SRC64_DIR)/boot/boot64.asm Makefile 64bit/mk/x86_64.mk $(MKFAT
 		-DSECTORS_PER_FAT=$(FAT32_64_SECTORS_PER_FAT) -DROOT_CLUSTER=$(FAT32_64_ROOT_CLUSTER) \
 		-DFSINFO_LBA=$(FAT32_64_FSINFO_LBA) -DBACKUP_BOOT_LBA=$(FAT32_64_BACKUP_BOOT_LBA) \
 		-DBACKUP_FSINFO_LBA=$(FAT32_64_BACKUP_FSINFO_LBA) -DKERNEL_LBA=$(KERNEL64_LBA) \
-		-DVOLUME_ID=$(FAT32_64_VOLUME_ID) $< -o $@
+		-DVOLUME_ID=$(FAT32_64_VOLUME_ID) -DPARTITION_LBA=$(FAT32_64_PARTITION_LBA) $< -o $@
 
-$(LOADER64_BIN) : $(SRC64_DIR)/boot/loader64.asm Makefile 64bit/mk/x86_64.mk
+$(LOADER64_BIN) : $(SRC64_DIR)/boot/loader64.asm Makefile 64bit/mk/x86_64.mk $(MKFAT32)
 	@$(MKDIR) $(dir $@)
 	$(X64_ASM) $(X64_BOOT_ASMFLAGS) -DKERNEL_LBA=$(KERNEL64_LBA) \
+		-DPARTITION_LBA=$(FAT32_64_PARTITION_LBA) \
 		-DKERNEL_SECTORS=$(KERNEL64_SECTORS) -DRESERVED_SECTORS=$(FAT32_64_RESERVED_SECTORS) \
 		-DSTAGE2_LBA=$(STAGE2_64_LBA) -DSTAGE2_SECTORS=$(STAGE2_64_SECTORS) $< -o $@
 
@@ -137,9 +143,9 @@ $(foreach app,$(APP64_SINGLE_NAMES),$(eval $(call APP64_RULES,$(app))))
 # -- 이미지 만들기 --
 # 부트 섹터, 2단계 로더, 커널은 예약 영역에 넣고 나머지는 파일로 넣는다.
 # app=경로 꼴로 넘기면 그 이름이 파일 이름이 된다(한글 이름은 VFAT 긴 이름).
-$(IMG64_FILE) : $(BOOT64_BIN) $(LOADER64_BIN) $(KERNEL64_BIN) $(FONT_DIR)/H04.FNT $(APP64_TARGETS) $(PY64_FILES) $(MKFAT32)
+$(IMG64_FILE) : $(MBR64_BIN) $(BOOT64_BIN) $(LOADER64_BIN) $(KERNEL64_BIN) $(FONT_DIR)/H04.FNT $(APP64_TARGETS) $(PY64_FILES) $(MKFAT32)
 	@$(MKDIR) $(IMG64_DIR)
-	$(PYTHON) $(MKFAT32) $@ $(BOOT64_BIN) $(LOADER64_BIN) $(KERNEL64_BIN) $(FONT_DIR)/H04.FNT $(foreach app,$(APP64_NAMES),$(app)=$(BUILD64_DIR)/app/$(app)/$(app).elf) $(foreach f,$(PY64_FILES),$(notdir $(f))=$(f))
+	$(PYTHON) $(MKFAT32) $@ $(MBR64_BIN) $(BOOT64_BIN) $(LOADER64_BIN) $(KERNEL64_BIN) $(FONT_DIR)/H04.FNT $(foreach app,$(APP64_NAMES),$(app)=$(BUILD64_DIR)/app/$(app)/$(app).elf) $(foreach f,$(PY64_FILES),$(notdir $(f))=$(f))
 
 # -- 명령 --
 x86_64 : $(IMG64_FILE)

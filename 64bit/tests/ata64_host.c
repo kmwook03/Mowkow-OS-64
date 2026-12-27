@@ -100,7 +100,7 @@ static int test_lba28_boundaries(void)
 
 	set_statuses(error, 1, 10);
 	CHECK64(ata64_ops.read(ATA_LBA28_MAX, 1, sector) == -1);
-	CHECK64(input_calls == 1 && output_calls == 0 && deadline_calls == 1);
+	CHECK64(input_calls == 2 && output_calls == 6 && deadline_calls == 2);
 	return 0;
 }
 
@@ -113,11 +113,11 @@ static int test_status_errors(void)
 
 	set_statuses(error, 1, 10);
 	CHECK64(ata64_ops.read(0, 1, sector) == -1);
-	CHECK64(input_calls == 1 && output_calls == 0 && deadline_calls == 1);
+	CHECK64(input_calls == 2 && output_calls == 6 && deadline_calls == 2);
 
 	set_statuses(fault, 1, 10);
 	CHECK64(ata64_ops.write(0, 1, sector) == -1);
-	CHECK64(input_calls == 1 && output_calls == 0 && deadline_calls == 1);
+	CHECK64(input_calls == 2 && output_calls == 6 && deadline_calls == 2);
 
 	set_statuses(command_error, 2, 10);
 	CHECK64(ata64_ops.read(0, 1, sector) == -1);
@@ -142,6 +142,7 @@ static int test_flush(void)
 {
 	const uint8_t ready[] = { 0 };
 	const uint8_t failed[] = { 0, ATA_STATUS_ERR };
+	const uint8_t recovered[] = { ATA_STATUS_ERR | ATA_STATUS_DF, 0 };
 	const uint8_t busy[] = { ATA_STATUS_BSY };
 
 	set_statuses(ready, 1, 10);
@@ -152,6 +153,9 @@ static int test_flush(void)
 	set_statuses(busy, 1, 3);
 	CHECK64(ata64_ops.flush() == -5 && flush_commands == 2);
 	CHECK64(output_calls == 0 && expiry_checks == 3);
+	/* The previous command's error does not block this one. */
+	set_statuses(recovered, 2, 10);
+	CHECK64(ata64_ops.flush() == 0 && flush_commands == 3);
 	return 0;
 }
 

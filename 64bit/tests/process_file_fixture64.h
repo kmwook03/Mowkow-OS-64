@@ -107,6 +107,31 @@ static void file_cloexec64(void)
 	assert(shared->references == 0 && !irq_off64);
 }
 
+/* /dev/tty: the calling process's console, both ways as access bits allow. */
+static void console_open64(void)
+{
+	struct PROCESS64 process = {0};
+	struct TASK64 task = {.process = &process};
+	struct TASK64 *saved = current_task64;
+	struct UNIX_FILE64 shared = {.references = 1, .flags = PROCESS_FILE_READ64};
+	struct PROCESS64_FILE file = {.used = 1, .shared = &shared};
+	struct FILE_INFO64 info;
+
+	current_task64 = NULL;
+	assert(process_file_console64(&shared) == -6);
+	current_task64 = &task;
+	assert(process_file_console64(&shared) == -6 && shared.ops == NULL);
+	process.console = (struct CONSOLE64 *) &console_tokens64[1];
+	assert(process_file_console64(&shared) == 0 && shared.console == process.console);
+	assert(process_file_tty64(&file) && process_file_check64(&file, 0) == 0);
+	assert(process_file_check64(&file, 1) == -9);
+	shared.flags |= PROCESS_FILE_WRITE64;
+	assert(process_file_check64(&file, 1) == 0);
+	assert(process_file_stat64(&file, &info) == 0 && info.flags64 == FILE_DEVICE64);
+	assert(info.identity64 == VFS_TTY_IDENTITY64);
+	current_task64 = saved;
+}
+
 static void stdio_cloexec64(void)
 {
 	struct PROCESS64 parent = {0}, child = {0};

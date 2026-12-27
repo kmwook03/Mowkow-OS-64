@@ -27,8 +27,13 @@ static const struct PROCESS_FILE_OPS64 fat_ops64 = {
 
 static int64_t console_read64(struct UNIX_FILE64 *file, void *buffer, size_t size);
 static int64_t console_write64(struct UNIX_FILE64 *file, const void *buffer, size_t size);
-static const struct PROCESS_FILE_OPS64 console_input_ops64 = {.read = console_read64};
-static const struct PROCESS_FILE_OPS64 console_output_ops64 = {.write = console_write64};
+static int console_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info);
+/* Each OFD's access bits select the direction. */
+static const struct PROCESS_FILE_OPS64 console_ops64 = {
+	.read = console_read64,
+	.write = console_write64,
+	.stat = console_stat64,
+};
 
 static int seekable64(const struct UNIX_FILE64 *shared)
 {
@@ -126,19 +131,32 @@ int process_file_open_path64(struct PROCESS64 *process, const char *path,
 	return open_checked64(process, path, flags, mode, cloexec, newfd, vfs_open_path64);
 }
 
+int process_file_open_private64(struct PROCESS64 *process, struct UNIX_FILE64 *file,
+	const char *path, unsigned int flags)
+{
+	if (process == NULL || path == NULL) { return -22; }
+	*file = (struct UNIX_FILE64) {
+		.references = 1, .ops = &fat_ops64,
+		.flags = flags & FILE_WRITING64 ? PROCESS_FILE_WRITE64 : PROCESS_FILE_READ64,
+	};
+	return vfs_open_path64(process->cwd, file, path, flags);
+}
+
+void process_file_close_private64(struct UNIX_FILE64 *file)
+{
+	if (file->node != NULL) { vfs_node_put64(file->node); }
+	file->node = NULL;
+}
+
 int process_file_truncate_path64(struct PROCESS64 *process, const char *path,
 	int64_t size)
 {
-	struct UNIX_FILE64 file = {
-		.references = 1, .flags = PROCESS_FILE_WRITE64, .ops = &fat_ops64,
-	};
-	int status;
+	struct UNIX_FILE64 file;
+	int status = process_file_open_private64(process, &file, path, FILE_WRITING64);
 
-	if (process == NULL || path == NULL) { return -22; }
-	status = vfs_open_path64(process->cwd, &file, path, FILE_WRITING64);
 	if (status != 0) { return status; }
 	status = file.ops->truncate != NULL ? file.ops->truncate(&file, size) : -22;
-	if (file.node != NULL) { vfs_node_put64(file.node); }
+	process_file_close_private64(&file);
 	return status;
 }
 
@@ -431,6 +449,26 @@ static int64_t console_write64(struct UNIX_FILE64 *file, const void *buffer, siz
 	return (int64_t) size;
 }
 
+/* Stdio has no node; it is the terminal /dev/tty names. */
+static int console_stat64(struct UNIX_FILE64 *file, struct FILE_INFO64 *info)
+{
+	*info = (struct FILE_INFO64) {
+		.identity64 = file->node != NULL ? file->node->identity : VFS_TTY_IDENTITY64,
+		.flags64 = FILE_DEVICE64,
+	};
+	return 0;
+}
+
+int process_file_console64(struct UNIX_FILE64 *file)
+{
+	struct PROCESS64 *process = process64_current();
+
+	if (process == NULL || process->console == NULL) { return -6; }
+	file->ops = &console_ops64;
+	file->console = process->console;
+	return 0;
+}
+
 int process_file_stdio64(struct PROCESS64 *process, struct CONSOLE64 *console)
 {
 	if (process == NULL || console == NULL) { return -22; }
@@ -440,8 +478,7 @@ int process_file_stdio64(struct PROCESS64 *process, struct CONSOLE64 *console)
 	int status = -23;
 
 	if (input != NULL && output != NULL) {
-		input->ops = &console_input_ops64;
-		output->ops = &console_output_ops64;
+		input->ops = output->ops = &console_ops64;
 		input->console = output->console = console;
 		output->references = 2;
 		process->files[0] = (struct PROCESS64_FILE) {.used = 1, .shared = input};
@@ -460,8 +497,7 @@ int process_file_tty64(const struct PROCESS64_FILE *file)
 {
 	uint64_t irq = platform_irq_save64();
 	const struct UNIX_FILE64 *shared = file != NULL && file->used ? file->shared : NULL;
-	int tty = shared != NULL && (shared->ops == &console_input_ops64 ||
-		shared->ops == &console_output_ops64);
+	int tty = shared != NULL && shared->ops == &console_ops64;
 
 	platform_irq_restore64(irq);
 	return tty;
