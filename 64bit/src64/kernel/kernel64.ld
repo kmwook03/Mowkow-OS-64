@@ -29,6 +29,9 @@ SECTIONS
 		_bss_end = .;
 	}
 	__kernel_end = .;
+
+	/* Nothing unwinds the C kernel; these tables took a seventh of the image. */
+	/DISCARD/ : { *(.eh_frame*) }
 }
 
 ASSERT(__kernel_start == 0x100000,

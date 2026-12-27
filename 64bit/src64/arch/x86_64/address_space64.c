@@ -6,7 +6,7 @@
 #define AS_PARENT64 7ULL
 
 /* Slots: PML4, PDPT, low PD, image PT[2], high PD, heap PT, stack PT,
- * UNIX arena PT[4].
+ * UNIX arena PT[4], mmap window PT[128] on demand.
  * Shared PDs cover [1,4) GiB with the boot map's supervisor identity/cache
  * attributes. The low PD is private because [4,8) MiB is the user image.
  */
@@ -73,6 +73,14 @@ int as_arch_build64(const struct AS_TABLES64 *tables)
 	return 0;
 }
 
+void as_arch_link64(const struct AS_TABLES64 *tables, unsigned int slot)
+{
+	uint64_t *high = (uint64_t *) tables->page[5];
+
+	high[((UNIX_MAP_BASE64 >> 21) & 511) + slot - AS_TABLES_EAGER64] =
+		table_link64(tables->page[slot]);
+}
+
 uint64_t *as_arch_leaf64(const struct AS_TABLES64 *tables, uintptr_t address)
 {
 	uint64_t *pml4 = (uint64_t *) tables->page[0];
@@ -91,6 +99,10 @@ uint64_t *as_arch_leaf64(const struct AS_TABLES64 *tables, uintptr_t address)
 	} else if (address >= UNIX_HEAP_BASE64 && address < UNIX_HEAP_BASE64 + UNIX_HEAP_SIZE64) {
 		pd_slot = 5; pdpt_index = 4; pd_index = (unsigned int) ((address >> 21) & 511);
 		pt_slot = 8 + (unsigned int) ((address - UNIX_HEAP_BASE64) >> 21);
+	} else if (address >= UNIX_MAP_BASE64 && address < UNIX_MAP_END64) {
+		pd_slot = 5; pdpt_index = 4; pd_index = (unsigned int) ((address >> 21) & 511);
+		pt_slot = AS_TABLES_EAGER64 + (unsigned int) ((address - UNIX_MAP_BASE64) >> 21);
+		if (tables->page[pt_slot] == 0) { return NULL; }
 	} else { return NULL; }
 	pd = (uint64_t *) tables->page[pd_slot];
 	/* Hardware may set Accessed in parents after this root has run. */

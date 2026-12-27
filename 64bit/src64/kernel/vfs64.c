@@ -212,23 +212,33 @@ int vfs_stat_path64(struct VFS_NODE64 *cwd, const char *text, struct FILE_INFO64
 int vfs_chdir64(struct VFS_NODE64 **cwd, char *cwd_path, const char *text)
 {
 	struct VFS_NODE64 *root = vfs_root64();
-	struct VFS_NODE64 *node;
-	char canonical[VFS_PATH_MAX64];
+	struct VFS_NODE64 *node, *start;
+	char canonical[VFS_PATH_MAX64], before[VFS_PATH_MAX64];
+	uint64_t irq;
 	int status;
 
 	if (root == NULL) { return -5; }
-	status = vfs_walk64(root, *cwd != NULL ? *cwd : root, text, &node);
+	/* Another thread may change it meanwhile; the later one wins whole. */
+	irq = platform_irq_save64();
+	start = *cwd != NULL ? *cwd : root;
+	vfs_node_get64(start);
+	memcpy(before, cwd_path, sizeof(before));
+	platform_irq_restore64(irq);
+	status = vfs_walk64(root, start, text, &node);
+	vfs_node_put64(start);
 	vfs_node_put64(root);
 	if (status != 0) { return status; }
-	status = node->type != VFS_NODE_DIR64 ? -20 : vfs_path_join64(canonical, cwd_path, text);
-	if (status != 0) {
-		vfs_node_put64(node);
-		return status;
+	status = node->type != VFS_NODE_DIR64 ? -20 : vfs_path_join64(canonical, before, text);
+	if (status == 0) {
+		irq = platform_irq_save64();
+		start = *cwd;
+		*cwd = node;
+		memcpy(cwd_path, canonical, strlen(canonical) + 1);
+		platform_irq_restore64(irq);
+		node = start;
 	}
-	if (*cwd != NULL) { vfs_node_put64(*cwd); }
-	*cwd = node;
-	memcpy(cwd_path, canonical, strlen(canonical) + 1);
-	return 0;
+	if (node != NULL) { vfs_node_put64(node); }
+	return status;
 }
 
 int vfs_open_path64(struct VFS_NODE64 *cwd, struct UNIX_FILE64 *file, const char *text,

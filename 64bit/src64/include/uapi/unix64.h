@@ -38,9 +38,16 @@
 #define UNIX64_SYS_ISATTY 0x10e      /* fd -> 0 or negative errno */
 #define UNIX64_SYS_FUTEX_WAIT 0x10f  /* private int32 address, value, relative timespec */
 #define UNIX64_SYS_FUTEX_WAKE 0x110  /* private int32 address -> number woken */
-#define UNIX64_SYS_CLOCK_GET 0x111   /* monotonic timespec output, 10-ms resolution */
+/* timespec output, UNIX64_CLOCK_* -> 0, 10-ms resolution. Wall time is UTC as
+ * the RTC had it at boot; without an RTC it starts at 1970.
+ */
+#define UNIX64_SYS_CLOCK_GET 0x111
+#define UNIX64_CLOCK_MONOTONIC 0
+#define UNIX64_CLOCK_REALTIME 1
 /* A1 internal signal 32. Not POSIX sigaction/kill/job control.
- * SET(handler, restorer), zero/zero disables; RAISE() calls handler(32).
+ * SET(handler, restorer), zero/zero disables; RAISE() calls handler(32, PC),
+ * PC being where it interrupted the thread. If that was in another handler, it
+ * is called again when that one has returned.
  * Blocked while its handler runs; nested RAISE returns EBUSY. RETURN() is
  * for restorers only, those of SIGACTION handlers included.
  */
@@ -147,6 +154,52 @@
  * its flags; a stop does not. At most 32 entries; none makes it a sleep.
  */
 #define UNIX64_SYS_POLL 0x132
+/* entry, stack end (16-aligned), thread pointer as for TCB_SET, argument -> ID
+ * of a thread that calls entry(argument) there with the caller's signal mask.
+ * It must not return from entry. EAGAIN beyond 16 threads.
+ */
+#define UNIX64_SYS_THREAD_CREATE 0x133
+/* int32 address or 0: the thread ends; once it no longer needs its stack or
+ * thread pointer, 1 is stored there and FUTEX_WAKE follows. A process ends with
+ * status 0 when its last thread does so; EXIT and a fatal signal end them all.
+ */
+#define UNIX64_SYS_THREAD_EXIT 0x134
+#define UNIX64_SYS_THREAD_ID 0x135   /* -> ID, the process's for its first thread */
+#define UNIX64_SYS_THREAD_KILL 0x136 /* ID in this process, number, 32 or 0 -> 0 */
+/* address, length, PROT_*, flags of either SHARED or PRIVATE and optionally
+ * FIXED, descriptor, offset -> the address. With ANONYMOUS it is zeroed memory,
+ * else that of a regular file (ENODEV), open for reading, and for writing if
+ * SHARED with WRITE (EACCES). ENXIO: whole pages beyond the file's end. PRIVATE
+ * takes a copy at once. SHARED ones of a file, and its reads and writes, agree;
+ * they end with the pages the first one found, ENOMEM. Without FIXED, address is
+ * a hint. Mappings lie in 256 MiB of their own: FIXED, MUNMAP and MPROTECT are
+ * EINVAL elsewhere. WRITE with EXEC is ENOTSUP, a SHARED EXEC mapping EINVAL.
+ * ENOMEM beyond 64 MiB or 256 mappings in a process. Fork copies PRIVATE ones.
+ * A call that sleeps while its buffer is unmapped or replaced ends in EFAULT.
+ */
+#define UNIX64_SYS_MMAP 0x137
+#define UNIX64_SYS_MUNMAP 0x138      /* address, length -> 0; holes are fine */
+#define UNIX64_SYS_MPROTECT 0x139    /* address, length, PROT_* -> 0; ENOMEM for a hole */
+/* struct UNIX_ITIMER64 *new or 0, *old or 0 -> 0. SIGALRM goes to the process
+ * after `value` and then every `interval`, never early; a zero value stops it.
+ * `old` is what was left. Exec keeps the timer, a forked child has none.
+ */
+#define UNIX64_SYS_ITIMER 0x13a
+/* address, length, MS_SYNC or MS_ASYNC -> 0. Both write SHARED mappings to
+ * their files, SYNC also to the device. So do munmap, exec and exit, of the
+ * last mapping of a file. ENOMEM for a hole.
+ */
+#define UNIX64_SYS_MSYNC 0x13b
+#define UNIX64_MS_ASYNC 1
+#define UNIX64_MS_INVALIDATE 2
+#define UNIX64_MS_SYNC 4
+#define UNIX64_PROT_READ 1
+#define UNIX64_PROT_WRITE 2
+#define UNIX64_PROT_EXEC 4
+#define UNIX64_MAP_SHARED 1
+#define UNIX64_MAP_PRIVATE 2
+#define UNIX64_MAP_FIXED 0x10
+#define UNIX64_MAP_ANONYMOUS 0x20
 #define UNIX64_POLLIN 1
 #define UNIX64_POLLOUT 4
 #define UNIX64_POLLERR 8         /* these three come unasked */
@@ -346,6 +399,11 @@ struct UNIX_SIGACTION64 {
 struct UNIX_TIMESPEC64 {
 	int64_t seconds;
 	int64_t nanoseconds;
+};
+
+struct UNIX_ITIMER64 {
+	struct UNIX_TIMESPEC64 interval;
+	struct UNIX_TIMESPEC64 value;
 };
 
 struct UNIX_STAT64 {

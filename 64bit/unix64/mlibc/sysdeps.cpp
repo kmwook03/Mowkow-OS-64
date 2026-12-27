@@ -1,14 +1,18 @@
 /* mlibc 6.3.1 adapter. No Linux gate and no legacy CRT dependencies. */
 #include <errno.h>
 #include <mlibc/all-sysdeps.hpp>
+#include <mlibc/thread.hpp>
 #include <mowkow/syscall64.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/select.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <termios.h>
 
@@ -79,6 +83,60 @@ __asm__ (".text\n.globl mowkow_signal_restorer64\nmowkow_signal_restorer64:\n"
 #endif
 static_assert(UNIX64_SYS_SIGNAL_RETURN == 0x114);
 
+/* (cancelBits, number, four arguments): -ECANCELED if a cancellation is due,
+ * otherwise the call. A SIGCANCEL from begin up to end arrives before the call
+ * is made, or made again, and ends the thread; at end the call has had its
+ * effect or returned EINTR. 21 is tcb_cancel_due()'s mask, 5 its value.
+ */
+extern "C" int64_t mowkow_cancel_syscall64(const int *bits, uint64_t number, uint64_t a,
+	uint64_t b, uint64_t c, uint64_t d);
+extern "C" const char mowkow_cancel_begin64[], mowkow_cancel_end64[];
+__asm__ (".text\n.globl mowkow_cancel_syscall64, mowkow_cancel_begin64, mowkow_cancel_end64\n"
+	"mowkow_cancel_syscall64:\n"
+#ifdef __aarch64__
+	"mov x9, x0\nmov x8, x1\nmov x0, x2\nmov x1, x3\nmov x2, x4\nmov x3, x5\n"
+	"mov x4, #0\nmov x5, #0\n"
+	"mowkow_cancel_begin64:\n"
+	"ldr w10, [x9]\nmov w11, #21\nand w10, w10, w11\ncmp w10, #5\nb.eq 1f\nsvc #0\n"
+	"mowkow_cancel_end64:\nret\n1:\nmov x0, #-125\nret\n");
+#else
+	"mov %rsi, %rax\nmov %rdi, %r11\nmov %rdx, %rdi\nmov %rcx, %rsi\nmov %r8, %rdx\n"
+	"mov %r9, %r10\nxor %r8d, %r8d\nxor %r9d, %r9d\n"
+	"mowkow_cancel_begin64:\n"
+	"mov (%r11), %ecx\nand $21, %ecx\ncmp $5, %ecx\nje 1f\nint $0x80\n"
+	"mowkow_cancel_end64:\nret\n1:\nmov $-125, %rax\nret\n");
+#endif
+static_assert(ECANCELED == 125 && mlibc::tcb_cancel_due(5) && !mlibc::tcb_cancel_due(21) &&
+	(tcbCancelEnableBit | tcbCancelTriggerBit | tcbExitingBit) == 21);
+
+extern "C" void __mlibc_do_cancel();
+
+namespace {
+/* A call that is a cancellation point. */
+int64_t wait_call(uint64_t number, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0,
+	uint64_t d = 0)
+{
+	if (!mlibc::tcb_available_flag) { return call(number, a, b, c, d); }
+	const int *bits = &mlibc::get_current_tcb()->cancelBits;
+	int64_t result = mowkow_cancel_syscall64(bits, number, a, b, c, d);
+	if (result == -ECANCELED || (result == -EINTR &&
+		mlibc::tcb_cancel_due(__atomic_load_n(bits, __ATOMIC_RELAXED)))) { __mlibc_do_cancel(); }
+	return result;
+}
+
+/* mlibc's handler, which wants to know the sender and where it interrupted. */
+void (*cancel_action64)(int, siginfo_t *, void *);
+
+void cancel_handler64(int number, uintptr_t interrupted)
+{
+	siginfo_t info = {};
+
+	info.si_pid = mlibc::sys_getpid();
+	info.si_code = SI_TKILL;
+	cancel_action64(number, &info, &interrupted);
+}
+}
+
 namespace mlibc {
 void sys_libc_log(const char *message)
 {
@@ -100,15 +158,27 @@ int sys_tcb_set(void *pointer)
 	return unix64_result_errno(call(UNIX64_SYS_TCB_SET, (uintptr_t) pointer));
 }
 
-/* Process-local identity: exactly one thread and private futexes until B1. */
-int sys_futex_tid() { return 1; }
+int sys_futex_tid() { return (int) call(UNIX64_SYS_THREAD_ID); }
+
+template<int64_t (*invoke)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)>
+static int futex_wait64(int *pointer, int expected, const struct timespec *timeout)
+{
+	struct UNIX_TIMESPEC64 time;
+	/* The kernel refuses centuries. Callers look at the clock after waking. */
+	if (timeout) { time = {timeout->tv_sec < INT32_MAX ? timeout->tv_sec : INT32_MAX,
+		timeout->tv_nsec}; }
+	return unix64_result_errno(invoke(UNIX64_SYS_FUTEX_WAIT, (uintptr_t) pointer,
+		(uint32_t) expected, timeout ? (uintptr_t) &time : 0, 0));
+}
 
 int sys_futex_wait(int *pointer, int expected, const struct timespec *timeout)
 {
-	struct UNIX_TIMESPEC64 time;
-	if (timeout) { time = {timeout->tv_sec, timeout->tv_nsec}; }
-	return unix64_result_errno(call(UNIX64_SYS_FUTEX_WAIT, (uintptr_t) pointer,
-		(uint32_t) expected, timeout ? (uintptr_t) &time : 0));
+	return futex_wait64<call>(pointer, expected, timeout);
+}
+
+int sys_futex_wait_cancel(int *pointer, int expected, const struct timespec *timeout)
+{
+	return futex_wait64<wait_call>(pointer, expected, timeout);
 }
 
 int sys_futex_wake(int *pointer)
@@ -116,34 +186,162 @@ int sys_futex_wake(int *pointer)
 	return unix64_result_errno(call(UNIX64_SYS_FUTEX_WAKE, (uintptr_t) pointer));
 }
 
+static_assert(PROT_READ == UNIX64_PROT_READ && PROT_WRITE == UNIX64_PROT_WRITE &&
+	PROT_EXEC == UNIX64_PROT_EXEC && MAP_SHARED == UNIX64_MAP_SHARED &&
+	MAP_PRIVATE == UNIX64_MAP_PRIVATE && MAP_FIXED == UNIX64_MAP_FIXED &&
+	MAP_ANONYMOUS == UNIX64_MAP_ANONYMOUS, "mmap ABI");
+
+int sys_vm_map(void *hint, size_t size, int protection, int flags, int fd, off_t offset,
+	void **window)
+{
+	int64_t result = unix64_syscall6(UNIX64_SYS_MMAP, (uintptr_t) hint, size, protection, flags,
+		fd, offset);
+	int error = unix64_result_errno(result);
+	if (!error) { *window = (void *) result; }
+	return error;
+}
+
+static_assert(MS_ASYNC == UNIX64_MS_ASYNC && MS_INVALIDATE == UNIX64_MS_INVALIDATE &&
+	MS_SYNC == UNIX64_MS_SYNC, "msync ABI");
+
+int sys_msync(void *pointer, size_t size, int flags)
+{
+	return unix64_result_errno(call(UNIX64_SYS_MSYNC, (uintptr_t) pointer, size, flags));
+}
+
+int sys_vm_unmap(void *pointer, size_t size)
+{
+	return unix64_result_errno(call(UNIX64_SYS_MUNMAP, (uintptr_t) pointer, size));
+}
+
 int sys_anon_allocate(size_t size, void **pointer)
 {
-	size_t rounded;
-	int error = rounded_size(size, &rounded);
-	if (error) { return error; }
-	int64_t result = call(UNIX64_SYS_ANON_ALLOC, rounded);
-	error = unix64_result_errno(result);
-	if (!error) { *pointer = (void *) result; }
+	return sys_vm_map(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+		-1, 0, pointer);
+}
+
+int sys_anon_free(void *pointer, size_t size) { return sys_vm_unmap(pointer, size); }
+
+int sys_vm_protect(void *pointer, size_t size, int protection)
+{
+	return unix64_result_errno(call(UNIX64_SYS_MPROTECT, (uintptr_t) pointer, size, protection));
+}
+
+namespace {
+/* The top of a new stack. */
+struct START64 {
+	void *entry;
+	void *argument;
+};
+
+/* A forked child keeps its thread's ID in libc: locks taken before belong to
+ * it. The kernel knows the thread by the child's PID.
+ */
+int forked_tid64, forked_kernel_tid64;
+
+[[noreturn]] void thread_entry64(uintptr_t argument)
+{
+	auto start = (const START64 *) argument;
+	auto self = get_current_tcb();
+
+	/* The creator stores it and must be done with the TCB before this ends. */
+	while (!__atomic_load_n(&self->tid, __ATOMIC_ACQUIRE)) { sys_futex_wait(&self->tid, 0, nullptr); }
+	self->invokeThreadFunc(start->entry, start->argument);
+	pthread_exit(self->returnValue.voidPtr);
+}
+}
+
+/* A guard of at least a page always lies below; thread_free() counts on it. */
+int sys_prepare_stack(void **stack, void *entry, void *argument, void *, size_t *size,
+	size_t *guard, void **base)
+{
+	if (*stack) {
+		*guard = 0;
+		*base = *stack;
+	} else {
+		void *map;
+		if (rounded_size(*size, size) || rounded_size(*guard ? *guard : 1, guard) ||
+			*size > SIZE_MAX - *guard) { return EINVAL; }
+		int error = sys_vm_map(nullptr, *guard + *size, PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS, -1, 0, &map);
+		if (error) { return EAGAIN; }
+		error = sys_vm_protect(map, *guard, PROT_NONE);
+		if (error) { sys_vm_unmap(map, *guard + *size); return EAGAIN; }
+		*base = (char *) map + *guard;
+	}
+	auto top = (START64 *) (((uintptr_t) *base + *size - sizeof(START64)) & ~(uintptr_t) 15);
+	*top = {entry, argument};
+	*stack = top;
+	return 0;
+}
+
+int sys_clone(void *tcb, pid_t *tid, void *stack)
+{
+	uintptr_t pointer = (uintptr_t) tcb;
+#ifdef __aarch64__
+	pointer += sizeof(Tcb) - TP_TCB_OFFSET;
+#endif
+	int64_t result = call(UNIX64_SYS_THREAD_CREATE, (uintptr_t) thread_entry64,
+		(uintptr_t) stack, pointer, (uintptr_t) stack);
+	int error = unix64_result_errno(result);
+	if (!error) { *tid = (pid_t) result; }
 	return error;
 }
 
-int sys_anon_free(void *pointer, size_t size)
+[[noreturn]] void sys_thread_exit()
 {
-	size_t rounded;
-	int error = rounded_size(size, &rounded);
-	return error ? error : unix64_result_errno(call(UNIX64_SYS_ANON_FREE,
-		(uintptr_t) pointer, rounded));
+	(void) call(UNIX64_SYS_THREAD_EXIT, (uintptr_t) &get_current_tcb()->didExit);
+	__builtin_trap();
 }
 
-int sys_vm_map(void *, size_t, int, int, int, off_t, void **) { return ENOSYS; }
-int sys_vm_unmap(void *, size_t) { return ENOSYS; }
+int sys_tgkill(int pid, int tid, int number)
+{
+	if (pid != sys_getpid()) { return ESRCH; }
+	return unix64_result_errno(call(UNIX64_SYS_THREAD_KILL,
+		tid == forked_tid64 ? forked_kernel_tid64 : tid, number));
+}
+
 int sys_clock_get(int clock, time_t *seconds, long *nanoseconds)
 {
-	if (clock != CLOCK_MONOTONIC) { return ENOTSUP; }
+	if (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME) { return EINVAL; }
 	struct UNIX_TIMESPEC64 time;
-	int error = unix64_result_errno(call(UNIX64_SYS_CLOCK_GET, (uintptr_t) &time));
+	int error = unix64_result_errno(call(UNIX64_SYS_CLOCK_GET, (uintptr_t) &time,
+		clock == CLOCK_REALTIME ? UNIX64_CLOCK_REALTIME : UNIX64_CLOCK_MONOTONIC));
 	if (!error) { *seconds = time.seconds; *nanoseconds = time.nanoseconds; }
 	return error;
+}
+
+int sys_clock_getres(int clock, time_t *seconds, long *nanoseconds)
+{
+	if (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME) { return EINVAL; }
+	*seconds = 0; *nanoseconds = 10000000;
+	return 0;
+}
+
+int sys_setitimer(int which, const struct itimerval *value, struct itimerval *old)
+{
+	struct UNIX_ITIMER64 input = {}, output;
+	if (which != ITIMER_REAL) { return EINVAL; }
+	if (value) {
+		if (value->it_value.tv_usec < 0 || value->it_value.tv_usec >= 1000000 ||
+			value->it_interval.tv_usec < 0 || value->it_interval.tv_usec >= 1000000) {
+			return EINVAL;
+		}
+		input = {{value->it_interval.tv_sec, value->it_interval.tv_usec * 1000},
+			{value->it_value.tv_sec, value->it_value.tv_usec * 1000}};
+	}
+	int error = unix64_result_errno(call(UNIX64_SYS_ITIMER,
+		value ? (uintptr_t) &input : 0, (uintptr_t) &output));
+	if (!error && old) {
+		*old = {{output.interval.seconds, output.interval.nanoseconds / 1000},
+			{output.value.seconds, output.value.nanoseconds / 1000}};
+	}
+	return error;
+}
+
+int sys_getitimer(int which, struct itimerval *value)
+{
+	return sys_setitimer(which, nullptr, value);
 }
 
 /* Milliseconds for the kernel, rounded up; -1, no limit, also for huge times. */
@@ -162,7 +360,7 @@ int sys_sleep(time_t *seconds, long *nanoseconds)
 	int error = poll_time64(*seconds, *nanoseconds, &limit);
 	if (error) { return error; }
 	(void) call(UNIX64_SYS_CLOCK_GET, (uintptr_t) &start);
-	error = unix64_result_errno(call(UNIX64_SYS_POLL, 0, 0, limit));
+	error = unix64_result_errno(wait_call(UNIX64_SYS_POLL, 0, 0, limit));
 	(void) call(UNIX64_SYS_CLOCK_GET, (uintptr_t) &now);
 	/* What a handler left of it. */
 	*seconds -= now.seconds - start.seconds;
@@ -179,7 +377,7 @@ static_assert(sizeof(struct pollfd) == sizeof(struct UNIX_POLL64) &&
 
 int sys_poll(struct pollfd *files, nfds_t count, int timeout, int *events)
 {
-	int64_t result = call(UNIX64_SYS_POLL, (uintptr_t) files, count, (int64_t) timeout);
+	int64_t result = wait_call(UNIX64_SYS_POLL, (uintptr_t) files, count, (int64_t) timeout);
 	int error = unix64_result_errno(result);
 	if (!error) { *events = (int) result; }
 	return error;
@@ -210,7 +408,7 @@ int sys_pselect(int count, fd_set *read_set, fd_set *write_set, fd_set *except_s
 		files[used++] = {.fd = fd, .events = wanted, .revents = 0};
 	}
 	if (mask) { wire = signal_set64(mask); }
-	int error = unix64_result_errno(call(UNIX64_SYS_POLL, (uintptr_t) files, used, limit,
+	int error = unix64_result_errno(wait_call(UNIX64_SYS_POLL, (uintptr_t) files, used, limit,
 		mask ? (uintptr_t) &wire : 0));
 	if (error) { return error; }
 	for (nfds_t i = 0; i < used; i++) {
@@ -227,14 +425,27 @@ int sys_pselect(int count, fd_set *read_set, fd_set *write_set, fd_set *except_s
 	return 0;
 }
 
-/* 6.3.1's PthreadSignalInstaller explicitly accepts ENOSYS to opt out of
- * cancellation. Do not accept a handler without a delivery/return protocol.
- */
+/* `context` is what cancel_handler64() passed on. */
+int sys_before_cancellable_syscall(ucontext_t *context)
+{
+	uintptr_t interrupted = *(uintptr_t *) context;
+
+	return interrupted >= (uintptr_t) mowkow_cancel_begin64 &&
+		interrupted < (uintptr_t) mowkow_cancel_end64 &&
+		tcb_cancel_due(__atomic_load_n(&get_current_tcb()->cancelBits, __ATOMIC_RELAXED));
+}
+
 int sys_sigaction(int number, const struct sigaction *action, struct sigaction *old)
 {
 	struct UNIX_SIGACTION64 wire = {}, previous;
 
-	if (number == SIGCANCEL) { return ENOSYS; }
+	/* Only mlibc's PthreadSignalInstaller, before main. */
+	if (number == SIGCANCEL) {
+		if (!action || cancel_action64) { return EINVAL; }
+		cancel_action64 = action->sa_sigaction;
+		return unix64_result_errno(call(UNIX64_SYS_SIGNAL_SET, (uintptr_t) cancel_handler64,
+			(uintptr_t) mowkow_signal_restorer64));
+	}
 	if (action) {
 		/* NOTE: no siginfo or alternate stack until B1. */
 		if (action->sa_flags & ~SA_ALL64) { return ENOTSUP; }
@@ -277,12 +488,13 @@ int sys_sigpending(sigset_t *set)
 
 int sys_sigsuspend(const sigset_t *set)
 {
-	return unix64_result_errno(call(UNIX64_SYS_SIGSUSPEND, signal_set64(set)));
+	return unix64_result_errno(wait_call(UNIX64_SYS_SIGSUSPEND, signal_set64(set)));
 }
 
 int sys_pause()
 {
-	return unix64_result_errno(call(UNIX64_SYS_SIGSUSPEND, call(UNIX64_SYS_SIGMASK, SIG_BLOCK, 0)));
+	return unix64_result_errno(wait_call(UNIX64_SYS_SIGSUSPEND,
+		call(UNIX64_SYS_SIGMASK, SIG_BLOCK, 0)));
 }
 
 int sys_kill(int pid, int number)
@@ -320,8 +532,8 @@ int sys_setsid(pid_t *sid) { return identity64(call(UNIX64_SYS_SETSID), sid); }
  */
 int sys_open(const char *path, int flags, mode_t, int *fd)
 {
-	/* Opening never takes a terminal, so O_NOCTTY has nothing to add. */
-	flags &= ~O_NOCTTY;
+	/* Opening never takes a terminal, and there are no symbolic links. */
+	flags &= ~(O_NOCTTY | O_NOFOLLOW);
 	if (flags & ~(O_CLOEXEC | O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND)) {
 		return ENOTSUP;
 	}
@@ -334,7 +546,7 @@ int sys_open(const char *path, int flags, mode_t, int *fd)
 		((flags & O_TRUNC) ? UNIX64_OPEN_TRUNC : 0) |
 		((flags & O_APPEND) ? UNIX64_OPEN_APPEND : 0) |
 		((flags & O_EXCL) ? UNIX64_OPEN_EXCL : 0);
-	int64_t result = call(UNIX64_SYS_OPEN, (uintptr_t) path, wire);
+	int64_t result = wait_call(UNIX64_SYS_OPEN, (uintptr_t) path, wire);
 	int error = unix64_result_errno(result);
 	if (!error) { *fd = (int) result; }
 	return error;
@@ -459,7 +671,7 @@ int sys_stat(fsfd_target target, int fd, const char *path, int flags, struct sta
 	return 0;
 }
 
-int sys_close(int fd) { return unix64_result_errno(call(UNIX64_SYS_CLOSE, fd)); }
+int sys_close(int fd) { return unix64_result_errno(wait_call(UNIX64_SYS_CLOSE, fd)); }
 int sys_isatty(int fd) { return unix64_result_errno(call(UNIX64_SYS_ISATTY, fd)); }
 
 int sys_ptsname(int fd, char *buffer, size_t size)
@@ -526,7 +738,10 @@ int sys_tcsetattr(int fd, int when, const struct termios *attributes)
 
 int sys_tcflush(int fd, int queue) { return tty_control64(fd, UNIX64_TTY_FLUSH, queue); }
 int sys_tcflow(int fd, int action) { return tty_control64(fd, UNIX64_TTY_FLOW, action); }
-int sys_tcdrain(int fd) { return tty_control64(fd, UNIX64_TTY_DRAIN, 0); }
+int sys_tcdrain(int fd)
+{
+	return unix64_result_errno(wait_call(UNIX64_SYS_TTY_CONTROL, fd, UNIX64_TTY_DRAIN));
+}
 
 int sys_ioctl(int fd, unsigned long request, void *argument, int *result)
 {
@@ -553,7 +768,7 @@ int sys_ioctl(int fd, unsigned long request, void *argument, int *result)
 
 int sys_read(int fd, void *buffer, size_t size, ssize_t *count)
 {
-	int64_t result = call(UNIX64_SYS_READ, fd, (uintptr_t) buffer, size);
+	int64_t result = wait_call(UNIX64_SYS_READ, fd, (uintptr_t) buffer, size);
 	int error = unix64_result_errno(result);
 	if (!error) { *count = result; }
 	return error;
@@ -561,7 +776,7 @@ int sys_read(int fd, void *buffer, size_t size, ssize_t *count)
 
 int sys_write(int fd, const void *buffer, size_t size, ssize_t *count)
 {
-	int64_t result = call(UNIX64_SYS_WRITE, fd, (uintptr_t) buffer, size);
+	int64_t result = wait_call(UNIX64_SYS_WRITE, fd, (uintptr_t) buffer, size);
 	int error = unix64_result_errno(result);
 	if (!error) { *count = result; }
 	return error;
@@ -569,7 +784,7 @@ int sys_write(int fd, const void *buffer, size_t size, ssize_t *count)
 
 int sys_pread(int fd, void *buffer, size_t size, off_t offset, ssize_t *count)
 {
-	int64_t result = call(UNIX64_SYS_PREAD, fd, (uintptr_t) buffer, size, offset);
+	int64_t result = wait_call(UNIX64_SYS_PREAD, fd, (uintptr_t) buffer, size, offset);
 	int error = unix64_result_errno(result);
 	if (!error) { *count = result; }
 	return error;
@@ -577,7 +792,7 @@ int sys_pread(int fd, void *buffer, size_t size, off_t offset, ssize_t *count)
 
 int sys_pwrite(int fd, const void *buffer, size_t size, off_t offset, ssize_t *count)
 {
-	int64_t result = call(UNIX64_SYS_PWRITE, fd, (uintptr_t) buffer, size, offset);
+	int64_t result = wait_call(UNIX64_SYS_PWRITE, fd, (uintptr_t) buffer, size, offset);
 	int error = unix64_result_errno(result);
 	if (!error) { *count = result; }
 	return error;
@@ -655,7 +870,7 @@ int sys_link(const char *old_path, const char *new_path)
 		(uintptr_t) new_path));
 }
 
-int sys_fsync(int fd) { return unix64_result_errno(call(UNIX64_SYS_FSYNC, fd)); }
+int sys_fsync(int fd) { return unix64_result_errno(wait_call(UNIX64_SYS_FSYNC, fd)); }
 /* FAT metadata is tiny; data-only sync would save nothing. */
 int sys_fdatasync(int fd) { return sys_fsync(fd); }
 /* POSIX sync() has no error channel; dirty data stays cached on failure. */
@@ -666,6 +881,10 @@ int sys_fork(pid_t *child)
 	int64_t result = call(UNIX64_SYS_FORK);
 	int error = unix64_result_errno(result);
 	if (!error) { *child = (pid_t) result; }
+	if (!error && result == 0) {
+		forked_tid64 = get_current_tcb()->tid;
+		forked_kernel_tid64 = sys_futex_tid();
+	}
 	return error;
 }
 
@@ -673,7 +892,7 @@ int sys_waitpid(pid_t pid, int *status, int flags, struct rusage *usage, pid_t *
 {
 	if (usage) { return ENOTSUP; }
 	if (flags & ~(WNOHANG | WUNTRACED | WCONTINUED)) { return EINVAL; }
-	int64_t result = call(UNIX64_SYS_WAITPID, (int64_t) pid, (uintptr_t) status,
+	int64_t result = wait_call(UNIX64_SYS_WAITPID, (int64_t) pid, (uintptr_t) status,
 		((flags & WNOHANG) ? UNIX64_WAIT_NOHANG : 0) |
 		((flags & WUNTRACED) ? UNIX64_WAIT_UNTRACED : 0) |
 		((flags & WCONTINUED) ? UNIX64_WAIT_CONTINUED : 0));

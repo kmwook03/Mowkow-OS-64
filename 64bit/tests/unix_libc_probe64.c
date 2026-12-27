@@ -7,6 +7,7 @@
 #include <pty.h>
 #include <signal.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/select.h>
 #include <time.h>
 #include <termios.h>
@@ -15,8 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -236,6 +237,110 @@ static int64_t elapsed64(const struct timespec *start)
 	return (now.tv_sec - start->tv_sec) * 1000 + (now.tv_nsec - start->tv_nsec) / 1000000;
 }
 
+static void clocks64(void)
+{
+	const struct itimerval often = {{0, 20000}, {0, 50000}}, off = {{0, 0}, {0, 0}};
+	struct sigaction action = {.sa_handler = catch64};
+	struct timespec resolution, start;
+	struct timeval now;
+	struct itimerval left;
+	int status;
+	pid_t child;
+
+	/* The host compares this with its own clock. */
+	REQUIRE(gettimeofday(&now, NULL) == 0 && labs(time(NULL) - now.tv_sec) <= 1);
+	printf("libc %d: TIME %ld\n", identifier, (long) now.tv_sec);
+	REQUIRE(clock_getres(CLOCK_REALTIME, &resolution) == 0 && resolution.tv_nsec == 10000000);
+	REQUIRE(sigemptyset(&action.sa_mask) == 0 && sigaction(SIGALRM, &action, NULL) == 0);
+	REQUIRE(clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+	REQUIRE(alarm(5) == 0 && alarm(1) == 5);
+	caught64 = 0;
+	/* The other window may have run between the two calls. */
+	status = (int) sleep(3);
+	REQUIRE((status == 1 || status == 2) && caught64 == SIGALRM && elapsed64(&start) >= 1000);
+	REQUIRE(alarm(0) == 0);
+	REQUIRE(clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+	REQUIRE(setitimer(ITIMER_REAL, &often, NULL) == 0);
+	for (int i = 0; i < 4; i++) { REQUIRE(pause() == -1 && errno == EINTR); }
+	REQUIRE(elapsed64(&start) >= 110 && getitimer(ITIMER_REAL, &left) == 0);
+	REQUIRE(left.it_interval.tv_usec == 20000 && left.it_value.tv_usec > 0);
+	child = fork();
+	if (child == 0) { _exit(getitimer(ITIMER_REAL, &left) != 0 || left.it_value.tv_usec != 0); }
+	REQUIRE(setitimer(ITIMER_REAL, &off, NULL) == 0);
+	REQUIRE(waitpid(child, &status, 0) == child && status == 0);
+	REQUIRE(setitimer(ITIMER_VIRTUAL, &off, NULL) == -1 && errno == EINVAL);
+	child = fork();
+	if (child == 0) {
+		REQUIRE(signal(SIGALRM, SIG_DFL) != SIG_ERR);
+		(void) alarm(1);
+		for (;;) { (void) pause(); }
+	}
+	REQUIRE(waitpid(child, &status, 0) == child && WTERMSIG(status) == SIGALRM);
+}
+
+#define SHARED_RW64(fd, offset) \
+	mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset)
+
+/* Shared memory between processes, without a name and then without a
+ * descriptor; and a file through its mappings and calls at once.
+ */
+static void maps64(void)
+{
+	char name[32], byte = 0;
+	int fd, status;
+
+	REQUIRE(snprintf(name, sizeof(name), "/probe-%d", getpid()) > 0);
+	fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+	REQUIRE(fd >= 0 && fcntl(fd, F_GETFD) == FD_CLOEXEC);
+	REQUIRE(shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600) == -1 && errno == EEXIST);
+	REQUIRE(SHARED_RW64(fd, 0) == MAP_FAILED && errno == ENXIO);
+	REQUIRE(ftruncate(fd, 8192) == 0);
+	char *shared = SHARED_RW64(fd, 4096);
+	REQUIRE(shared != MAP_FAILED && shared[0] == 0);
+	REQUIRE(shm_unlink(name) == 0 && shm_unlink(name) == -1 && errno == ENOENT);
+	REQUIRE(shm_open(name, O_RDWR, 0) == -1 && errno == ENOENT);
+	pid_t child = fork();
+	REQUIRE(child >= 0);
+	if (child == 0) {
+		while (((volatile char *) shared)[0] != 'p') { usleep(1000); }
+		shared[1] = 'c';
+		_exit(pread(fd, &byte, 1, 4096) == 1 && byte == 'p' ? 9 : 1);
+	}
+	shared[0] = 'p';
+	REQUIRE(waitpid(child, &status, 0) == child && WEXITSTATUS(status) == 9);
+	REQUIRE(shared[1] == 'c' && pwrite(fd, "w", 1, 4098) == 1 && shared[2] == 'w');
+	REQUIRE(close(fd) == 0 && shared[0] == 'p' && munmap(shared, 4096) == 0);
+
+	/* The same on tmpfs and, in the working directory, on the boot volume. */
+	for (int i = 0; i < 2; i++) {
+		REQUIRE(snprintf(name, sizeof(name), "%sMAP%d.TXT", i ? "" : "/tmp/", getpid()) > 0);
+		fd = open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+		REQUIRE(fd >= 0 && write(fd, "hello world", 11) == 11);
+		shared = SHARED_RW64(fd, 0);
+		char *copy = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+		REQUIRE(shared != MAP_FAILED && copy != MAP_FAILED && shared[11] == 0);
+		shared[0] = 'J'; copy[1] = 'x';
+		REQUIRE(pread(fd, &byte, 1, 0) == 1 && byte == 'J');
+		REQUIRE(pread(fd, &byte, 1, 1) == 1 && byte == 'e' && copy[0] == 'h');
+		REQUIRE(lseek(fd, 6, SEEK_SET) == 6 && write(fd, "W", 1) == 1 && shared[6] == 'W');
+		REQUIRE(msync(shared, 4096, MS_SYNC) == 0 && msync(shared, 4096, 0) == -1);
+		REQUIRE(errno == EINVAL && msync(shared, 1 << 20, MS_ASYNC) == -1 && errno == ENOMEM);
+		int other = open(name, O_WRONLY | O_TRUNC);
+		REQUIRE(other >= 0 && shared[0] == 0 && close(other) == 0);
+		REQUIRE(ftruncate(fd, 5) == 0);
+		shared[4] = '!'; shared[5] = '?';
+		REQUIRE(close(fd) == 0 && munmap(shared, 4096) == 0 && munmap(copy, 4096) == 0);
+		fd = open(name, O_RDONLY);
+		char text[8] = {0};
+		REQUIRE(fd >= 0 && read(fd, text, 8) == 5 && memcmp(text, "\0\0\0\0!", 5) == 0);
+		REQUIRE(SHARED_RW64(fd, 0) == MAP_FAILED && errno == EACCES);
+		copy = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+		REQUIRE(copy != MAP_FAILED && copy[4] == '!');
+		REQUIRE(mprotect(copy, 4096, PROT_READ | PROT_WRITE) == -1 && errno == EACCES);
+		REQUIRE(munmap(copy, 4096) == 0 && close(fd) == 0);
+	}
+}
+
 static void waits64(void)
 {
 	const struct timespec nap = {0, 200000000};
@@ -412,7 +517,8 @@ int main(int argc, char **argv)
 		REQUIRE(read(3, buffer, 1) == 1 && buffer[0] == 'i');
 		REQUIRE(lseek(3, 1, SEEK_SET) == 1);
 		REQUIRE(read(4, buffer, 1) == -1 && errno == EBADF);
-		REQUIRE(unix64_syscall6(UNIX64_SYS_SIGNAL_RAISE, 0, 0, 0, 0, 0, 0) == -EINVAL);
+		/* Libc's own handler, which has nothing to cancel. */
+		REQUIRE(unix64_syscall6(UNIX64_SYS_SIGNAL_RAISE, 0, 0, 0, 0, 0, 0) == 0);
 		_exit(43);
 	}
 	REQUIRE(argc == 3 && constructor_ran);
@@ -462,8 +568,6 @@ int main(int argc, char **argv)
 	errno = 0;
 	REQUIRE(open("absent", O_RDONLY) == -1 && errno == ENOENT);
 	REQUIRE(write(-1, "x", 1) == -1 && errno == EBADF);
-	REQUIRE(mmap(NULL, 4096, PROT_READ | PROT_WRITE,
-		MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED && errno == ENOSYS);
 	fd = open("libc.txt", O_RDONLY | O_CLOEXEC);
 	REQUIRE(fd >= 3);
 	REQUIRE(read(fd, buffer, sizeof(buffer)) == 11 && memcmp(buffer, "libc-input\n", 11) == 0);
@@ -675,7 +779,7 @@ int main(int argc, char **argv)
 	REQUIRE(link(temporary, name) == 0 && link(target, "/x") == -1 && errno == EPERM);
 	REQUIRE(link(temporary, "/tmp/x") == -1 && errno == EXDEV);
 	REQUIRE(rename(temporary, "/boot/x") == -1 && errno == EXDEV);
-	REQUIRE(unlink("/tmp/x") == -1 && errno == ENOTSUP);
+	REQUIRE(unlink("/tmp/x") == -1 && errno == ENOENT);
 	REQUIRE(snprintf(name, sizeof(name), "%s/gone", target) > 0);
 	fd = open(name, O_RDWR | O_CREAT | O_EXCL, 0644);
 	REQUIRE(fd >= 0 && write(fd, "gone", 4) == 4 && unlink(name) == 0);
@@ -715,6 +819,8 @@ int main(int argc, char **argv)
 	posix_signals64();
 	terminal64();
 	pseudo64();
+	clocks64();
+	maps64();
 	waits64();
 	fork_probe64();
 	REQUIRE(atexit(finished) == 0);

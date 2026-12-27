@@ -1,5 +1,6 @@
 #include <arch/platform64.h>
 #include <console64.h>
+#include <file_map64.h>
 #include <kstring64.h>
 #include <pipe64.h>
 #include <process_file64.h>
@@ -60,6 +61,49 @@ static struct UNIX_FILE64 *allocate_file64(unsigned int access)
 	return NULL;
 }
 
+/* Caller holds irq-save through reference acquisition and FD publication. */
+static int retain_file64(struct PROCESS64_FILE *file, struct UNIX_FILE64 **result)
+{
+	struct UNIX_FILE64 *shared = file->shared;
+
+	if (shared == NULL) { return -9; }
+	if (shared->references == ~0U) { return -75; }
+	shared->references++;
+	*result = shared;
+	return 0;
+}
+
+/* Caller holds irq-save. MAX_FILES when the table is full. */
+static int free_slot64(const struct PROCESS64 *process, int first)
+{
+	while (first < PROCESS64_MAX_FILES &&
+		(process->files[first].used || process->files[first].reserved)) { first++; }
+	return first;
+}
+
+int process_file_hold64(struct PROCESS64 *process, uint64_t fd, struct PROCESS64_FILE *held)
+{
+	uint64_t irq = platform_irq_save64();
+	int status = -9;
+
+	if (fd < PROCESS64_MAX_FILES && process->files[fd].used) {
+		status = retain_file64(&process->files[fd], &held->shared);
+		if (status == 0) { *held = process->files[fd]; }
+	}
+	platform_irq_restore64(irq);
+	return status;
+}
+
+struct VFS_NODE64 *process_file_cwd64(struct PROCESS64 *process)
+{
+	uint64_t irq = platform_irq_save64();
+	struct VFS_NODE64 *cwd = process->cwd;
+
+	if (cwd != NULL) { vfs_node_get64(cwd); }
+	platform_irq_restore64(irq);
+	return cwd;
+}
+
 static int open_file64(struct PROCESS64 *process, const char *name,
 	unsigned int flags, unsigned int access, int cloexec, int first, int *newfd,
 	int (*open_backend)(struct VFS_NODE64 *, struct UNIX_FILE64 *, const char *,
@@ -68,34 +112,44 @@ static int open_file64(struct PROCESS64 *process, const char *name,
 	if (process == NULL || name == NULL || newfd == NULL ||
 		(cloexec != 0 && cloexec != 1)) { return -22; }
 	uint64_t irq = platform_irq_save64();
-	int fd;
+	struct VFS_NODE64 *cwd;
+	int fd = free_slot64(process, first);
 
-	for (fd = first; fd < PROCESS64_MAX_FILES; fd++) {
-		if (!process->files[fd].used) { break; }
-	}
 	if (fd == PROCESS64_MAX_FILES) {
 		platform_irq_restore64(irq);
 		return -24;
 	}
 	struct PROCESS64_FILE prepared = {.cloexec = cloexec, .shared = allocate_file64(access)};
 
+	process->files[fd].reserved = prepared.shared != NULL;
 	platform_irq_restore64(irq);
 	if (prepared.shared == NULL) { return -23; }
-	/* One execution flow owns the table. Keep the FD unpublished until the
-	 * sleeping backend succeeds; no allocation may fail after file mutation.
+	/* Keep the FD unpublished until the sleeping backend succeeds; no
+	 * allocation may fail after file mutation.
 	 */
-	int status = open_backend(process->cwd, prepared.shared, name, flags);
+	cwd = process_file_cwd64(process);
+	/* Mappings of the file lose what truncation cuts in the same step. */
+	int truncate = flags & FILE_TRUNCATE64;
+	int status = truncate ? file_map_lock64() : 0;
 
-	if (status != 0) {
-		process_file_close64(&prepared);
-		return status;
+	if (status == 0) {
+		status = open_backend(cwd, prepared.shared, name, flags);
+		if (truncate && status == 0 && file_map_regular64(prepared.shared)) {
+			struct FILE_MAP64 *map;
+
+			status = file_map_find64(prepared.shared, &map);
+			file_map_resize64(map, 0);
+		}
+		if (truncate) { file_map_unlock64(); }
 	}
-	prepared.used = 1;
+	if (cwd != NULL) { vfs_node_put64(cwd); }
+	if (status != 0) { process_file_close64(&prepared); }
+	prepared.used = status == 0;
 	irq = platform_irq_save64();
 	process->files[fd] = prepared;
-	*newfd = fd;
+	if (status == 0) { *newfd = fd; }
 	platform_irq_restore64(irq);
-	return 0;
+	return status;
 }
 
 static int open_checked64(struct PROCESS64 *process, const char *name,
@@ -138,13 +192,50 @@ int process_file_open_private64(struct PROCESS64 *process, struct UNIX_FILE64 *f
 		.references = 1, .ops = &fat_ops64,
 		.flags = flags & FILE_WRITING64 ? PROCESS_FILE_WRITE64 : PROCESS_FILE_READ64,
 	};
-	return vfs_open_path64(process->cwd, file, path, flags);
+	struct VFS_NODE64 *cwd = process_file_cwd64(process);
+	int status = vfs_open_path64(cwd, file, path, flags);
+
+	if (cwd != NULL) { vfs_node_put64(cwd); }
+	return status;
 }
 
 void process_file_close_private64(struct UNIX_FILE64 *file)
 {
 	if (file->node != NULL) { vfs_node_put64(file->node); }
 	file->node = NULL;
+}
+
+/* Regular files take the lock of the mappings around each operation. */
+static int map_lock64(struct UNIX_FILE64 *file, struct FILE_MAP64 **map)
+{
+	int status;
+
+	*map = NULL;
+	if (!file_map_regular64(file)) { return 0; }
+	status = file_map_lock64();
+	if (status != 0) { return status; }
+	status = file_map_find64(file, map);
+	if (status != 0) { file_map_unlock64(); }
+	return status;
+}
+
+static void map_unlock64(const struct UNIX_FILE64 *file)
+{
+	if (file_map_regular64(file)) { file_map_unlock64(); }
+}
+
+static int resize64(struct UNIX_FILE64 *file, int64_t size)
+{
+	struct FILE_MAP64 *map;
+	int status;
+
+	if (file->ops == NULL || file->ops->truncate == NULL) { return -22; }
+	status = map_lock64(file, &map);
+	if (status != 0) { return status; }
+	status = file->ops->truncate(file, size);
+	if (status == 0) { file_map_resize64(map, (uint64_t) size); }
+	map_unlock64(file);
+	return status;
 }
 
 int process_file_truncate_path64(struct PROCESS64 *process, const char *path,
@@ -154,7 +245,7 @@ int process_file_truncate_path64(struct PROCESS64 *process, const char *path,
 	int status = process_file_open_private64(process, &file, path, FILE_WRITING64);
 
 	if (status != 0) { return status; }
-	status = file.ops->truncate != NULL ? file.ops->truncate(&file, size) : -22;
+	status = resize64(&file, size);
 	process_file_close_private64(&file);
 	return status;
 }
@@ -180,18 +271,6 @@ int process_file_open_legacy64(struct PROCESS64 *process, const char *name,
 	if (flags & ~(unsigned int) (FILE_CREATE64 | FILE_TRUNCATE64)) { return -22; }
 	return open_file64(process, name, flags,
 		PROCESS_FILE_READ64 | PROCESS_FILE_WRITE64, 0, 3, newfd, legacy_open_backend64);
-}
-
-/* Caller holds irq-save through reference acquisition and FD publication. */
-static int retain_file64(struct PROCESS64_FILE *file, struct UNIX_FILE64 **result)
-{
-	struct UNIX_FILE64 *shared = file->shared;
-
-	if (shared == NULL) { return -9; }
-	if (shared->references == ~0U) { return -75; }
-	shared->references++;
-	*result = shared;
-	return 0;
 }
 
 static int duplicate_file64(struct PROCESS64_FILE *source,
@@ -220,13 +299,11 @@ int process_file_dup64(struct PROCESS64 *process, int oldfd, int minimum,
 	if (oldfd < 0 || oldfd >= PROCESS64_MAX_FILES || !process->files[oldfd].used) {
 		goto out;
 	}
-	status = -24;
-	for (int fd = minimum; fd < PROCESS64_MAX_FILES; fd++) {
-		if (process->files[fd].used) { continue; }
-		status = duplicate_file64(&process->files[oldfd], &process->files[fd], cloexec);
-		if (status == 0) { *newfd = fd; }
-		break;
-	}
+	int fd = free_slot64(process, minimum);
+
+	status = fd == PROCESS64_MAX_FILES ? -24 :
+		duplicate_file64(&process->files[oldfd], &process->files[fd], cloexec);
+	if (status == 0) { *newfd = fd; }
 out:
 	platform_irq_restore64(irq);
 	return status;
@@ -241,7 +318,7 @@ int process_file_dup264(struct PROCESS64 *process, int oldfd, int newfd)
 	int status = -9;
 
 	if (process->files[oldfd].used) {
-		status = oldfd == newfd ? 0 :
+		status = oldfd == newfd ? 0 : process->files[newfd].reserved ? -16 :
 			duplicate_file64(&process->files[oldfd], &process->files[newfd], 0);
 	}
 	platform_irq_restore64(irq);
@@ -253,12 +330,11 @@ int process_file_pipe64(struct PROCESS64 *process, unsigned int flags, int cloex
 {
 	struct UNIX_FILE64 *ends[2];
 	uint64_t irq = platform_irq_save64();
-	int slots[2], found = 0, status = -23;
+	int slots[2], status = -23;
 
-	for (int fd = 0; fd < PROCESS64_MAX_FILES && found < 2; fd++) {
-		if (!process->files[fd].used) { slots[found++] = fd; }
-	}
-	if (found < 2) {
+	slots[0] = free_slot64(process, 0);
+	slots[1] = free_slot64(process, slots[0] + 1);
+	if (slots[1] >= PROCESS64_MAX_FILES) {
 		platform_irq_restore64(irq);
 		return -24;
 	}
@@ -339,13 +415,11 @@ int process_file_set_status64(struct PROCESS64 *process, int fd, unsigned int fl
 
 int process_file_inherit64(struct PROCESS64 *parent, struct PROCESS64 *child)
 {
-	uint64_t irq;
+	uint64_t irq = platform_irq_save64();
 	int status = 0;
 
-	if (parent->cwd != NULL) { vfs_node_get64(parent->cwd); }
-	child->cwd = parent->cwd;
+	child->cwd = process_file_cwd64(parent);
 	memcpy(child->cwd_path, parent->cwd_path, sizeof(child->cwd_path));
-	irq = platform_irq_save64();
 
 	for (size_t i = 0; i < PROCESS64_MAX_FILES; i++) {
 		if (!parent->files[i].used) { continue; }
@@ -579,6 +653,31 @@ static void process_file_unlock64(struct PROCESS64_FILE *file)
 	}
 }
 
+/* At `offset`, else at the cursor. Mappings of the file take part. */
+static int64_t transfer64(struct UNIX_FILE64 *file, void *input, const void *output,
+	size_t size, const int64_t *offset)
+{
+	struct FILE_MAP64 *map;
+	int64_t result = map_lock64(file, &map), start;
+
+	if (result != 0) { return result; }
+	if (offset != NULL) {
+		result = input != NULL ? file->ops->read_at(file, input, size, *offset) :
+			file->ops->write_at(file, output, size, *offset);
+	} else {
+		result = input != NULL ? file->ops->read(file, input, size) :
+			file->ops->write(file, output, size);
+	}
+	if (map != NULL && result > 0) {
+		start = offset != NULL ? *offset : file->ops->seek(file, 0, 1) - result;
+		if (start < 0) { result = -5; }
+		else if (input != NULL) { file_map_read64(map, input, (size_t) result, (uint64_t) start); }
+		else { file_map_write64(map, output, (size_t) result, (uint64_t) start); }
+	}
+	map_unlock64(file);
+	return result;
+}
+
 int64_t process_file_read64(struct PROCESS64_FILE *file, void *buffer, size_t size)
 {
 	if (file == NULL) { return -9; }
@@ -587,8 +686,7 @@ int64_t process_file_read64(struct PROCESS64_FILE *file, void *buffer, size_t si
 
 	if (status != 0) { return status; }
 	struct UNIX_FILE64 *shared = file->shared;
-	int64_t result = can_access64(shared, 0) ?
-		shared->ops->read(shared, buffer, size) : -9;
+	int64_t result = can_access64(shared, 0) ? transfer64(shared, buffer, NULL, size, NULL) : -9;
 
 	process_file_unlock64(file);
 	return result;
@@ -608,7 +706,7 @@ int64_t process_file_write64(struct PROCESS64_FILE *file, const void *buffer,
 	if (result == 0 && (shared->flags & PROCESS_FILE_APPEND64) && seekable64(shared)) {
 		result = shared->ops->seek(shared, 0, 2);
 	}
-	if (result >= 0) { result = shared->ops->write(shared, buffer, size); }
+	if (result >= 0) { result = transfer64(shared, NULL, buffer, size, NULL); }
 
 	process_file_unlock64(file);
 	return result;
@@ -652,8 +750,7 @@ int process_file_truncate64(struct PROCESS64_FILE *file, int64_t size)
 	if (status != 0) { return status; }
 	struct UNIX_FILE64 *shared = file->shared;
 
-	status = !(shared->flags & PROCESS_FILE_WRITE64) ? -9 :
-		shared->ops && shared->ops->truncate ? shared->ops->truncate(shared, size) : -22;
+	status = !(shared->flags & PROCESS_FILE_WRITE64) ? -9 : resize64(shared, size);
 	process_file_unlock64(file);
 	return status;
 }
@@ -665,7 +762,14 @@ int process_file_sync64(struct PROCESS64_FILE *file)
 	if (status != 0) { return status; }
 	struct UNIX_FILE64 *shared = file->shared;
 
-	status = shared->ops && shared->ops->sync ? shared->ops->sync(shared) : -22;
+	struct FILE_MAP64 *map;
+
+	status = shared->ops && shared->ops->sync ? map_lock64(shared, &map) : -22;
+	if (status == 0) {
+		status = file_map_sync64(map);
+		if (status == 0) { status = shared->ops->sync(shared); }
+		map_unlock64(shared);
+	}
 	process_file_unlock64(file);
 	return status;
 }
@@ -691,8 +795,7 @@ static int64_t positional64(struct PROCESS64_FILE *file, void *read_buffer,
 	} else if (writing ? shared->ops->write_at == NULL : shared->ops->read_at == NULL) {
 		result = -29;
 	} else {
-		result = writing ? shared->ops->write_at(shared, write_buffer, size, offset) :
-			shared->ops->read_at(shared, read_buffer, size, offset);
+		result = transfer64(shared, read_buffer, write_buffer, size, &offset);
 	}
 	process_file_unlock64(file);
 	return result;

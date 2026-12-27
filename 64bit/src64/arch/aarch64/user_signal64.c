@@ -8,16 +8,26 @@ int platform_user_signal_enter64(struct USER_CONTEXT64 *context, void *native, v
 	unsigned int number, uintptr_t handler, uintptr_t restorer, uintptr_t *return_sp, int zero_result)
 {
 	struct ARCH64_EXCEPTION_FRAME *frame = native;
-	uintptr_t stack;
+	uintptr_t stack, interrupted = frame->elr;
 
 	if ((frame->spsr & 15) != 0 || frame->sp_el0 < 16) { return -14; }
 	stack = (frame->sp_el0 - 16) & ~(uintptr_t) 15;
 	if (!process64_user_write_valid((void *) stack, 16)) { return -14; }
 	platform_user_capture64(context, frame, fp, zero_result);
 	frame->elr = handler; frame->sp_el0 = stack; frame->x[0] = number;
-	frame->x[1] = frame->x[2] = 0; frame->x[30] = restorer;
+	frame->x[1] = interrupted; frame->x[2] = 0; frame->x[30] = restorer;
 	*return_sp = stack;
 	return 0;
+}
+
+void platform_user_start64(struct USER_CONTEXT64 *context, uintptr_t entry,
+	uintptr_t stack, uintptr_t tls, uintptr_t argument)
+{
+	struct ARCH64_EXCEPTION_FRAME *frame = (struct ARCH64_EXCEPTION_FRAME *) context->frame;
+
+	frame->elr = entry; frame->sp_el0 = stack; frame->x[0] = argument;
+	frame->x[29] = frame->x[30] = 0;
+	context->tls = tls;
 }
 
 int platform_user_signal_restore64(const struct USER_CONTEXT64 *context,
