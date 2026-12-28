@@ -1,41 +1,92 @@
-# Mowkow mlibc adapter
+# Mowkow OS용 정적 mlibc 6.3.1
 
-고정 mlibc 6.3.1의 Mowkow 정적 링크 adapter다. Linux sysdeps와 legacy CRT를
-사용하지 않는다. 소스 archive와 SHA256은
-[`sources.json`](sources.json)을 따른다. 각 항목의 URL에서 내려받아
-`UNIX64_ARCHIVES`에 항목 이름과 `.tar.gz`를 붙여 저장한다.
-파일 이름은 `mlibc.tar.gz`, `freestnd-c-hdrs.tar.gz`, `freestnd-cxx-hdrs.tar.gz`,
-`frigg.tar.gz`이다. 빌드 도구가 압축을 풀기 전에 해시를 검사한다.
-`0000` 패치는 `puts`가 마지막 줄바꿈 쓰기 결과를 잘못 판정하는 문제를 고친다.
+[프로젝트 소개](../../../README.md) · [공통 시스템 구조](../../../docs/architecture.md) · [BusyBox](../busybox/README.md)
 
-Meson, Ninja, Python 3.12+, `x86_64-elf-{gcc,g++,ar,strip}` 및
-`aarch64-none-elf-{gcc,g++,ar,strip}`가 PATH에 있어야 한다. 외부 도구·원본은
-저장소에 포함하지 않는다. 빌드는 오프라인이며 기존 work 디렉터리를 덮어쓰지 않는다.
+UNIX nano와 BusyBox는 이 sysroot의 mlibc를 정적으로 링크한다. 기본 이미지의
+셸, 로그인, MicroPython과 머꼬는 별도 mlibc 없이 빌드된다. `make check64`는
+두 아키텍처의 기본 SDK를 만들며 외부 소스 다운로드와 mlibc 빌드는 생략한다.
 
-```sh
-PYTHONDONTWRITEBYTECODE=1 make unix64-mlibc \
-  UNIX64_ARCHIVES=/tmp/mowkow-a1-archives \
-  UNIX64_WORK=/tmp/mowkow-mlibc-x86 UNIX64_MLIBC_ARCH=x86_64
-PYTHONDONTWRITEBYTECODE=1 make unix64-mlibc \
-  UNIX64_ARCHIVES=/tmp/mowkow-a1-archives \
-  UNIX64_WORK=/tmp/mowkow-mlibc-a64 UNIX64_MLIBC_ARCH=aarch64
-PYTHONDONTWRITEBYTECODE=1 make test64-unix-libc \
-  UNIX64_LIBC_SYSROOT=/tmp/mowkow-mlibc-x86/sysroot \
-  UNIX64_A64_LIBC_SYSROOT=/tmp/mowkow-mlibc-a64/sysroot \
-  UNIX_LIBC_LOG64=/tmp/mowkow-libc-ide.log
-PYTHONDONTWRITEBYTECODE=1 make test64-unix-libc-ahci \
-  UNIX64_LIBC_SYSROOT=/tmp/mowkow-mlibc-x86/sysroot \
-  UNIX64_A64_LIBC_SYSROOT=/tmp/mowkow-mlibc-a64/sysroot \
-  UNIX_LIBC_LOG64=/tmp/mowkow-libc-ahci.log
+## 준비물
+
+저장소 루트에서 명령을 실행한다. GNU Make, Python 3.12 이상, `patch`, Meson,
+Ninja와 크로스 툴체인이 필요하다. `make unix64-mlibc`는 `unix64-sdk`에 의존하므로
+두 대상의 GCC가 모두 필요하다. 선택한 대상의 `g++`, `ar`, `strip`도 PATH에 둔다.
+접두사는 각각 `x86_64-elf-`와 `aarch64-none-elf-`다.
+
+[고정 버전과 SHA-256 목록](sources.json)의 URL에서 네 원본을 내려받는다.
+다음은 `curl`을 사용해 새 디렉터리에 저장하는 예다. 이미 파일이 있다면
+`UNIX64_ARCHIVES`를 해당 디렉터리로 설정하고 다운로드는 건너뛴다.
+
+```bash
+export UNIX64_ARCHIVES=/tmp/mowkow-archives
+mkdir -p "$UNIX64_ARCHIVES"
+python3 - <<'PYTHON'
+import json
+import os
+import subprocess
+from pathlib import Path
+
+archives = Path(os.environ["UNIX64_ARCHIVES"])
+sources = json.loads(Path("64bit/unix64/mlibc/sources.json").read_text())
+for name, source in sources.items():
+    target = archives / f"{name}.tar.gz"
+    subprocess.run(["curl", "-fL", "-o", target, source["url"]], check=True)
+PYTHON
 ```
 
-`build.log`에는 도구 버전과 실제 command/output을 남긴다. source와 build,
-완성 sysroot는 지정한 work 아래에만 생성한다. `make check64`는 seed를 빌드하고,
-이 선택적 외부 libc 빌드를 자동 실행하지 않는다. libc probe도 disposable image에만
-설치한다. AArch64 probe는 cross-link만 검사하며 Pi 5 실행 결과를 뜻하지 않는다.
+빌드 도구는 `mlibc.tar.gz`, `freestnd-c-hdrs.tar.gz`, `freestnd-cxx-hdrs.tar.gz`,
+`frigg.tar.gz`의 SHA-256을 각각 압축을 풀기 전에 확인한다. 빌드 자체는 오프라인이다.
 
-패치는 disposable upstream copy에만 적용한다. P0의 puts 패치는 newline
-오류 판정을 고친다. `0001-bare-metal-fast-types.patch`는 `__mowkow__`에서
+## 아키텍처별 빌드
+
+필요한 대상의 명령만 실행한다. `UNIX64_WORK`는 아직 존재하지 않는 경로여야 한다.
+다시 빌드할 때는 새 경로를 지정하고 아래 sysroot 변수도 함께 바꾼다.
+
+```bash
+make unix64-mlibc UNIX64_MLIBC_ARCH=x86_64 UNIX64_WORK=/tmp/mowkow-mlibc-x86
+export UNIX64_LIBC_SYSROOT=/tmp/mowkow-mlibc-x86/sysroot
+```
+
+```bash
+make unix64-mlibc UNIX64_MLIBC_ARCH=aarch64 UNIX64_WORK=/tmp/mowkow-mlibc-a64
+export UNIX64_A64_LIBC_SYSROOT=/tmp/mowkow-mlibc-a64/sysroot
+```
+
+각 작업 디렉터리에 `source/`, `build/`, `build.log`, `sources.json`과 `sysroot/`가
+생긴다. `sysroot/usr/lib/`에서 `libc.a`, `crt1.o`, `syscall64.o`, `unix64.ld`를
+확인할 수 있다. 새 터미널에서는 사용할 대상의 `export` 명령을 다시 실행한다.
+
+## 나노 설치와 검사
+
+```bash
+make run64 UNIX64_NANO=1     # x86_64, img64/mowkow64-nano.img
+make aarch64 UNIX64_NANO=1   # Pi 5, build64/aarch64/root-nano.ext2
+```
+
+`make unix64-nano`는 x86_64 ELF를 만들고 `UNIX64_A64_LIBC_SYSROOT`도 지정했다면
+AArch64 ELF까지 만든다. 이미지에 `/bin/nano`와 `/bin/나노`를 설치하려면 위처럼
+이미지를 빌드할 때 `UNIX64_NANO=1`을 준다. 나노 원본은 `third_party/nano`에 있다.
+[BusyBox 설치 안내](../busybox/README.md)에 두 앱을 함께 넣는 방법도 있다.
+
+```bash
+make test64-unix-libc UNIX_LIBC_LOG64=/tmp/mowkow-libc-ide.log
+make test64-unix-libc-ahci UNIX_LIBC_LOG64=/tmp/mowkow-libc-ahci.log
+make test64-unix-nano
+make test64-unix-nano-ahci
+```
+
+libc 검사는 x86_64 일회용 디스크에서 초기화·TLS·fork·exec·wait, pthread,
+소켓과 DNS를 검사한다. AArch64 sysroot도 지정하면 해당 프로그램을 추가로
+교차 링크한다. 나노 검사는 선택 이미지의 로그인 셸에서 편집과 저장, 재부팅,
+동기화 오류 후 복구를 확인한다. 각 로그 경로는 `UNIX_LIBC_LOG64`와
+`UNIX_NANO_LOG64`로 지정한다. 두 libc 검사의 기본 로그 경로가 같으므로
+위와 같이 분리하면 결과가 덮어써지지 않는다. Pi 5 실기 검사는 별도다.
+
+## 패치 관리
+
+`64bit/tools/unix_mlibc64.py`는 작업 디렉터리의 원본 사본에만 패치를 적용한다.
+`0000-puts-newline-result.patch`는 `puts`의 마지막 줄바꿈 쓰기 오류 판정을 고친다.
+`0001-bare-metal-fast-types.patch`는 `__mowkow__`에서
 bare-metal GCC의 fast integer types와 libc 정의를 맞춘다.
 `0002-path-truncate.patch`는 6.3.1에서 abort하던 `truncate()`를 weak
 `sys_truncate` hook으로 연결한다. `0003-nanosleep-remaining.patch`는 EINTR 때
@@ -55,24 +106,43 @@ tmpfs에 둔다. `0008-users.patch`는 NGROUPS_MAX를 커널의 16으로 맞춘�
 `0012-directories.patch`는 디렉터리 스트림의 오류를 errno로 전하고, closedir·scandir의
 자원 누수를 고친다. readdir는 한 번에 한 항목을 읽고 EOF에서 errno를 보존한다.
 `0013-korean-diagnostics.patch`는 strerror·strsignal·gai_strerror의 진단과 알 수 없는 값의 안내를 한글로 제공한다.
-버전·패치를 임의로
-갱신하거나 최신 mlibc sysdeps 인터페이스를 이 6.3.1 포트에 섞지 않는다.
+이 패치와 `sysdeps.cpp`는 위에 고정한 mlibc 6.3.1 인터페이스를 기준으로 한다.
 
-지원 범위는 단일 실행 흐름의 startup/exit, TLS/errno, allocation, console stdio,
-ext2 `/`, FAT `/boot`, tmpfs `/tmp`, 장치 `/dev`(null·tty·console·ptmx·pts/N) 경로(`/`, `.`, `..` 해석) file 읽기·쓰기(O_CREAT·O_EXCL·O_TRUNC·O_APPEND),
-ext2의 mkdir·rmdir·unlink·rename·link·remove(`unlinkat`은 AT_FDCWD만), fork/exec(VFS 경로, 디렉터리는 EACCES)/wait, 공유 OFD offset, pipe·pipe2, stdio·FAT FD의
-fcntl(F_DUPFD·F_DUPFD_CLOEXEC·F_GETFD·F_SETFD·F_GETFL·F_SETFL)·dup·dup2, chdir·getcwd·fchdir(디렉터리는 ENOTSUP, 그 외 ENOTDIR/EBADF), FAT 파일 pread·pwrite·ftruncate·truncate·fsync·fdatasync·stat·fstat와 sync, PID, private futex와
-monotonic clock이다. syscall 실패는 positive errno와 성공 out parameter라는
-mlibc 계약으로 변환한다.
+## 지원 API와 제약
+
+### 실행과 파일
+
+`crt1.o`가 UNIX v1 ELF에 ABI 노트를 넣고 `__mlibc_entry`에 초기 스택과
+`main`을 전달한다. 이 포트는 정적 초기화와 종료, TLS와 스레드별 errno,
+fork·exec·wait, PID, private futex를 지원한다. `sysdeps.cpp`는 Mowkow 시스템 콜의
+음수 오류를 양수 errno로 바꾸고 성공한 결과를 출력 인자로 전달한다.
+
+- ext2 `/`, FAT32 `/boot`, tmpfs `/tmp`, devfs `/dev`를 통해 경로를 해석한다.
+  ext2에서는 mkdir·rmdir·unlink·rename·link·remove를 지원한다.
+  `unlinkat`의 dirfd는 AT_FDCWD만 허용한다.
+- open의 O_CREAT·O_EXCL·O_TRUNC·O_APPEND, read·write·pread·pwrite,
+  ftruncate·truncate·fsync·fdatasync·sync·stat·fstat를 제공한다.
+- 표준 입출력, 일반 파일, pipe·pipe2와 소켓은 같은 FD 표를 쓴다.
+  fork와 dup·dup2는 열린 파일의 위치를 공유한다. fcntl은 F_DUPFD,
+  F_DUPFD_CLOEXEC, F_GETFD, F_SETFD, F_GETFL, F_SETFL을 지원한다.
+- chdir·getcwd를 제공한다. fchdir는 디렉터리에 ENOTSUP, 그 밖의 경우
+  ENOTDIR 또는 EBADF를 반환한다.
+
 디렉터리는 O_RDONLY | O_DIRECTORY로 연다. opendir·fdopendir·dirfd·readdir·readdir_r·
 closedir·rewinddir·seekdir·telldir·scandir를 제공한다. 읽는 중 변경된 항목의 순서는
 보장하지 않는다. FAT는 루트만 읽는다.
+
+### 시그널과 시계
+
 sigaction·signal·sigprocmask·sigpending·sigsuspend·kill·raise와 setpgid·getpgid·
 setsid·getsid, waitpid의 WUNTRACED·WCONTINUED를 제공한다. SA_SIGINFO와
 SA_ONSTACK은 ENOTSUP이며 `longjmp`로 handler를 벗어날 수 있다.
 poll·select·pselect(최대 32개, 10 ms 단위로 올림)와 sleep·nanosleep·usleep을
 제공한다. CLOCK_REALTIME은 부팅 때 읽은 RTC(UTC) 기준이며 설정할 수 없고, Pi 5에서는
 1970년부터 센다. alarm·setitimer·getitimer는 ITIMER_REAL만 있다. 정지·재개는 남은 시간을 바꾸지 않는다. POLLPRI는 생기지 않는다.
+
+### 스레드와 메모리
+
 pthread 취소는 deferred만 있고 asynchronous는 ENOTSUP이다. 취소 지점은 read·write·pread·
 pwrite·open·close·fsync·waitpid·poll·select·sleep·sigsuspend·pause·tcdrain,
 cond·semaphore 대기, join과 testcancel이다. stdio 함수는 취소 지점이 아니다. adapter는
@@ -82,23 +152,31 @@ SIGCANCEL을 내부 signal 32로 받으며, `mowkow_cancel_syscall64`의 구간 
 detach된 스레드의 메모리는 다음 `pthread_create()`가 회수한다. robust·PI·pshared 동기화
 객체는 init이 ENOTSUP(semaphore는 ENOSYS)이다. 여러 스레드인 프로세스에서 fork한 자식은
 다른 스레드가 쥔 libc 잠금을 물려받을 수 있어 exec 전까지 async-signal-safe 함수만
-써야 한다. mmap은 익명과 일반 파일의
+써야 한다.
+
+malloc은 익명 mmap을 쓰며 프로세스의 매핑 합계 64 MiB를 넘으면 NULL과 ENOMEM이다.
+mmap은 익명과 일반 파일의
 PRIVATE·SHARED를 지원한다. 파일 끝을 넘는 페이지는 ENXIO, PRIVATE는 즉시 복사이고, SHARED는
 read·write와 일치하며 msync·fsync와 마지막 unmap·exec·종료 때 파일에 기록된다. 매핑된 뒤 커진
-부분은 기존 매핑이 모두 풀려야 매핑할 수 있다(ENOMEM). shm_open의 객체는 `/tmp/shm.이름`이다. 내부 signal 32의
-등록·전달·커널 snapshot 복귀는 raw UAPI로 검증하며 libc cancellation과 구분한다.
-stdio는 창마다 하나인 터미널의 OFD다. posix_openpt·grantpt·unlockpt·ptsname·openpty·
+부분은 기존 매핑이 모두 풀려야 매핑할 수 있다(ENOMEM). shm_open의 객체는 `/tmp/shm.이름`이다.
+
+### 터미널과 권한
+
+로그인할 때 표준 입출력은 창의 제어 터미널에 연결된다. posix_openpt·grantpt·unlockpt·ptsname·openpty·
 forkpty·login_tty로 가상 터미널을 만든다. 터미널을 열어도 세션의 제어 터미널이
 되지는 않으며 TIOCSCTTY가 필요하다(TIOCNOTTY는 세션 리더만). tcgetattr·tcsetattr·tcflush·tcflow·tcdrain,
 tcgetpgrp·tcsetpgrp·tcgetsid, TIOCGWINSZ·TIOCSWINSZ, ttyname(창은 `/dev/tty`, 가상 터미널은 `/dev/pts/N`)을
 제공한다. tcsendbreak은 upstream에서 abort한다. `dup()`·`dup2()`로 복제·리다이렉션할 수 있다. F_SETFL은 O_APPEND·O_NONBLOCK만
 바꾼다.
+
 getuid·setuid·seteuid·setreuid·setresuid와 GID 대응, getgroups·setgroups는 프로세스의 모든
 스레드에 함께 적용된다. kill은 실제·유효 UID를 대상의 실제·저장 UID와 비교한다.
 open·mkdir의 mode, umask, chmod·fchmod·fchmodat, chown·lchown·fchown·fchownat, access·faccessat을
-제공한다(dirfd는 AT_FDCWD만). FAT 파일은 모두 root의 0755이고 바꿀 수 없으며(ENOTSUP), 읽기는
-접근 시각을 바꾸지 않는다. UID나 GID가 바뀔 set-ID 프로그램의 실행은 ENOTSUP이다.
-malloc은 익명 mmap을 쓰며 프로세스의 매핑 합계 64 MiB를 넘으면 NULL과 ENOMEM이다.
+제공한다(dirfd는 AT_FDCWD만). FAT 파일은 root 소유로 모드는 기본 0755이고 읽기 전용 속성이 있으면
+쓰기 비트를 뺀다. 소유자와 모드 변경은 ENOTSUP이다. 읽기는 접근 시각을 바꾸지 않는다. UID나 GID가 바뀔 set-ID 프로그램의 실행은 ENOTSUP이다.
+
+### 소켓과 이름 조회
+
 소켓은 AF_UNIX stream과 AF_INET의 TCP·UDP다. socket·socketpair·bind·listen·accept·accept4·
 connect·shutdown·send·sendto·sendmsg·recv·recvfrom·recvmsg·getsockname·getpeername·getsockopt·
 setsockopt를 제공한다. accept·connect와 송수신은 취소 지점이다. MSG_PEEK·DONTWAIT·WAITALL·
@@ -107,4 +185,5 @@ SO_LINGER, IPv6, raw socket, 파일 없는(abstract) AF_UNIX 이름은 없다. i
 65507바이트까지 옮기며 그만큼 스택을 쓴다. getaddrinfo·getnameinfo·gethostbyname은 숫자, `/etc/hosts`, `/etc/services`,
 `/etc/resolv.conf`의 첫 서버(UDP, 2초씩 세 번, IPv4만) 순으로 찾는다. 512바이트를 넘어
 잘린 응답은 온전한 record만 쓰고 TCP로 다시 묻지 않는다. gethostbyaddr·getservent·getprotobyname 등은
-upstream에서 abort한다. `/etc/resolv.conf`는 고정 파일이며 DHCP가 고치지 않는다.
+upstream에서 abort한다. 기본 `/etc/resolv.conf`의 서버는 QEMU 사용자 네트워크의
+`10.0.2.3`이며 DHCP가 고치지 않는다. Pi 5의 IPv4 통신은 루프백으로 제한된다.

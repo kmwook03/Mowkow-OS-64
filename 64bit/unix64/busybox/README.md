@@ -1,13 +1,27 @@
-# BusyBox 1.37.0
+# BusyBox 1.37.0과 ash
 
-[공식 원본](https://busybox.net/downloads/busybox-1.37.0.tar.bz2)을
-`UNIX64_ARCHIVES`에 `busybox-1.37.0.tar.bz2`라는 이름으로 둔다.
-`prepare_busybox64.py`가 압축을 풀기 전에 SHA-256을 확인한다.
-호스트 C 컴파일러, GNU make, Python 3.12 이상이 필요하다.
+[프로젝트 소개](../../../README.md) · [mlibc 빌드](../mlibc/README.md) · [공통 시스템 구조](../../../docs/architecture.md)
 
-```sh
-make unix64-busybox-prepare UNIX64_ARCHIVES=/tmp/mowkow-archives
+`UNIX64_BUSYBOX=1`을 켜면 로그인 셸 `/bin/sh`가 ash로 바뀌고 도구 15개가
+설치된다. 한글 이름과 영어 이름 모두 ext2의 `/bin`에 있는 같은 정적 ELF의
+하드 링크다. `main.c`가 호출 이름으로 도구를 선택한다.
+
+## 원본 준비
+
+저장소 루트에서 실행한다. 호스트 C 컴파일러, GNU Make, `patch`, Python 3.12
+이상이 필요하다. [공식 원본](https://busybox.net/downloads/busybox-1.37.0.tar.bz2)을
+mlibc 압축 파일과 같은 `UNIX64_ARCHIVES` 디렉터리에 둔다.
+
+```bash
+export UNIX64_ARCHIVES=/tmp/mowkow-archives
+mkdir -p "$UNIX64_ARCHIVES"
+curl -fL -o "$UNIX64_ARCHIVES/busybox-1.37.0.tar.bz2" \
+  https://busybox.net/downloads/busybox-1.37.0.tar.bz2
+make unix64-busybox-prepare
 ```
+
+`64bit/tools/prepare_busybox64.py`가 압축을 풀기 전에 SHA-256을 확인한다.
+이미지 빌드에서도 이 준비 단계를 자동으로 실행한다.
 
 `busybox.config`는 `make allnoconfig`에서 출발해 필요한 항목을 선택하고
 `KCONFIG_NOTIMESTAMP=1 make oldconfig`로 확정한 전체 설정이다.
@@ -23,22 +37,50 @@ SELinux, PAM, utmp, lastlog, Linux reflink는 사용하지 않는다.
 
 ## 정적 링크와 실행
 
-[mlibc 빌드](../mlibc/README.md)를 마친 뒤 저장소 루트에서 실행한다.
-`UNIX64_A64_LIBC_SYSROOT`를 생략하면 x86_64만 빌드한다.
+[mlibc 빌드](../mlibc/README.md)를 마친 뒤 대상에 맞는 sysroot를 지정한다.
 
-```sh
+```bash
 export UNIX64_ARCHIVES=/tmp/mowkow-archives
 export UNIX64_LIBC_SYSROOT=/tmp/mowkow-mlibc-x86/sysroot
-export UNIX64_A64_LIBC_SYSROOT=/tmp/mowkow-mlibc-a64/sysroot
-make unix64-busybox
-make test64-busybox
-make test64-busybox-ahci
 make run64 UNIX64_BUSYBOX=1
 ```
 
-`UNIX64_BUSYBOX=1`은 별도 이미지 `img64/mowkow64-busybox.img`를 만든다.
-`UNIX64_NANO=1`도 지정하면 이름은 `mowkow64-nano-busybox.img`가 된다.
-기본 이미지와 저장 내용은 공유하지 않는다. 로그인과 함께 ash가 열린다.
+위 명령은 `img64/mowkow64-busybox.img`를 만든 뒤 IDE로 부팅한다. AHCI에서는
+`make run64-ahci UNIX64_BUSYBOX=1`을 사용한다. 아래는 Pi 5용 빌드 예다.
+
+```bash
+export UNIX64_A64_LIBC_SYSROOT=/tmp/mowkow-mlibc-a64/sysroot
+make aarch64 UNIX64_BUSYBOX=1
+```
+
+[Pi 5 설치 절차](../../../docs/platforms/raspberry-pi-5.md#sd-카드-준비와-부팅)에 따라
+`build64/aarch64-boot/`와 `build64/aarch64/root-busybox.ext2`를 사용한다.
+
+- `make unix64-busybox`는 x86_64 ELF를 빌드한다. AArch64 sysroot도 설정하면
+  양쪽 ELF를 만든다. AArch64만 링크하려면 `make unix64-busybox-aarch64`를 사용한다.
+- 이미지 빌드에 `UNIX64_NANO=1`을 함께 주면 파일 이름이
+  `mowkow64-nano-busybox.img` 또는 `root-nano-busybox.ext2`가 된다.
+  옵션 조합이 다른 이미지의 홈 디렉터리와 계정 정보는 독립적이다.
+
+## 사용 예
+
+로그인 후 다음 명령으로 한글 파일을 만들고 스크립트를 실행한다.
+
+```sh
+출력 하나 > 글
+출력 둘 >> 글
+읽기 글 | 앞줄 -n 2 | 뒷줄 -n 1
+검색 하나 글 | 치환 s/하나/한글/
+출력 'for i in 하나 둘 ; do 출력 $i ; done | 세기' > ~/시험
+셸 ~/시험
+```
+
+세 번째 줄은 `둘`, 네 번째 줄은 `한글`을 출력한다. 스크립트의 결과는
+`2 2 11`이다. `셸`·`ash`·`명령셸`·`sh`는 같은 셸을 실행한다.
+`실행`은 외부 명령 `run`, `교체`는 현재 셸을 대체하는 내장 명령 `exec`다.
+`도움말`로 내장 명령을 확인한다. 도구별 사용법은 `복사 --help`처럼 조회한다.
+
+### 파일과 스트림
 
 - `cat` 또는 `읽기`는 파일과 표준 입력(`-`)을 순서대로 출력한다.
 - `wc` 또는 `세기`는 옵션이 없을 때 전체 줄·단어·바이트 수를 한 줄에 출력한다.
@@ -52,23 +94,30 @@ make run64 UNIX64_BUSYBOX=1
 - `tail` 또는 `뒷줄`은 끝부분을 출력한다.
 - 두 명령 모두 `-n`은 줄 수, `-c`는 바이트 수를 받는다.
   예를 들어 `읽기 글 | 앞줄 -n 2 | 뒷줄 -n 1`은 두 번째 줄을 출력한다.
+- `목록`(ls), `복사`(cp), `옮기기`(mv), `검색`(grep), `치환`(sed)을 제공한다.
+  복사 시 속성 보존과 심볼릭 링크 복사, 마운트 사이 이동, `sed -i`는 지원하지 않는다.
+  장치 번호는 UAPI에 없어 0으로 표시한다.
+- `사용자정보`(id)는 현재 또는 지정한 사용자의 번호·그룹을 보여 준다.
+  `권한변경`(chmod)과 `소유자변경`(chown)은 ext2 권한과 소유자를 바꾸며
+  `-R`로 하위 항목에도 적용한다.
 
-현재 이식한 명령만 대상 ELF에 링크한다. `main.c`가 호출 이름으로 명령을 고르며
-각 이름은 ext2의 `/bin`에 둔 하드 링크다. `0001`은 mlibc 헤더와 스레드별 errno에
-맞추고 큰 개수와 복사 오류를 검사한다. `0002`는 사용자 진단을 한글로 바꾼다.
-`0003`은 기존 셸에서 쓰는 파일 인수 처리와 기본 합계 형식을 유지하고
-공용 UTF-8 디코더를 연결한다. `0004`는 폴더·링크 명령의 옵션과 오류 처리를
-조정한다. 패치 적용 순서는 `series`에 기록한다.
-BusyBox의 GPLv2 라이선스와 저작권 정보는 원본의 LICENSE와 각 소스에 있다.
+## 검증과 패치
 
-`0005`는 계정 조회와 재귀 순회의 오류를 처리한다. `id`(사용자정보)는
-현재 또는 지정한 사용자의 번호·그룹을 보여 준다. `chmod`(권한변경)와
-`chown`(소유자변경)은 실제 ext2 권한을 변경하며 `-R`로 하위 항목에도 적용한다.
+```bash
+make test64-busybox
+make test64-busybox-ahci
+make test64-login UNIX64_BUSYBOX=1 UNIX64_NANO=1
+make test64-login-ahci UNIX64_BUSYBOX=1 UNIX64_NANO=1
+```
 
-`0006`은 목록(ls), 복사(cp), 옮기기(mv), 검색(grep), 치환(sed)을 연결한다.
-속성 보존과 심볼릭 링크 복사, 마운트 사이 이동, sed -i는 지원하지 않는다.
-원본 또는 대상 파일을 지우기 전에 거부한다. 장치 번호는 UAPI에 없어 0으로 표시한다.
+처음 두 목표는 BusyBox 옵션을 자동으로 켜고 일반 이미지의 복제본에서 로그인,
+한글 명령·경로, 스크립트, 작업 제어, 파이프, 권한과 종료 상태를 확인한다.
+`BUSYBOX_LOG64`로 로그 경로를 바꿀 수 있다. 마지막 두 목표는 나노까지 설치한
+이미지의 로그인과 창 재사용, 종료 권한을 검사한다.
 
-`0007`은 /bin/sh와 ash(셸)에 같은 셸을 설치한다. 기본 프롬프트는 HOME과 그
-하위만 줄인다. 한글 내장 명령은 ash의 명령 조회 단계에서 처리한다. 스크립트는
-`셸 파일`로 실행한다. `실행`은 run, `교체`는 exec에 대응한다. 프로세스별 CPU 시간과 자원 제한은 지원하지 않는다.
+[패치 순서](series)에 따라 빌드 디렉터리의 사본에만 적용한다.
+`0001`은 mlibc 헤더와 스레드별 errno, `0002`는 한글 진단, `0003`은
+스트림 처리와 UTF-8, `0004`는 폴더와 하드 링크, `0005`는 권한 및 재귀 순회,
+`0006`은 파일 도구, `0007`은 ash와 한글 내장 명령을 다룬다. ash의 프로세스별
+CPU 시간과 자원 제한은 지원하지 않는다. BusyBox의 GPLv2 라이선스와 저작권
+정보는 원본의 LICENSE와 각 소스에 있다.
