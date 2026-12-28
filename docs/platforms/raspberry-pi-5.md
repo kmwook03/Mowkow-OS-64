@@ -4,6 +4,8 @@
 
 Raspberry Pi 5 포트는 펌웨어가 `0x80000` 주소에 직접 적재하는 AArch64 flat image를 사용합니다. 부트 파일과 ext2 루트 파티션을 따로 만듭니다.
 두 산출물 모두 SD 카드 전체에 덮어쓰면 안 됩니다.
+현재 UNIX 이미지의 [검증 기록](../unix/b3.md#b-최종-회귀)은 AArch64 교차 빌드와
+루트 이미지 확인까지입니다. 이 버전의 Pi 5 실기 부팅은 아직 확인하지 않았습니다.
 
 셸 명령은 저장소 루트에서 실행합니다. 커널 소스의 짧은 경로는
 `64bit/src64/` 기준이며, 빌드·앱·도구 경로는 저장소 루트 기준입니다.
@@ -11,6 +13,7 @@ Raspberry Pi 5 포트는 펌웨어가 `0x80000` 주소에 직접 적재하는 AA
 - [준비물](#준비물)
 - [빌드](#빌드)
 - [SD 카드 준비와 부팅](#sd-카드-준비와-부팅)
+- [시스템 종료](#시스템-종료)
 - [시스템 구조](#시스템-구조)
 - [검증과 문제 해결](#검증과-문제-해결)
 
@@ -19,9 +22,9 @@ Raspberry Pi 5 포트는 펌웨어가 `0x80000` 주소에 직접 적재하는 AA
 * Raspberry Pi 5, microSD 카드, HDMI 디스플레이
 * 부팅 전에 연결한 USB 키보드, 마우스
 * `aarch64-none-elf-gcc`, `aarch64-none-elf-ld`,
-  `aarch64-none-elf-objcopy`
-* `make`, `python3`, `e2fsprogs`
-* 초기화된 `third_party/micropython` 서브모듈
+  `aarch64-none-elf-objcopy`, `aarch64-none-elf-nm`
+* GNU Make, Python 3, e2fsprogs(`mke2fs`, `debugfs`, `e2fsck`)
+* `third_party/micropython`과 `third_party/lwip` 서브모듈
 
 처음 clone한 저장소라면 서브모듈부터 준비합니다.
 
@@ -41,14 +44,26 @@ make aarch64
 
 * `build64/aarch64/kernel_2712.img`: Raspberry Pi 펌웨어가 적재하는 커널 이미지
 * `build64/aarch64-boot/`: SD 카드 부트 파티션에 복사할 완성 파일 묶음
-* `build64/aarch64/root.ext2`에 담긴 32MiB UNIX 루트 파티션
+* `build64/aarch64/root.ext2`에 담긴 32 MiB UNIX 루트 파티션
 
-부트 파일은 `config.txt`, 커널, 한글 글꼴과 예제 스크립트입니다.
-`/bin/init`, 로그인과 사용자 프로그램은 ext2에 있습니다. 두 산출물은
-`make aarch64-stage`로 다시 만들고 `make clean-a64`로 정리합니다.
-`UNIX64_NANO=1 UNIX64_BUSYBOX=1`을 함께 쓰면 루트 이미지 이름은
-`root-nano-busybox.ext2`입니다. 이 구성에는 AArch64용
-`UNIX64_A64_LIBC_SYSROOT`와 BusyBox 원본이 필요합니다.
+부트 파일에는 `config.txt`, 커널, 한글 글꼴과 예제 스크립트가 포함됩니다.
+ext2에는 `/bin/init`, `/bin/login`, `/bin/sh`, 파이썬, 머꼬와 계정 설정이 있습니다.
+`make aarch64-stage`는 부트 파일을 다시 모으고 필요하면 루트 이미지도 갱신합니다.
+`make clean-a64`는 부트 파일과 루트 이미지를 포함한 AArch64 산출물을 지웁니다.
+
+[mlibc](../../64bit/unix64/mlibc/README.md)의 AArch64 sysroot를 준비하면
+`UNIX64_NANO=1`을 사용할 수 있습니다. `UNIX64_BUSYBOX=1`에는
+[BusyBox 원본](../../64bit/unix64/busybox/README.md)도 필요합니다.
+
+```bash
+export UNIX64_A64_LIBC_SYSROOT=/tmp/mowkow-mlibc-a64/sysroot
+export UNIX64_ARCHIVES=/tmp/mowkow-archives
+make aarch64 UNIX64_NANO=1 UNIX64_BUSYBOX=1
+```
+
+옵션에 따라 루트 이미지 이름은 `root-nano.ext2`, `root-busybox.ext2` 또는
+`root-nano-busybox.ext2`입니다. SD 카드의 두 번째 파티션에 설치할 때도 선택한
+이름을 사용합니다. 부트 파일 경로는 같습니다.
 
 staging은 같은 파일시스템의 임시 디렉터리에 복사하고 파일 목록과 SHA-256을
 검증한 뒤 공개합니다. 기존 staging을 갱신할 때는 Linux libc의 `renameat2`
@@ -65,45 +80,64 @@ stderr에 알립니다.
 make aarch64 \
   A64_CC=/path/to/aarch64-none-elf-gcc \
   A64_LD=/path/to/aarch64-none-elf-ld \
-  A64_OBJCOPY=/path/to/aarch64-none-elf-objcopy
+  A64_OBJCOPY=/path/to/aarch64-none-elf-objcopy \
+  A64_NM=/path/to/aarch64-none-elf-nm
 ```
 
 ## SD 카드 준비와 부팅
 
-1. SD 카드에 MBR 파티션 테이블과 첫 번째 FAT32 LBA(`0x0c`) 부트 파티션과 두 번째 32MiB Linux(`0x83`) 파티션을 준비합니다. 데이터가 지워질 수 있으므로 장치 이름을 반드시 확인하고, 가능하면 비어 있는 전용 카드를 사용합니다.
-2. FAT32 부트 파티션을 마운트한 뒤 `build64/aarch64-boot/` 안의 파일을 디렉터리 자체가 아니라 파티션 루트에 모두 복사합니다.
+먼저 호스트에서 루트 이미지와 부트 파일을 확인합니다. 아래 예시는 기본 빌드입니다.
+`debugfs`의 각 결과에서 실행 파일의 유형과 권한을 확인합니다.
+
+```bash
+ls build64/aarch64-boot/
+e2fsck -fn build64/aarch64/root.ext2
+for program in init login sh python mowkow; do
+    debugfs -R "stat /bin/$program" build64/aarch64/root.ext2
+done
+lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,MODEL
+```
+
+1. 전용 SD 카드를 준비하고 장치 이름과 용량을 확인합니다. 파티션을 새로 만들거나
+   이미지를 기록하면 기존 데이터가 지워지므로 필요한 파일은 먼저 백업합니다.
+   MBR의 첫 파티션은 FAT32 LBA(`0x0c`), 두 번째는 32 MiB Linux(`0x83`)로 만듭니다.
+2. 첫 파티션을 마운트합니다. 새로 만든 빈 파티션이라면 먼저 FAT32로 포맷합니다.
+   마운트 경로를 실제 경로로 바꿔 부트 파일을 파티션 루트에 복사합니다.
 
    ```bash
    cp -R build64/aarch64-boot/. /path/to/mounted-boot-partition/
    sync
    ```
 
-3. 파티션을 마운트 해제합니다. 두 번째 파티션에만 `build64/aarch64/root.ext2`를
-   파티션 이미지로 기록합니다. 이 작업은 대상 파티션의 기존 파일을 모두 덮어씁니다.
-   부트 파일만 갱신하는 경우에는 기존 UNIX 루트를 보존하세요.
-4. 쓰기를 동기화한 뒤 안전하게 꺼낸 SD 카드를 Raspberry Pi 5에 넣습니다.
-5. HDMI와 USB 키보드(필요하면 마우스)를 먼저 연결한 다음 전원을 넣습니다.
+3. 파티션 마운트를 해제합니다. **두 번째 파티션에만** 선택한 `root*.ext2`를
+   디스크 이미지 기록 도구로 씁니다. 이 파일에 이미 파일시스템이 들어 있습니다.
+   커널만 갱신할 때는 이 단계를 건너뛰면 계정과 홈 디렉터리를 보존할 수 있습니다.
+4. 쓰기가 완료되면 SD 카드를 안전하게 꺼내 Pi 5에 넣습니다. HDMI와 USB 키보드,
+   마우스를 먼저 연결한 뒤 전원을 켭니다.
+5. `M6 keyboard test: press and release one letter key`가 보이면
+   영문자 키 하나를 눌렀다 놓습니다. 누르기와 떼기를 각각 최대 30초 기다립니다.
+   이 키 입력은 부팅 검사에서 소비합니다. 시간 초과로 키보드가 제외되면
+   연결을 확인하고 재부팅합니다.
 
 Pi 5의 부트 펌웨어는 EEPROM에 있으므로 `bootcode.bin`, `start.elf`, UEFI 파일은 필요하지 않습니다. 저장소의 `config.txt`는 `kernel_2712.img`를 `0x80000`에 적재하고, RP1 USB를 위해 PCIe 링크를 유지하도록 설정되어 있습니다.
 
-정상 부팅 조건:
-
-* Mowkow OS 콘솔 출력
-* 녹색 ACT LED가 0.5초 간격으로 점멸
+정상 부팅하면 녹색 ACT LED가 0.5초 간격으로 점멸하고 콘솔에 로그인 화면이나
+새 이미지의 `~ $` 프롬프트가 표시됩니다. [계정과 명령어](../../README.md#명령어)에 따라
+`위치`, `목록 /boot`, `머꼬 /boot/hello.mk`로 홈과 예제 파일을 확인합니다.
 
 화면이 나오지 않으면 먼저 다음을 확인합니다.
 
 * `config.txt`와 `kernel_2712.img`가 하위 디렉터리가 아닌 FAT32 루트에 있는지
 * staging의 `H04.FNT`와 스크립트를 복사했는지
-* 두 번째 파티션의 ext2 루트에 AArch64용 `/bin/init`이 있는지
+* 두 번째 파티션의 ext2 루트에 AArch64용 `/bin/init`, `/bin/login`, `/bin/sh`가 있는지
 * USB 키보드를 전원을 넣기 전에 연결했는지
 * ACT LED가 일정한 heartbeat 대신 반복적인 panic 점멸 패턴을 보이는지
 
 ## 시스템 종료
 
-프롬프트에서 `시스템종료` 또는 `shutdown`을 입력합니다. 나노 등에서 편집 중인
-내용은 먼저 저장하세요. 파일시스템의 진행 중인 쓰기를 마무리하고 SD CMD13으로
-카드가 READY_FOR_DATA 및 TRANSFER 상태인지 확인한 뒤 새 쓰기를 차단합니다.
+root 셸에서 `시스템종료` 또는 `shutdown`을 입력합니다. 나노 등에서 편집 중인
+내용은 먼저 저장하세요. 커널은 공유 매핑과 ext2를 정리하고 FAT32 캐시를 비웁니다.
+SD CMD13으로 카드가 READY_FOR_DATA 및 TRANSFER 상태인지 확인한 뒤 새 쓰기를 차단합니다.
 오류나 시간 초과가 있으면 종료를 취소하며, 전원을 분리해도 된다고 표시하지 않습니다.
 
 그 뒤 IRQ를 끄고 PSCI SYSTEM_OFF(`0x84000008`, `smc #0`)를 호출합니다.
@@ -127,8 +161,9 @@ Pi 5 펌웨어 → kernel_2712.img (물리 0x80000)
     └ aarch64_main: MMU 설정, TTBR1 high-half로 전환
       └ aarch64_high_main (arch/aarch64/board64.c)
         └ Mailbox framebuffer → 예외/GIC → 메모리·스케줄러·Generic Timer
-          └ SDHCI/FAT32·글꼴 → PCIe/RP1·xHCI/USB HID → GUI·콘솔 태스크
-            └ 입력 폴링·이벤트 처리·닫힌 콘솔 회수·ACT LED heartbeat
+          └ SDHCI → FAT32·ext2·tmpfs·devfs → 루프백 → 글꼴
+            └ PCIe/RP1·xHCI/USB HID → GUI·콘솔 → /bin/init
+              └ 입력 폴링·이벤트 처리·닫힌 콘솔 회수·ACT LED heartbeat
 ```
 
 보드 부팅과 입력 루프는 `board64.c`, GIO/ACT LED와 panic 점멸은
@@ -208,8 +243,9 @@ Pi 5 커널은 물리 `0x80000`에 적재되고 `ARCH64_KERNEL_VA_BASE`
 high-half 주소로 관리하며, UNIX 앱은 공용 `unix64.ld`의 낮은 가상 주소를 씁니다.
 
 MMU는 4KiB 페이지를 사용합니다. 부팅 중 저주소 bootstrap 매핑에서 TTBR1의
-high-half 커널로 전환한 뒤 TTBR0를 사용자 매핑용으로 사용합니다. 최대 4개
-프로세스가 각각 TTBR0 root와 image/heap/stack backing을 소유하고,
+high-half 커널로 전환한 뒤 TTBR0를 사용자 매핑용으로 사용합니다. 콘솔 창은 최대 4개이고,
+사용자 주소 공간은 공용 `USER_SPACE_LIMIT64`에 따라 최대 24개입니다.
+각 주소 공간이 TTBR0 루트와 이미지·힙·스택 메모리를 소유하고,
 공용 TTBR1은 supervisor 전용으로 유지합니다. 사용자 매핑은 범위와 필요한 L3 테이블 수를
 먼저 확인하며, 테이블 부족 시 기존 매핑을 보존합니다. cache maintenance는
 CTR_EL0에서 D/I line 크기를 각각 읽고 끝 주소·정렬 overflow를 검사합니다.
@@ -217,15 +253,15 @@ CTR_EL0에서 D/I line 크기를 각각 읽고 끝 주소·정렬 overflow를 �
 `arch/aarch64/sched64.c`는 Generic Timer IRQ의 예외 복귀 프레임을 바꾸어
 태스크를 전환합니다. 공용 `mtask64.c`의 run queue·sleep/wake 정책을 사용하고,
 아키텍처별 저장 프레임에 SP_EL0·일반 레지스터·FP/SIMD·FPCR/FPSR를 보존하며,
-태스크별 thread pointer와 TTBR0도 함께 전환합니다. 블로킹 SVC는 자신의
-64KiB EL1 진입 스택에서 재개합니다. 사용자 페이지는 R/RW/RX로 제한하고
+태스크별 thread pointer와 TTBR0도 함께 전환합니다. 블로킹 SVC는
+스레드별 64 KiB EL1 진입 스택에서 재개합니다. 사용자 페이지는 R/RW/RX로 제한하고
 스택 양쪽 guard, 코드 쓰기 금지, 힙·스택 실행 금지를 적용합니다.
 
 ### 사용자 모드와 syscall
 
 `arch/aarch64/user64.S`가 EL0 진입·EL1 복귀를 처리합니다. SVC 경계에서 인자를
 공용 syscall 프레임으로 변환해 `syscall_handler64`에 전달합니다.
-EL0 fault는 해당 프로세스를 종료하고 콘솔로 복귀하며 EL1 fault는 panic합니다.
+EL0 예외는 시그널 처리기로 전달하거나 해당 프로세스를 종료합니다. EL1 예외는 panic으로 처리합니다.
 
 | syscall ABI | 값 |
 |-|-|
@@ -248,6 +284,12 @@ GIC와 100Hz Generic Timer를 사용합니다. USB는 PCIe → RP1 → xHCI → 
 연결하며, 부팅 전에 연결한 키보드·마우스를 대상으로 합니다. 메인 루프는 HID를
 폴링하여 키를 포커스 콘솔 큐에 넣고 마우스 보고서를 GUI에 전달합니다.
 
+### 네트워크와 시계
+
+`board64.c`는 `net64_init(NULL)`로 lwIP를 시작합니다. 로컬 스트림 소켓과
+IPv4 루프백을 사용할 수 있습니다. Pi 5의 유선 LAN·Wi-Fi와 RTC 드라이버는
+구현되지 않아 외부 통신을 사용할 수 없으며 벽시계는 1970년부터 시작합니다.
+
 ### 저장 장치와 앱 파일
 
 `arch/aarch64/sdhci64.c`가 SD 카드 I/O를 제공하고, `block64.c`가 MBR의
@@ -262,7 +304,13 @@ GIC와 100Hz Generic Timer를 사용합니다. USB는 PCIe → RP1 → xHCI → 
 크로스 빌드 통과는 실제 보드 검증을 대신하지 않습니다. SDHCI·PCIe/RP1·xHCI·
 Mailbox·MMU·cache·IRQ·타이머 변경은 관련 Pi 5 실기기 검증이 필요합니다.
 
-- 부트 파일 누락·panic 점멸 패턴을 먼저 확인합니다.
+- 첫 화면이 나오면 마지막 단계와 `DEGRADED` 메시지를 확인합니다. SDHCI 초기화
+  실패는 ACT LED 6회, FAT32 초기화 실패는 7회, `H04.FNT` 적재 실패는 10회입니다.
+- `ext2 not mounted, FAT is /`가 보이면 두 번째 파티션 형식, 기록한 이미지와
+  `/bin/init`을 확인합니다. 로그인 시작 실패가 반복되면 키 입력을 기다립니다.
+- 파일 보존 확인에는 root 셸에서 `출력 한글 > ~/확인`을 실행하고 `시스템종료`한 뒤
+  재부팅해 `읽기 ~/확인`을 사용합니다. 비정상 종료 후 읽기 전용으로 열렸다면
+  호스트에서 마운트를 해제한 두 번째 파티션을 검사합니다.
 - [보드 bring-up·panic code·실기 검증 기록](../../64bit/board/pi5/README.md)은
   당시 단계별 동작을 기록한 자료입니다. 현재 빌드·복사 절차는 이 문서를 따릅니다.
 - 하드웨어 결과는 날짜, 소스 commit, 보드·주변기기 구성, pass/fail 항목을 함께 기록합니다.
@@ -288,6 +336,8 @@ Mailbox·MMU·cache·IRQ·타이머 변경은 관련 Pi 5 실기기 검증이 �
 | 10 | 가상 framebuffer가 실제 화면보다 작음 |
 | 11 | 가상 화면 offset이 0이 아님 |
 | 12 | framebuffer 할당 크기 0 |
+
+### 이전 이미지의 화면 복구 기록
 
 2026-10-23: 리팩토링 후 첫 화면 없이 LED 3회 점멸한다는 실기기 보고가 있습니다.
 기존 코드는 모든 framebuffer 응답 검증 실패를 3회로 표시했습니다. 응답 길이가
@@ -321,30 +371,19 @@ framebuffer_type 상위 비트로 BGR을 전달합니다.
 - 미검증: 실제 화면 색상 정확도, GUI/입력 전체 동작, SD 쓰기·재부팅 persistence,
   앱·nano·MicroPython·머꼬, 장시간 동작. 이번 수정의 QEMU 실행 검증도 미수행입니다.
 
-화면 표시 회귀는 복구되었지만, 이 결과만으로 리팩토링 G 전체의 Pi 5 검증을
-완료 처리하지 않습니다.
+이후 2026년 10월의 사용자 보고로 당시 리팩터링 G와 H의 실기 검증을 마쳤습니다.
+여기에는 xHCI·USB 분리, 장치 격리, mailbox·PCIe·MMU·캐시와 시간 제한 진단이
+포함됩니다. 이 기록은 UNIX 로그인과 ext2 루트 도입 전 이미지에 해당합니다.
 
-2026-10-24 후속 보고에서 사용자는 `refactor_plan.md`의 기존 실기기 검증을
-모두 완료했다고 확인했습니다. 따라서 G 검증 대기와 H 보류를 해제했습니다.
-해당 시험 이미지의 commit/hash와 상세 구성·항목별 로그는 추가로 제공되지
-않았습니다. 이 보고는 H 첫 모듈 분리 이전 상태에 해당하며, 분리 이후
-이미지의 실기기 재검증 결과는 아닙니다([기록](../../CONTEXT.md)).
+### 쓰기 시험용 빌드
 
-이후 사용자 보고로 H 첫 모듈 분리, 두 번째 xHCI/USB 계층 분리,
-세 번째 capability/ring/context 강화, 네 번째 descriptor/port 격리와
-다섯 번째 mailbox·PCIe·MMU·cache 이미지의 실기기 검증도 각각 완료했습니다.
-날짜·직전 staging hash·보고 범위는 [검증 기록](../../CONTEXT.md)에 있습니다.
-후속 사용자 보고로 H 여섯 번째 deadline·진단을 포함한 섹션 H 전체의
-실기기 검증도 완료했습니다. 이후 테스트 정리는 호스트 테스트와 문서에
-한정하며 커널 이미지는 변경하지 않습니다.
-
-기본 부팅은 FAT32 쓰기 시험을 하지 않습니다. 폐기 가능한 SD 카드에서
-부팅 중 쓰기 시험을 하려면 다음과 같이 clean build합니다.
+기본 부팅에서는 FAT32 쓰기 시험을 하지 않습니다. 폐기 가능한 SD 카드에서만
+아래 별도 빌드 경로의 부트 파일과 루트 이미지를 사용합니다.
 
 ```bash
-make clean-a64
-make BOOT_TEST64=1 aarch64
+make aarch64 BOOT_TEST64=1 BUILD64_DIR=build64/boot-test
 ```
 
-시험 빌드는 테스트 파일을 만들거나 갱신하므로 매체를 변경합니다.
-일반 빌드로 돌아올 때도 `make clean-a64` 뒤 `make aarch64`로 다시 빌드합니다.
+이 구성은 `build64/boot-test/aarch64-boot/`와 `build64/boot-test/aarch64/root.ext2`를
+만듭니다. 시험 커널은 부팅 중 파일을 만들거나 갱신합니다. 일반 부팅으로 돌아가려면
+기본 빌드의 부트 파일을 다시 설치하세요.
