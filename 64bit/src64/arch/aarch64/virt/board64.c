@@ -47,6 +47,11 @@ static __attribute__((noinline)) void trace_mmu64(void)
 	arch64_dbg_puts("\n");
 }
 
+int aarch64_block_probe64(const struct BLOCK64_OPS **out)
+{
+	return virtio_blk_probe64(&board64, out);
+}
+
 void arch64_irqctl_init(void)
 {
 	/* With secure=off the enabled GICv2 group is Group 0. */

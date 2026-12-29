@@ -30,6 +30,13 @@ static int reject_port64(uintptr_t rp1_base, uint32_t controller, uint32_t port)
 	return status;
 }
 
+int aarch64_block_probe64(const struct BLOCK64_OPS **out)
+{
+	if (sdhci64_probe()) { return -5; }
+	*out = &sdhci64_ops;
+	return 0;
+}
+
 void arch64_irqctl_init(void)
 {
 	aarch64_gic_init64(arch64_phys_to_virt(0x107fff9000ULL),

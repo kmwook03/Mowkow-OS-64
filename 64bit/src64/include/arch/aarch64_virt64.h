@@ -10,6 +10,7 @@
 #define VIRT_DTB_MAX64 (2U << 20)
 
 extern uintptr_t boot_dtb_ptr;
+struct BLOCK64_OPS;
 
 /* Physical, half-open ranges. Slot order does not imply device identity. */
 struct VIRT_RANGE64 {
@@ -36,6 +37,9 @@ static inline struct VIRT_RANGE64 virt_mmio_range64(const struct VIRT_BOARD64 *b
 	default: return i < VIRT_MMIO_COUNT64 ? b->slots[i - 4] : (struct VIRT_RANGE64) { 0 };
 	}
 }
+
+/* Boot task, after the scheduler starts. Publish only a flush-capable disk. */
+int virtio_blk_probe64(const struct VIRT_BOARD64 *board, const struct BLOCK64_OPS **out);
 
 /* Boot only, IRQs masked. Validate the DTB before mapping, test after the jump. */
 int virt_mmu_init64(const struct VIRT_BOARD64 *board);
