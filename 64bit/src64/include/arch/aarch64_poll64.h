@@ -19,6 +19,8 @@ struct AARCH64_POLL_RECORD64 {
  */
 void aarch64_poll_fail64(const char *device, const char *stage,
 	const char *register_name, uintptr_t address, uint64_t value, int error);
+/* A failed debug sink can only retain the record, never print it. */
+void aarch64_poll_record64(struct AARCH64_POLL_RECORD64 record);
 size_t aarch64_poll_snapshot64(struct AARCH64_POLL_RECORD64 *records,
 	size_t capacity, uint64_t *overwritten);
 

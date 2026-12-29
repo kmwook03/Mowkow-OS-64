@@ -32,21 +32,26 @@ static int hex64(char *text, size_t capacity, size_t *used, uint64_t value)
 	return str_append64(text, capacity, used, number);
 }
 
+void aarch64_poll_record64(struct AARCH64_POLL_RECORD64 record)
+{
+	uint64_t irq = arch64_irq_save();
+
+	poll_records64[poll_next64] = record;
+	poll_next64 = (poll_next64 + 1U) % AARCH64_POLL_RECORDS64;
+	if (poll_count64 < AARCH64_POLL_RECORDS64) { poll_count64++; }
+	else if (poll_overwritten64 != UINT64_MAX) { poll_overwritten64++; }
+	arch64_irq_restore(irq);
+}
+
 void aarch64_poll_fail64(const char *device, const char *stage,
 	const char *register_name, uintptr_t address, uint64_t value, int error)
 {
 	struct AARCH64_POLL_RECORD64 record = { device, stage, register_name, address, value, error };
 	char line[192] = { 0 };
 	size_t used = 0;
-	uint64_t irq;
 
 	if (device == NULL || stage == NULL || register_name == NULL) { return; }
-	irq = arch64_irq_save();
-	poll_records64[poll_next64] = record;
-	poll_next64 = (poll_next64 + 1U) % AARCH64_POLL_RECORDS64;
-	if (poll_count64 < AARCH64_POLL_RECORDS64) { poll_count64++; }
-	else if (poll_overwritten64 != UINT64_MAX) { poll_overwritten64++; }
-	arch64_irq_restore(irq);
+	aarch64_poll_record64(record);
 
 	/* At most 144 bytes including terminator. Retain the record even if output fails. */
 	if (str_append64(line, sizeof(line), &used, "[poll] ") != 0 ||

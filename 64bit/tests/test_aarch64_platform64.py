@@ -24,6 +24,9 @@ class Aarch64Platform64Test(unittest.TestCase):
     def test_deadline_arithmetic_and_diagnostic_retention(self) -> None:
         self.run_native("aarch64_poll64_host.c")
 
+    def test_virt_uart_aliases_and_tx_timeout(self) -> None:
+        self.run_native("aarch64_pl011_64_host.c")
+
     def test_mailbox_validation_timeout_and_dma_ownership(self) -> None:
         self.run_native("aarch64_mailbox64_host.c")
 
