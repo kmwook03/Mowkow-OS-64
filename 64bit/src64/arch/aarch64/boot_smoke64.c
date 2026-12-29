@@ -1,5 +1,8 @@
 /* AArch64 boot self-checks; live display probes run before GUI publication. */
 #include <arch/aarch64_boot64.h>
+#include <arch/arch64.h>
+#include <arch/aarch64_poll64.h>
+#include <mtask64.h>
 #include <bootinfo64.h>
 #include <fd64.h>
 #include <graphic64.h>
@@ -272,4 +275,85 @@ int aarch64_boot_smoke_gui64(const struct BOOTINFO64 *bootinfo,
 		}
 	}
 	return found != 0 ? 0 : -3;
+}
+
+static void report_progress64(const struct AARCH64_SCHED_SAMPLE64 *sample)
+{
+	arch64_dbg_puts("scheduler: ticks=");
+	aarch64_boot_log_hex64((uint32_t) sample->ticks);
+	arch64_dbg_puts(" switches=");
+	aarch64_boot_log_hex64((uint32_t) sample->switches);
+	arch64_dbg_puts(" main=");
+	aarch64_boot_log_hex64((uint32_t) sample->main);
+	arch64_dbg_puts(" worker=");
+	aarch64_boot_log_hex64((uint32_t) sample->worker);
+	arch64_dbg_puts("\n");
+}
+
+/* Run in the main task with IRQs enabled. A stuck timer cannot advance a
+ * tick-based timeout, so use the free-running physical counter instead.
+ */
+int aarch64_boot_smoke_scheduler64(void)
+{
+	struct POLL_DEADLINE64 deadline;
+	struct AARCH64_SCHED_SAMPLE64 first = { 0 }, now = { 0 };
+	uint64_t frequency = aarch64_boot_frequency64();
+	uint32_t interval = aarch64_timer_interval64();
+	int fp = 0;
+
+	arch64_dbg_puts("CNTP: PPI=");
+	aarch64_boot_log_hex64(AARCH64_TIMER_PPI64);
+	arch64_dbg_puts(" CNTFRQ=");
+	aarch64_boot_log_hex64((uint32_t) frequency);
+	arch64_dbg_puts(" TVAL=");
+	aarch64_boot_log_hex64(interval);
+	arch64_dbg_puts("\n");
+	if (!interval || interval != frequency / AARCH64_TIMER_HZ64 ||
+		(aarch64_timer_control64() & 3U) != 1 ||
+		poll_deadline_init64(&deadline, aarch64_boot_counter64(), frequency, 5, 1)) {
+		aarch64_poll_fail64("CNTP", "setup", "CNTP_CTL_EL0", 0,
+			aarch64_timer_control64(), -22);
+		return -22;
+	}
+	while (!poll_deadline_expired64(&deadline, aarch64_boot_counter64())) {
+		if (now.ticks == arch64_timer_ticks()) {
+			aarch64_boot_relax64();
+			continue;
+		}
+		arch64_scheduler_main_beat();
+		if (!fp) {
+			uint64_t irq = arch64_irq_save();
+
+			fp = arch64_fp_context_self_test();
+			arch64_irq_restore(irq);
+			if (fp < 0) {
+				arch64_dbg_puts("FP/SIMD: context self-test failed\n");
+				return -5;
+			}
+		}
+		aarch64_scheduler_sample64(&now);
+		if (!first.ticks) {
+			if (now.ticks >= AARCH64_TIMER_HZ64 / 2 && arch64_scheduler_healthy()) {
+				first = now;
+				report_progress64(&first);
+			}
+			continue;
+		}
+		if (fp && now.ticks - first.ticks >= AARCH64_TIMER_HZ64 / 2 &&
+			now.main > first.main && now.worker > first.worker &&
+			now.switches > first.switches) {
+			if (task_validate64() || memman64_validate(&memman64)) { return -5; }
+			report_progress64(&now);
+			arch64_dbg_puts("FP/SIMD: a=");
+			aarch64_boot_log_hex64((uint32_t) now.fp_a);
+			arch64_dbg_puts(" b=");
+			aarch64_boot_log_hex64((uint32_t) now.fp_b);
+			arch64_dbg_puts(" PASS\n");
+			return 0;
+		}
+	}
+	report_progress64(&now);
+	aarch64_poll_fail64("CNTP", "preemption", "CNTP_CTL_EL0", 0,
+		aarch64_timer_control64(), -110);
+	return -110;
 }

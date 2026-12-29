@@ -1,5 +1,6 @@
 /* AArch64 exception-return adapter for the shared mtask64 scheduler. */
 #include <arch/arch64.h>
+#include <arch/aarch64_boot64.h>
 #include <arch/exception_frame64.h>
 #include <memory64.h>
 #include <mtask64.h>
@@ -186,12 +187,26 @@ uintptr_t arch64_scheduler_tick(uintptr_t frame)
 
 void arch64_scheduler_main_beat(void)
 {
+	uint64_t irq = arch64_irq_save();
+
 	main_beats++;
-	if (worker_task != NULL &&
-			worker_task->flags == TASK64_FLAGS_ALLOCATED) {
-		task_run64(worker_task, 0, 1);
+	if (worker_task != NULL && worker_task->flags == TASK64_FLAGS_ALLOCATED &&
+		task_run64(worker_task, 0, 1) == 0) {
 		wake_cycles++;
 	}
+	arch64_irq_restore(irq);
+}
+
+void aarch64_scheduler_sample64(struct AARCH64_SCHED_SAMPLE64 *sample)
+{
+	uint64_t irq = arch64_irq_save();
+
+	*sample = (struct AARCH64_SCHED_SAMPLE64) {
+		.ticks = arch64_timer_ticks(), .switches = taskctl64.switches,
+		.main = main_beats, .worker = worker_beats,
+		.fp_a = fp_context_a_beats, .fp_b = fp_context_b_beats
+	};
+	arch64_irq_restore(irq);
 }
 
 int arch64_scheduler_healthy(void)

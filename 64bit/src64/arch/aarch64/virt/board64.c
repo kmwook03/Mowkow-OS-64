@@ -1,4 +1,6 @@
 #include <arch/arch64.h>
+#include <arch/platform64.h>
+#include <memory64.h>
 #include <arch/aarch64_boot64.h>
 #include <arch/aarch64_virt64.h>
 #include <arch/aarch64_memory64.h>
@@ -99,5 +101,32 @@ void aarch64_high_main(void)
 	trace_mmu64();
 	if (virt_mmu_self_test64(&board64)) { stop64("MMU self-test"); }
 	arch64_dbg_puts("virt: RAM and MMIO high, low aliases absent, EL0 denied\n");
-	for (;;) { arch64_halt(); }
+	arch64_cpu_init();
+	aarch64_boot_scheduler64();
+	/* The UART has a bounded but potentially slow polling path. Never
+	 * print the timer heartbeat from IRQ context.
+	 */
+	arch64_timer_set_debug_output(0);
+	arch64_dbg_puts("virt: pool [");
+	address64(arch64_virt_to_phys(memman64.pool_start));
+	arch64_dbg_puts(", ");
+	address64(arch64_virt_to_phys(memman64.pool_end));
+	arch64_dbg_puts(")\n");
+	arch64_irq_enable();
+	if (aarch64_boot_smoke_scheduler64()) {
+		arch64_irq_disable();
+		stop64("timer or scheduler self-test");
+	}
+	for (;;) {
+		arch64_halt();
+		arch64_scheduler_main_beat();
+	}
+}
+
+/* EL0 exception dispatch links the shutdown path. Diskless boot has no
+ * storage lifecycle or guest power transition yet.
+ */
+int platform_poweroff64(void)
+{
+	return -95;
 }

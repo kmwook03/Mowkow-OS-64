@@ -17,6 +17,17 @@ void aarch64_boot_console64(const struct BOOTINFO64 *bootinfo);
 void aarch64_dispatch_key64(uint16_t key);
 
 #define AARCH64_TIMER_PPI64 30U
+#define AARCH64_TIMER_HZ64 100U
+
+/* Boot task only. Snapshot before emitting any potentially blocking output. */
+struct AARCH64_SCHED_SAMPLE64 {
+	uint64_t ticks, switches, main, worker, fp_a, fp_b;
+};
+
+void aarch64_scheduler_sample64(struct AARCH64_SCHED_SAMPLE64 *sample);
+uint32_t aarch64_timer_interval64(void);
+uint32_t aarch64_timer_control64(void);
+int aarch64_boot_smoke_scheduler64(void);
 
 enum GIC_GROUP64 { GIC_GROUP0_64, GIC_GROUP1_64 };
 
