@@ -8,6 +8,22 @@
 	.extern arch64_panic_blink
 
 _start:
+#ifdef AARCH64_VIRT_IMAGE
+	/* arm64 Image header for QEMU -kernel. The memory extent includes
+	   the zero-filled sections and the bootstrap stack. */
+	b	.Lentry
+	.long	0
+	.quad	__image_offset
+	.quad	__image_size
+	.quad	2			/* little endian, 4 KiB pages */
+	.space	24
+	.long	0x644d5241
+	.long	0
+.Lentry:
+	.if (.Lentry - _start) != 64
+	.error "Invalid arm64 Image header size"
+	.endif
+#endif
 	/* Keep the firmware DTB pointer while the exception level changes. */
 	mov	x19, x0
 
@@ -63,6 +79,11 @@ _start:
 
 .Lat_el1:
 	msr	daifset, #0xf
+#ifdef AARCH64_VIRT_IMAGE
+	adrp	x1, .Lboot_vectors
+	add	x1, x1, :lo12:.Lboot_vectors
+	msr	vbar_el1, x1
+#endif
 	mrs	x1, cpacr_el1
 	orr	x1, x1, #(3 << 20)	/* FPEN: permit FP/SIMD at EL0 and EL1. */
 	msr	cpacr_el1, x1
@@ -96,6 +117,18 @@ _start:
 	b	.Lpark
 
 	.size _start, . - _start
+
+#ifdef AARCH64_VIRT_IMAGE
+	/* Never enter the scheduler or high-half handlers on a bootstrap fault.
+	   Preserve ESR/ELR/FAR for inspection until arch64_cpu_init takes over. */
+	.section .vectors.boot, "ax"
+	.align 11
+.Lboot_vectors:
+	.rept 16
+	b	.Lpark
+	.space	124
+	.endr
+#endif
 
 	.section .text.arch64_enter_high, "ax"
 	/* Discard the low C call chain, move SP into the TTBR1 direct map and

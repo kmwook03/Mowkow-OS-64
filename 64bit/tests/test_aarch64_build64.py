@@ -35,7 +35,33 @@ class Aarch64BuildTest(unittest.TestCase):
         self.assertEqual(entry, 0xffffff8000000000 + physical)
         self.assertEqual(va, entry)
         self.assertGreater(size, 0)
-        self.assertEqual(image.read_bytes()[:size], elf[offset:offset + size])
+        flat = image.read_bytes()
+        self.assertEqual(flat[:size], elf[offset:offset + size])
+        sections = struct.unpack_from("<Q", elf, 40)[0]
+        stride, count, names = struct.unpack_from("<HHH", elf, 58)
+        strings = struct.unpack_from("<Q", elf, sections + stride * names + 24)[0]
+        layout = {}
+        for index in range(count):
+            name, _, _, address, _, length = struct.unpack_from(
+                "<IIQQQQ", elf, sections + stride * index)
+            label = elf[strings + name:elf.index(0, strings + name)]
+            layout[label] = (address, length)
+        vectors, vector_bytes = layout[b".vectors"]
+        self.assertEqual(vectors % 2048, 0)
+        self.assertGreaterEqual(vector_bytes, 2048)
+
+        if physical == 0x80000:
+            self.assertEqual(flat[:4], struct.pack("<I", 0xaa0003f3))  # mov x19, x0
+        else:
+            stack, stack_bytes = layout[b".stack"]
+            bss, bss_bytes = layout[b".bss"]
+            self.assertLessEqual(bss + bss_bytes, stack)
+            self.assertEqual(stack_bytes, 65536)
+            extent = stack + stack_bytes - entry
+            self.assertGreater(extent, len(flat))
+            self.assertEqual(struct.unpack_from("<II6Q4sI", flat),
+                             (0x14000010, 0, 0x80000, extent, 2, 0, 0, 0, b"ARM\x64", 0))
+            self.assertEqual(flat[64:68], struct.pack("<I", 0xaa0003f3))
 
         lines = (directory / "kernel64.map").read_text().splitlines()
         objects = {Path(line[5:]).relative_to(directory).as_posix()

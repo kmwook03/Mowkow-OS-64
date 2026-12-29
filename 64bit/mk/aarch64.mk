@@ -70,6 +70,8 @@ $(A64_BOOT_TEST_STAMP) : aarch64-boot-tests-force
 		echo "$(BOOT_TEST64)" > $@; \
 	fi
 
+$(A64_QEMU_BUILD_DIR)/boot64.o : private A64_CFLAGS += -DAARCH64_VIRT_IMAGE
+
 # $(1) build directory, $(2) object list, $(3) guest RAM base
 define A64_KERNEL_RULES
 $(1)/%.o : $(A64_ARCH_DIR)/%.S
