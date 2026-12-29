@@ -2,8 +2,11 @@
 
 `make test-a64-qemu-boot`는 디스크 없이 커널을 부팅해 EL1 진입, 장치 트리
 판독, RAM 크기 검사와 MMU 전환을 확인합니다. 1 GiB 구성에서는 타이머 인터럽트로
-태스크를 교대하고 FP/SIMD 문맥 보존을 검사합니다. GUI, 로그인, 디스크 입출력과
-게스트 종료는 아직 지원하지 않습니다.
+태스크를 교대하고 FP/SIMD 문맥 보존을 검사한 뒤 디스크 누락을 보고해야 합니다.
+
+`make test-a64-qemu-storage`는 VirtIO 블록 장치로 UNIX 디스크를 연결합니다.
+커널은 한글 글꼴과 `/bin/init`을 읽고 ELF 기계 종류를 확인한 뒤 대기합니다.
+GUI, 로그인, 사용자 프로그램 실행과 게스트 종료는 아직 지원하지 않습니다.
 
 ## 실행
 
@@ -16,9 +19,31 @@ git submodule update --init third_party/lwip
 make test-a64-qemu-boot
 ```
 
-실행 파일 경로는 `A64_QEMU`로 지정할 수 있습니다. 검사는
-`build64/aarch64-qemu/Image`만 빌드합니다. `make aarch64-qemu`는 Pi 5와
-공유하는 ext2 이미지도 빌드합니다. 두 명령 모두 Pi 부트 파일을 설치하지 않습니다.
+실행 파일 경로는 `A64_QEMU`로 지정할 수 있습니다. 디스크 없는 검사는
+`build64/aarch64-qemu/Image`만 빌드합니다. 저장장치 검사에는
+[Pi 5 빌드 도구와 서브모듈](raspberry-pi-5.md#준비물), mtools의 `mtype`도 필요합니다.
+
+```sh
+git submodule update --init --recursive
+make test-a64-qemu-storage
+make test-a64-qemu-storage UNIX64_NANO=0 UNIX64_BUSYBOX=0
+```
+
+`make aarch64-qemu`는 QEMU 실행 없이 커널과 디스크를 만듭니다. Pi 5 부트
+파일은 설치하지 않습니다. 기본 디스크는 `img64/aarch64-qemu-nano-busybox.img`이며
+옵션에서 제외한 프로그램은 파일 이름에서도 빠집니다. 두 옵션을 모두 끄면
+`img64/aarch64-qemu.img`가 됩니다.
+
+97 MiB 디스크의 MBR에는 부트 코드가 없습니다. 첫 파티션은 LBA 2048에서
+시작하는 64 MiB FAT32이며 `H04.FNT`와 공용 스크립트가 들어갑니다.
+두 번째는 LBA 133120에서 시작하는 32 MiB ext2입니다. Pi 5와 공유하는
+`build64/aarch64/root*.ext2` 중 같은 옵션으로 만든 파일을 그대로 복사합니다.
+
+**수동 부팅에는 디스크 복사본을 사용하세요.** ext2는 쓰기 가능으로 마운트할 때
+정상 종료 표시를 지웁니다. QMP로 종료한 디스크를 다시 사용하면 읽기 전용으로
+마운트됩니다. [저장장치 검사](../../64bit/tools/aarch64_storage64.py)는 임시
+복사본에만 쓰며, `BOOT_TEST64=1`이면 FAT32의 `M4TEST.TXT` 쓰기와 호스트
+읽기까지 검사합니다.
 
 [검사 도구](../../64bit/tools/aarch64_boot64.py)는 QEMU 버전과 실제 실행 인자를
 출력합니다. TCG에서 Cortex-A76 한 코어와 GICv2를 사용하고 ramfb, VirtIO
@@ -27,6 +52,28 @@ QMP로 EL1h의 PC를 읽어 정상 부팅에서는 상위 커널 주소를, 지�
 구성에서는 물리 주소의 WFI 명령을 확인합니다. 검사 후 호스트가 QEMU를 종료합니다.
 
 ## 실행 기록
+
+### Q3 VirtIO 블록 장치와 UNIX 디스크
+
+2026-12-29, `ff4e0eb`, QEMU 8.2.2의 virt-8.2에서 기본 디스크와
+nano·BusyBox를 제외한 디스크 모두 다음 출력을 확인했습니다.
+
+```text
+virt: virtio-blk ready
+virt: ext2 / FAT32 /boot tmpfs /tmp devfs /dev OK
+virt: /boot/H04.FNT OK
+virt: /bin/init ELF64 AArch64 OK
+```
+
+- 호스트에서 MBR 경계와 글꼴 바이트, ext2 원본과의 일치, ELF64 AArch64
+  기계 종류를 확인했습니다. `e2fsck -fn`은 부팅 전 원본과 마운트 후 복사본
+  모두에서 통과했습니다. 복사본에서는 ext2의 쓰기 가능 마운트 표시를 확인했습니다.
+- 디스크가 없으면 장치 탐색 단계에서, FAT32만 있으면 ext2 루트 마운트
+  단계에서 부팅을 거부했습니다. QEMU `blkdebug`로 읽기·쓰기·flush에 각각
+  오류를 주입해 PL011에 해당 요청과 상태가 출력되고 부팅이 중단됨을 확인했습니다.
+- [호스트 장치 모형](../../64bit/tests/aarch64_virtio64_host.c)에서 기능 협상,
+  16비트 인덱스 순환, 잘못된 완료 ID·길이, 요청 시간 초과와 리셋 미응답을
+  검사했습니다. 리셋이 확인되기 전에는 DMA 버퍼를 재사용하지 않습니다.
 
 ### Q2 메모리와 선점
 
