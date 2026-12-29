@@ -223,6 +223,9 @@ static int device64(struct TREE64 *tree, const struct NODE64 *node, unsigned int
 		if (!reg || reg->size != 16) { return -22; }
 		return range64(&board->fw_cfg, reg->data, 8, 24, VIRT_RAM_BASE64);
 	} else if (compatible64(type, "virtio,mmio")) {
+		const struct PROPERTY64 *coherent = find64(node, "dma-coherent");
+
+		if (!coherent || coherent->size) { tree->reason = "VirtIO DMA coherence"; return -22; }
 		tree->reason = "VirtIO MMIO";
 		if (!reg || reg->size != 16 || tree->slots == VIRT_SLOTS64) { return -22; }
 		return range64(&board->slots[tree->slots++], reg->data, 512, 512, VIRT_RAM_BASE64);

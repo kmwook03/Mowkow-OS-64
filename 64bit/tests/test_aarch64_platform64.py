@@ -27,6 +27,10 @@ class Aarch64Platform64Test(unittest.TestCase):
     def test_virt_dtb_bounds_and_device_ranges(self) -> None:
         self.run_native("aarch64_dtb64_host.c", ("arch/aarch64/virt/dtb64.c",))
 
+    def test_virtio_split_queue_and_reset(self) -> None:
+        self.run_native("aarch64_virtio64_host.c", ("arch/aarch64/virt/virtio64.c",),
+                        ("-DAARCH64_IO_HOST_TEST", "-DKERNEL_RAM_BASE64=0x40000000"))
+
     def test_virt_uart_aliases_and_tx_timeout(self) -> None:
         self.run_native("aarch64_pl011_64_host.c")
 
