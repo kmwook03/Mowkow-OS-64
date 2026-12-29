@@ -5,7 +5,7 @@
 [공통 시스템 구조](../../../docs/architecture.md)와
 [프로젝트 소개](../../../README.md)에서 다른 문서로 이동할 수 있습니다.
 
-현재 `make aarch64`는 `build64/aarch64-boot/`와 `build64/aarch64/root.ext2`를
+현재 `make aarch64`는 `build64/aarch64-boot/`와 `build64/aarch64/root-nano-busybox.ext2`를
 만듭니다. FAT32에는 부트 파일을 복사하고 두 번째 `0x83` 파티션에는 ext2 이미지를
 기록합니다. 창마다 ext2의 `/bin/init`이 로그인을 시작하며 F12로 창 모드를 전환합니다.
 [UNIX 전환 검증 기록](../../../docs/unix/b3.md#b-최종-회귀)은 AArch64 교차 빌드와

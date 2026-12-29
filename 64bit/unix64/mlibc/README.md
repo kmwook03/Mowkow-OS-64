@@ -2,16 +2,36 @@
 
 [프로젝트 소개](../../../README.md) · [공통 시스템 구조](../../../docs/architecture.md) · [BusyBox](../busybox/README.md)
 
-UNIX nano와 BusyBox는 이 sysroot의 mlibc를 정적으로 링크한다. 기본 이미지의
-셸, 로그인, MicroPython과 머꼬는 별도 mlibc 없이 빌드된다. `make check64`는
-두 아키텍처의 기본 SDK를 만들며 외부 소스 다운로드와 mlibc 빌드는 생략한다.
+## 기본 빌드
 
-## 준비물
+`make run64`, `make x86_64`, `make aarch64`는 대상 아키텍처의 mlibc를 준비해
+GNU nano와 BusyBox에 정적으로 링크한다. `make check64`는 두 아키텍처를 모두 빌드한다.
+`UNIX64_NANO=0 UNIX64_BUSYBOX=0`을 함께 주면 두 앱과 mlibc를 생략한다.
 
-저장소 루트에서 명령을 실행한다. GNU Make, Python 3.12 이상, `patch`, Meson,
-Ninja와 크로스 툴체인이 필요하다. `make unix64-mlibc`는 `unix64-sdk`에 의존하므로
-두 대상의 GCC가 모두 필요하다. 선택한 대상의 `g++`, `ar`, `strip`도 PATH에 둔다.
-접두사는 각각 `x86_64-elf-`와 `aarch64-none-elf-`다.
+- GNU Make 4.3 이상, Python 3.12 이상, 호스트 C 컴파일러, `curl`, `patch`와
+  대상의 `gcc`, `g++`, `ar`, `strip`이 필요하다. 크로스 도구 접두사는
+  `x86_64-elf-` 또는 `aarch64-none-elf-`다.
+- Meson 1.3 이상과 Ninja를 PATH에 둔다. 둘 중 하나가 없으면 Linux x86_64와
+  AArch64에서 `python3 -m pip`로 [해시를 고정한 도구](host-tools.txt)를
+  `out/unix64/` 아래에만 설치한다.
+- 첫 빌드에서 mlibc 원본 네 개와 [BusyBox 원본](../busybox/README.md)을 내려받아
+  SHA-256 확인 후 `out/unix64/archives/`에 보관한다. 나노는 `third_party/nano`에 있다.
+  `out/unix64/{x86_64,aarch64}/sysroot/`는 `make clean64` 후에도 유지된다.
+  이식 코드·패치·SDK 소스가 바뀌면 해당 라이브러리를 다시 빌드한다.
+- 직접 준비한 sysroot는 `UNIX64_LIBC_SYSROOT` 또는 `UNIX64_A64_LIBC_SYSROOT`로
+  지정할 수 있다. 자동 준비로 돌아갈 때는 이전 설정을 해제한다.
+
+```bash
+unset UNIX64_ARCHIVES UNIX64_LIBC_SYSROOT UNIX64_A64_LIBC_SYSROOT
+make run64
+```
+
+## 오프라인 빌드와 원본 준비
+
+`UNIX64_ARCHIVES`에 원본 디렉터리를 지정하면 다운로드하지 않는다.
+Meson과 Ninja를 미리 설치하고, BusyBox를 포함할 때는 같은 디렉터리에
+`busybox-1.37.0.tar.bz2`도 준비한다. 아래의 수동 `make unix64-mlibc`는
+`unix64-sdk`에 의존하므로 두 대상의 GCC가 필요하다.
 
 [고정 버전과 SHA-256 목록](sources.json)의 URL에서 네 원본을 내려받는다.
 다음은 `curl`을 사용해 새 디렉터리에 저장하는 예다. 이미 파일이 있다면
@@ -37,7 +57,7 @@ PYTHON
 빌드 도구는 `mlibc.tar.gz`, `freestnd-c-hdrs.tar.gz`, `freestnd-cxx-hdrs.tar.gz`,
 `frigg.tar.gz`의 SHA-256을 각각 압축을 풀기 전에 확인한다. 빌드 자체는 오프라인이다.
 
-## 아키텍처별 빌드
+## 별도 sysroot 수동 빌드
 
 필요한 대상의 명령만 실행한다. `UNIX64_WORK`는 아직 존재하지 않는 경로여야 한다.
 다시 빌드할 때는 새 경로를 지정하고 아래 sysroot 변수도 함께 바꾼다.
@@ -59,14 +79,12 @@ export UNIX64_A64_LIBC_SYSROOT=/tmp/mowkow-mlibc-a64/sysroot
 ## 나노 설치와 검사
 
 ```bash
-make run64 UNIX64_NANO=1     # x86_64, img64/mowkow64-nano.img
-make aarch64 UNIX64_NANO=1   # Pi 5, build64/aarch64/root-nano.ext2
+make run64      # x86_64, img64/mowkow64-nano-busybox.img
+make aarch64    # Pi 5, build64/aarch64/root-nano-busybox.ext2
 ```
 
-`make unix64-nano`는 x86_64 ELF를 만들고 `UNIX64_A64_LIBC_SYSROOT`도 지정했다면
-AArch64 ELF까지 만든다. 이미지에 `/bin/nano`와 `/bin/나노`를 설치하려면 위처럼
-이미지를 빌드할 때 `UNIX64_NANO=1`을 준다. 나노 원본은 `third_party/nano`에 있다.
-[BusyBox 설치 안내](../busybox/README.md)에 두 앱을 함께 넣는 방법도 있다.
+두 이미지에 `/bin/nano`와 `/bin/나노`를 설치한다. ELF만 만들려면
+`make unix64-nano-x86_64` 또는 `make unix64-nano-aarch64`를 실행한다.
 
 ```bash
 make test64-unix-libc UNIX_LIBC_LOG64=/tmp/mowkow-libc-ide.log

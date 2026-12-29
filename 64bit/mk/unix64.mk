@@ -50,11 +50,6 @@ UNIX64_TOOL_NAMES = new 새창 shutdown 시스템종료 mem 메모리 tasks 태�
 	ls cat wc sleep mkdir rmdir rm 목록 읽기 세기 대기 새폴더 폴더삭제 삭제
 UNIX64_LOGIN_NAMES = login su passwd id 로그인 사용자전환 비밀번호 사용자정보
 UNIX64_INIT_NAMES = init sh
-ifeq ($(UNIX64_BUSYBOX),1)
-UNIX64_INIT_NAMES = init
-UNIX64_LOGIN_NAMES := $(filter-out id 사용자정보,$(UNIX64_LOGIN_NAMES))
-UNIX64_TOOL_NAMES := $(filter-out ls 목록 cat 읽기 wc 세기 mkdir 새폴더 rm 삭제,$(UNIX64_TOOL_NAMES))
-endif
 UNIX64_BIN_FLAGS = $(UNIX64_FLAGS) -fno-tree-loop-distribute-patterns
 
 define UNIX64_BIN_RULES
@@ -83,6 +78,8 @@ test64-unix-exec-ahci : $(TEST_IMG64_FILE) unix64-sdk
 	$(PYTHON) 64bit/tools/unix_exec_regression64.py --ahci \
 		$(if $(UNIX_EXEC_LOG64),--log $(UNIX_EXEC_LOG64))
 
+include 64bit/mk/unix_deps.mk
+
 # Explicit offline build; archives and Meson/Ninja are environment prerequisites.
 UNIX64_MLIBC_ARCH ?= x86_64
 .PHONY : unix64-mlibc test64-unix-libc test64-unix-libc-ahci
@@ -93,16 +90,14 @@ unix64-mlibc : unix64-sdk
 		--work "$(UNIX64_WORK)" --architecture $(UNIX64_MLIBC_ARCH) \
 		--sdk "$(UNIX64_BUILD)/$(UNIX64_MLIBC_ARCH)/sysroot"
 
-test64-unix-libc : $(TEST_IMG64_FILE) unix64-sdk
-	@test -n "$(UNIX64_LIBC_SYSROOT)" || { echo 'Set UNIX64_LIBC_SYSROOT'; exit 1; }
-	$(PYTHON) 64bit/tools/unix_libc_regression64.py --sysroot "$(UNIX64_LIBC_SYSROOT)" \
+test64-unix-libc : $(TEST_IMG64_FILE) unix64-sdk $(UNIX64_X86_LIBC)/usr/lib/libc.a
+	$(PYTHON) 64bit/tools/unix_libc_regression64.py --sysroot "$(UNIX64_X86_LIBC)" \
 		$(if $(UNIX64_A64_LIBC_SYSROOT),--aarch64-sysroot "$(UNIX64_A64_LIBC_SYSROOT)") \
 		$(if $(UNIX_LIBC_LOG64),--log "$(UNIX_LIBC_LOG64)")
 
-test64-unix-libc-ahci : $(TEST_IMG64_FILE) unix64-sdk
-	@test -n "$(UNIX64_LIBC_SYSROOT)" || { echo 'Set UNIX64_LIBC_SYSROOT'; exit 1; }
+test64-unix-libc-ahci : $(TEST_IMG64_FILE) unix64-sdk $(UNIX64_X86_LIBC)/usr/lib/libc.a
 	$(PYTHON) 64bit/tools/unix_libc_regression64.py --ahci \
-		--sysroot "$(UNIX64_LIBC_SYSROOT)" \
+		--sysroot "$(UNIX64_X86_LIBC)" \
 		$(if $(UNIX64_A64_LIBC_SYSROOT),--aarch64-sysroot "$(UNIX64_A64_LIBC_SYSROOT)") \
 		$(if $(UNIX_LIBC_LOG64),--log "$(UNIX_LIBC_LOG64)")
 include 64bit/mk/unix_python.mk
@@ -121,16 +116,19 @@ A64_ROOT_IMAGE = $(A64_BUILD_DIR)/root$(UNIX64_IMAGE_SUFFIX).ext2
 MOWKOW64_MODULES = _compat.py _data.py _error.py _eval.py _parse.py mowkow.py library_kor.scm
 UNIX64_ETC = passwd group shadow hosts resolv.conf services
 
-# $(1) architecture, $(2) staging root, $(3) image
+# $(1) architecture, $(2) staging root, $(3) images, $(4) BusyBox names, $(5) nano
 define UNIX64_ROOT_RULES
 $(3) : $(addprefix $(2)/bin/,$(UNIX64_INIT_NAMES) $(UNIX64_TOOL_NAMES) $(UNIX64_LOGIN_NAMES) \
 	python py 파이썬 mowkow 머꼬) $(addprefix $(2)/etc/,$(UNIX64_ETC)) \
 	$(addprefix $(2)/lib/mowkow/,$(MOWKOW64_MODULES) mowio.py smoke.py)
-$(addprefix $(2)/bin/,$(UNIX64_INIT_NAMES)) : $(2)/bin/% : $(UNIX64_BUILD)/$(1)/bin/%.elf
+$(addprefix $(2)/bin/,$(filter-out $(4),$(UNIX64_INIT_NAMES))) : $(2)/bin/% : \
+		$(UNIX64_BUILD)/$(1)/bin/%.elf
 	install -D -m 0755 $$< $$@
-$(addprefix $(2)/bin/,$(UNIX64_TOOL_NAMES)) : $(UNIX64_BUILD)/$(1)/bin/tools.elf
+$(addprefix $(2)/bin/,$(filter-out $(4),$(UNIX64_TOOL_NAMES))) : \
+		$(UNIX64_BUILD)/$(1)/bin/tools.elf
 	install -D -m 0755 $$< $$@
-$(addprefix $(2)/bin/,$(UNIX64_LOGIN_NAMES)) : $(UNIX64_BUILD)/$(1)/bin/login.elf
+$(addprefix $(2)/bin/,$(filter-out $(4),$(UNIX64_LOGIN_NAMES))) : \
+		$(UNIX64_BUILD)/$(1)/bin/login.elf
 	install -D -m 0755 $$< $$@
 $(2)/bin/py $(2)/bin/python $(2)/bin/파이썬 : $(UNIX64_BUILD)/$(1)/bin/python.elf
 	install -D -m 0755 $$< $$@
@@ -150,23 +148,31 @@ $(2)/lib/mowkow/mowio.py : $(UNIX64_DIR)/python/mowio.py
 	install -D -m 0644 $$< $$@
 $(2)/lib/mowkow/smoke.py : $(PY64_DIR)/smoke.py
 	install -D -m 0644 $$< $$@
-ifeq ($(UNIX64_NANO),1)
+ifeq ($(strip $(5)),1)
 $(2)/bin/nano $(2)/bin/나노 : $(UNIX64_BUILD)/$(1)/bin/nano.elf
 	install -D -m 0755 $$< $$@
 $(3) : $(2)/bin/nano $(2)/bin/나노
 endif
-ifeq ($(UNIX64_BUSYBOX),1)
+ifneq ($(strip $(4)),)
 # mke2fs preserves hard links. Each name is a real path to one ELF.
 $(2)/bin/head : $(UNIX64_BUILD)/$(1)/bin/busybox.elf
 	install -D -m 0755 $$< $$@
-$(addprefix $(2)/bin/,$(filter-out head,$(BUSYBOX64_NAMES))) : $(2)/bin/head
+$(addprefix $(2)/bin/,$(filter-out head,$(4))) : $(2)/bin/head
 	ln -f $$< $$@
-$(3) : $(addprefix $(2)/bin/,$(BUSYBOX64_NAMES))
+$(3) : $(addprefix $(2)/bin/,$(4))
 endif
 endef
 
-$(eval $(call UNIX64_ROOT_RULES,x86_64,$(ROOTFS64),$(IMG64_FILE)))
-$(eval $(call UNIX64_ROOT_RULES,aarch64,$(A64_ROOTFS64),$(A64_ROOT_IMAGE)))
+# v0 probes and shell fixtures always need the original sh and tools.
+ifeq ($(UNIX64_IMAGE_SUFFIX),)
+$(eval $(call UNIX64_ROOT_RULES,x86_64,$(ROOTFS64),$(IMG64_FILE) $(TEST_IMG64_FILE)))
+else
+$(eval $(call UNIX64_ROOT_RULES,x86_64,$(TEST_ROOTFS64),$(TEST_IMG64_FILE)))
+$(eval $(call UNIX64_ROOT_RULES,x86_64,$(ROOTFS64),$(IMG64_FILE),$(BUSYBOX64_NAMES),\
+	$(UNIX64_NANO)))
+endif
+$(eval $(call UNIX64_ROOT_RULES,aarch64,$(A64_ROOTFS64),$(A64_ROOT_IMAGE),\
+	$(BUSYBOX64_NAMES),$(UNIX64_NANO)))
 
 $(A64_ROOT_IMAGE) : $(MKFAT32)
 	@$(MKDIR) $(dir $@)

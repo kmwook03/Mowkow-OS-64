@@ -2,7 +2,7 @@
 # 64비트 트리(64bit/src64, 64bit/app64) 빌드 규칙
 #
 # 진짜 크로스 툴체인(x86_64-elf-gcc, nasm -f elf64, x86_64-elf-ld)으로
-# FAT32 이미지 img64/mowkow64.img를 만든다. 새 작업은 이쪽에서 한다.
+# FAT32 부트 파티션과 ext2 루트 파티션을 담은 디스크 이미지를 만든다.
 #
 # 목표:  make x86_64 / make run64 / make run64-ahci / make clean64
 #
@@ -53,13 +53,6 @@ KERNEL64_BIN = $(BUILD64_DIR)/kernel/kernel64.bin
 MBR64_BIN = $(BUILD64_DIR)/boot/mbr64.bin
 BOOT64_BIN = $(BUILD64_DIR)/boot/boot64.bin
 LOADER64_BIN = $(BUILD64_DIR)/boot/loader64.bin
-ifneq ($(filter test64-unix-nano test64-unix-nano-ahci,$(MAKECMDGOALS)),)
-UNIX64_NANO ?= 1
-endif
-ifneq ($(filter test64-busybox test64-busybox-ahci,$(MAKECMDGOALS)),)
-UNIX64_BUSYBOX ?= 1
-endif
-UNIX64_IMAGE_SUFFIX = $(if $(filter 1,$(UNIX64_NANO)),-nano)$(if $(filter 1,$(UNIX64_BUSYBOX)),-busybox)
 IMG64_FILE = $(IMG64_DIR)/mowkow64$(UNIX64_IMAGE_SUFFIX).img
 
 # -- 앱 찾기 (app64/ 아래 디렉터리 하나가 앱 하나, 공용 런타임 crt는 뺀다) --
@@ -111,7 +104,8 @@ $(BUILD64_DIR)/kernel/%.o : $(SRC64_DIR)/kernel/%.asm
 
 # Only disposable regression disks expose the v0 launcher and its syscalls.
 TEST_KERNEL64 = $(BUILD64_DIR)/kernel/kernel64-test
-TEST_IMG64_FILE = $(IMG64_DIR)/mowkow64$(UNIX64_IMAGE_SUFFIX)-test.img
+TEST_IMG64_FILE = $(IMG64_DIR)/mowkow64-test.img
+TEST_ROOTFS64 = $(BUILD64_DIR)/rootfs
 TEST_CONSOLE64_OBJS = $(addprefix $(BUILD64_DIR)/kernel/,console64.o syscall64.o)
 TEST_KERNEL64_OBJS = $(filter-out $(TEST_CONSOLE64_OBJS),$(KERNEL64_OBJS)) \
 	$(TEST_CONSOLE64_OBJS:.o=-test.o)
@@ -169,9 +163,10 @@ $(IMG64_FILE) : $(MBR64_BIN) $(BOOT64_BIN) $(LOADER64_BIN) $(KERNEL64_BIN) \
 		$(LOADER64_BIN) $(KERNEL64_BIN) $(FONT_DIR)/H04.FNT \
 		$(foreach f,$(PY64_FILES),$(notdir $(f))=$(f))
 
-$(TEST_IMG64_FILE) : $(IMG64_FILE) $(TEST_KERNEL64).bin $(APP64_TARGETS)
+$(TEST_IMG64_FILE) : $(MBR64_BIN) $(BOOT64_BIN) $(LOADER64_BIN) $(TEST_KERNEL64).bin \
+		$(APP64_TARGETS) $(FONT_DIR)/H04.FNT $(PY64_FILES) $(MKFAT32) 64bit/mk/x86_64.mk
 	@$(MKDIR) $(IMG64_DIR)
-	$(PYTHON) $(MKFAT32) --ext2-root $(ROOTFS64) $@ $(MBR64_BIN) $(BOOT64_BIN) \
+	$(PYTHON) $(MKFAT32) --ext2-root $(TEST_ROOTFS64) $@ $(MBR64_BIN) $(BOOT64_BIN) \
 		$(LOADER64_BIN) $(TEST_KERNEL64).bin $(FONT_DIR)/H04.FNT \
 		$(foreach app,$(APP64_NAMES),$(app)=$(BUILD64_DIR)/app/$(app)/$(app).elf) \
 		$(foreach f,$(PY64_FILES),$(notdir $(f))=$(f))

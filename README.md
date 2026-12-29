@@ -11,7 +11,7 @@ Mowkow OS는 한글로 명령어를 입력하고 프로그램을 작성할 수 �
 1. [실행 화면](#실행-화면)
 2. [처음 실행하기](#처음-실행하기)
 3. [명령어](#명령어)
-4. [선택 앱 — BusyBox ash와 나노](#busybox-ash와-나노)
+4. [BusyBox ash와 나노](#busybox-ash와-나노)
 
 **관련 문서**
 
@@ -48,6 +48,11 @@ git submodule update --init --recursive
 make run64
 ```
 
+기본 이미지에는 **GNU nano와 BusyBox ash**가 들어 있습니다. 첫 빌드에서 필요한 원본을
+내려받아 SHA-256을 확인하고 대상 아키텍처의 mlibc와 두 앱을 빌드합니다.
+이후에는 `out/unix64/`에 저장한 원본과 mlibc를 재사용합니다.
+[오프라인 빌드와 준비물](64bit/unix64/mlibc/README.md)을 참고하세요.
+
 새 이미지에서는 비밀번호가 설정된 계정이 없어 바로 root 셸이 열립니다.
 `~ $`가 보이면 아래 명령을 한 줄씩 입력해 보세요. 기본 입력은 한글이며
 **Shift+Space**로 한영을 전환합니다. `~`는 현재 사용자의 홈 디렉터리입니다.
@@ -73,8 +78,8 @@ QEMU를 강제로 닫거나 전원을 끊으면 다음 부팅에서 ext2가 읽�
 
 | 대상 | 빌드 | 산출물과 실행 방법 |
 |---|---|---|
-| [x86_64 / QEMU](docs/platforms/x86_64.md#빌드와-실행) | `make x86_64` | `img64/mowkow64.img`를 `make run64`(IDE) 또는 `make run64-ahci`(q35)로 실행 |
-| [Raspberry Pi 5 / AArch64](docs/platforms/raspberry-pi-5.md#sd-카드-준비와-부팅) | `make aarch64` | `build64/aarch64-boot/`의 파일과 `build64/aarch64/root.ext2`를 SD 카드의 두 파티션에 각각 설치 |
+| [x86_64 / QEMU](docs/platforms/x86_64.md#빌드와-실행) | `make x86_64` | `img64/mowkow64-nano-busybox.img`를 `make run64`(IDE) 또는 `make run64-ahci`(q35)로 실행 |
+| [Raspberry Pi 5 / AArch64](docs/platforms/raspberry-pi-5.md#sd-카드-준비와-부팅) | `make aarch64` | `build64/aarch64-boot/`의 파일과 `build64/aarch64/root-nano-busybox.ext2`를 SD 카드의 두 파티션에 각각 설치 |
 | 32비트 참조 구현 | `make` | `img/haribote.img` FAT12 플로피를 `make run`으로 실행 |
 
 두 64비트 플랫폼은 ext2를 루트(`/`)로 사용합니다. 프로그램은 `/bin`, 계정 설정은
@@ -127,20 +132,14 @@ F12로 기본 콘솔의 전체 화면과 창 모드를 전환합니다. 창 모�
 
 ### BusyBox ash와 나노
 
-[mlibc 빌드 안내](64bit/unix64/mlibc/README.md)에 따라 대상 아키텍처의 sysroot를
-준비합니다. ash를 쓰려면 [BusyBox 원본과 도구](64bit/unix64/busybox/README.md)도 준비하세요.
+기본 로그인 셸은 [BusyBox ash](64bit/unix64/busybox/README.md)입니다.
+`복사`, `검색` 등 도구를 사용할 수 있고 `셸 파일`로 셸 스크립트를 실행합니다.
 
-```bash
-export UNIX64_LIBC_SYSROOT=/tmp/mowkow-mlibc-x86/sysroot
-export UNIX64_ARCHIVES=/tmp/mowkow-archives
-make run64 UNIX64_NANO=1 UNIX64_BUSYBOX=1
-```
+`나노 계산.py` 또는 `nano 계산.py`로 파일을 열고 Ctrl+S로 저장한 뒤 Ctrl+X로 나옵니다.
+저장 크기 상한은 줄바꿈을 포함해 64 KiB입니다. 덮어쓰기 도중 오류가 나면 일부만
+기록될 수 있으므로 닫기 전에 다른 파일로 저장하세요.
 
-- `UNIX64_BUSYBOX=1`은 로그인 셸을 ash로 바꾸고 `복사`, `검색` 등 도구를 설치합니다.
-  `셸 파일`로 셸 스크립트를 실행합니다.
-- `UNIX64_NANO=1`은 `나노`와 `nano`를 설치합니다. `나노 계산.py`로 파일을 열고
-  Ctrl+S로 저장한 뒤 Ctrl+X로 나옵니다. 저장 크기 상한은 줄바꿈을 포함해 64 KiB입니다.
-  덮어쓰기 도중 오류가 나면 일부만 기록될 수 있으므로 닫기 전에 다른 파일로 저장하세요.
-
-두 옵션을 켜면 `img64/mowkow64-nano-busybox.img`를 사용합니다. 조합마다 별도
-이미지가 생성되므로 기존 계정 설정과 저장 파일은 공유되지 않습니다.
+`UNIX64_BUSYBOX=0`은 기존 내장 셸과 도구를 사용하고 `UNIX64_NANO=0`은 나노를 뺍니다.
+두 앱을 모두 빼려면 `make run64 UNIX64_NANO=0 UNIX64_BUSYBOX=0`을 실행하세요.
+같은 옵션을 `x86_64`, `run64-ahci`, `aarch64`에도 적용할 수 있습니다.
+옵션 조합마다 디스크가 달라 기존 계정과 파일은 공유되지 않습니다.

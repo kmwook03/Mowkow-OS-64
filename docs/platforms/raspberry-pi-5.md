@@ -21,9 +21,10 @@ Raspberry Pi 5 포트는 펌웨어가 `0x80000` 주소에 직접 적재하는 AA
 
 * Raspberry Pi 5, microSD 카드, HDMI 디스플레이
 * 부팅 전에 연결한 USB 키보드, 마우스
-* `aarch64-none-elf-gcc`, `aarch64-none-elf-ld`,
+* `aarch64-none-elf-gcc`, `aarch64-none-elf-g++`, `aarch64-none-elf-ld`,
   `aarch64-none-elf-objcopy`, `aarch64-none-elf-nm`
-* GNU Make, Python 3, e2fsprogs(`mke2fs`, `debugfs`, `e2fsck`)
+* GNU Make 4.3 이상, Python 3.12 이상, 호스트 C 컴파일러, curl, patch,
+  Meson, Ninja, e2fsprogs(`mke2fs`, `debugfs`, `e2fsck`)
 * `third_party/micropython`과 `third_party/lwip` 서브모듈
 
 처음 clone한 저장소라면 서브모듈부터 준비합니다.
@@ -44,26 +45,17 @@ make aarch64
 
 * `build64/aarch64/kernel_2712.img`: Raspberry Pi 펌웨어가 적재하는 커널 이미지
 * `build64/aarch64-boot/`: SD 카드 부트 파티션에 복사할 완성 파일 묶음
-* `build64/aarch64/root.ext2`에 담긴 32 MiB UNIX 루트 파티션
+* `build64/aarch64/root-nano-busybox.ext2`에 담긴 32 MiB UNIX 루트 파티션
 
 부트 파일에는 `config.txt`, 커널, 한글 글꼴과 예제 스크립트가 포함됩니다.
-ext2에는 `/bin/init`, `/bin/login`, `/bin/sh`, 파이썬, 머꼬와 계정 설정이 있습니다.
+ext2에는 `/bin/init`, `/bin/login`, `/bin/sh`, 나노, BusyBox ash, 파이썬, 머꼬와 계정 설정이 있습니다.
 `make aarch64-stage`는 부트 파일을 다시 모으고 필요하면 루트 이미지도 갱신합니다.
 `make clean-a64`는 부트 파일과 루트 이미지를 포함한 AArch64 산출물을 지웁니다.
 
-[mlibc](../../64bit/unix64/mlibc/README.md)의 AArch64 sysroot를 준비하면
-`UNIX64_NANO=1`을 사용할 수 있습니다. `UNIX64_BUSYBOX=1`에는
-[BusyBox 원본](../../64bit/unix64/busybox/README.md)도 필요합니다.
-
-```bash
-export UNIX64_A64_LIBC_SYSROOT=/tmp/mowkow-mlibc-a64/sysroot
-export UNIX64_ARCHIVES=/tmp/mowkow-archives
-make aarch64 UNIX64_NANO=1 UNIX64_BUSYBOX=1
-```
-
-옵션에 따라 루트 이미지 이름은 `root-nano.ext2`, `root-busybox.ext2` 또는
-`root-nano-busybox.ext2`입니다. SD 카드의 두 번째 파티션에 설치할 때도 선택한
-이름을 사용합니다. 부트 파일 경로는 같습니다.
+[mlibc](../../64bit/unix64/mlibc/README.md)와 [BusyBox](../../64bit/unix64/busybox/README.md)는
+첫 빌드에서 자동으로 준비합니다. `UNIX64_NANO=0`이면 `root-busybox.ext2`,
+`UNIX64_BUSYBOX=0`이면 `root-nano.ext2`, 둘 다 0이면 `root.ext2`를 만듭니다.
+SD 카드의 두 번째 파티션에 설치할 때도 선택한 이름을 사용합니다. 부트 파일 경로는 같습니다.
 
 staging은 같은 파일시스템의 임시 디렉터리에 복사하고 파일 목록과 SHA-256을
 검증한 뒤 공개합니다. 기존 staging을 갱신할 때는 Linux libc의 `renameat2`
@@ -91,9 +83,9 @@ make aarch64 \
 
 ```bash
 ls build64/aarch64-boot/
-e2fsck -fn build64/aarch64/root.ext2
-for program in init login sh python mowkow; do
-    debugfs -R "stat /bin/$program" build64/aarch64/root.ext2
+e2fsck -fn build64/aarch64/root-nano-busybox.ext2
+for program in init login sh ash nano 나노 python mowkow; do
+    debugfs -R "stat /bin/$program" build64/aarch64/root-nano-busybox.ext2
 done
 lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,MODEL
 ```
@@ -384,6 +376,6 @@ framebuffer_type 상위 비트로 BGR을 전달합니다.
 make aarch64 BOOT_TEST64=1 BUILD64_DIR=build64/boot-test
 ```
 
-이 구성은 `build64/boot-test/aarch64-boot/`와 `build64/boot-test/aarch64/root.ext2`를
+이 구성은 `build64/boot-test/aarch64-boot/`와 `build64/boot-test/aarch64/root-nano-busybox.ext2`를
 만듭니다. 시험 커널은 부팅 중 파일을 만들거나 갱신합니다. 일반 부팅으로 돌아가려면
 기본 빌드의 부트 파일을 다시 설치하세요.

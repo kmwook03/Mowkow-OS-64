@@ -120,7 +120,7 @@ free-list 조작은 `platform_irq_save64()`/`platform_irq_restore64()`로 보호
 프로세스 그룹으로 파이프라인과 전경·배경 작업을 관리합니다.
 커널의 PID 1은 부모를 잃은 프로세스를 인계받습니다. 창마다 시작하는 `init`은
 별도의 사용자 프로세스입니다. 기본 명령은 UNIX SDK의 시스템 콜을 직접 사용하고,
-선택 앱인 BusyBox와 nano는 mlibc를 정적으로 링크합니다.
+기본 셸 ash를 제공하는 BusyBox와 nano는 mlibc를 정적으로 링크합니다.
 
 `fork`는 호출한 스레드만 자식에 만들고 전용 메모리를 즉시 복사합니다.
 `execve`는 새 주소 공간에 이미지와 스택을 준비합니다. 준비에 실패하면 기존
@@ -261,7 +261,7 @@ mount 전에 BPB와 볼륨 geometry를 검증하고, FAT chain은 클러스터 �
 복귀하는 지점에서 종료됩니다. `setsid`로 창을 떠난 프로세스는 계속 실행됩니다.
 `console64_reap_closed()`가 남은 참조와 태스크를 정리한 뒤에 슬롯을 재사용합니다.
 
-기본 셸에서는 TTY가 줄 편집을, 콘솔이 한글 조합을 처리합니다. 조합 중인 글자는
+기존 셸(`UNIX64_BUSYBOX=0`)에서는 TTY가 줄 편집을, 콘솔이 한글 조합을 처리합니다. 조합 중인 글자는
 화면에만 표시하고 확정된 UTF-8 바이트를 프로그램에 넘깁니다. ash와 nano는
 터미널 모드를 바꿔 직접 입력을 처리합니다. 창 크기가 바뀌면 전경 그룹에
 SIGWINCH를 보냅니다. v0 회귀 앱의 raw 이벤트 링은 별도로 유지합니다.
@@ -297,7 +297,7 @@ make check64       # 위 검사와 두 아키텍처의 증분 빌드
 `check64`에는 양쪽 OS, `unix64-sdk`, `unix64-bin`, v0 앱과 나노 호환 계층·앱
 빌드가 포함됩니다. 기본 SDK에는 UAPI, 시스템 콜 래퍼, CRT 진입점과 링커 스크립트가
 들어갑니다. [mlibc](../64bit/unix64/mlibc/README.md)와 이를 사용하는 UNIX nano,
-[BusyBox](../64bit/unix64/busybox/README.md)는 별도로 빌드합니다.
+[BusyBox](../64bit/unix64/busybox/README.md)도 두 아키텍처에서 함께 빌드합니다.
 
 | 검사 | 확인할 수 있는 범위 |
 |---|---|

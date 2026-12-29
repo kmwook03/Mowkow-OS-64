@@ -1,7 +1,8 @@
-# Optional upstream input. No fetches or host configuration in the normal gate.
+# The configured source tree is shared by both cross-compilers.
 BUSYBOX64_DIR = $(UNIX64_DIR)/busybox
 BUSYBOX64_STAGE = $(BUILD64_DIR)/busybox-upstream
-BUSYBOX64_ARCHIVE = $(UNIX64_ARCHIVES)/busybox-1.37.0.tar.bz2
+BUSYBOX64_ARCHIVE_DIR = $(or $(UNIX64_ARCHIVES),$(UNIX64_CACHE)/archives)
+BUSYBOX64_ARCHIVE = $(BUSYBOX64_ARCHIVE_DIR)/busybox-1.37.0.tar.bz2
 
 .PHONY : unix64-busybox-prepare
 unix64-busybox-prepare : $(BUSYBOX64_STAGE)/.prepared
@@ -9,8 +10,7 @@ unix64-busybox-prepare : $(BUSYBOX64_STAGE)/.prepared
 $(BUSYBOX64_STAGE)/.prepared : $(BUSYBOX64_DIR)/busybox.config \
 	$(BUSYBOX64_DIR)/series $(addprefix $(BUSYBOX64_DIR)/,$(file <$(BUSYBOX64_DIR)/series)) \
 	64bit/tools/prepare_busybox64.py 64bit/tools/unix_libc_probe64.py \
-	$(if $(UNIX64_ARCHIVES),$(BUSYBOX64_ARCHIVE))
-	@test -n "$(UNIX64_ARCHIVES)" || { echo 'Set UNIX64_ARCHIVES'; exit 1; }
+	$(BUSYBOX64_ARCHIVE)
 	$(PYTHON) 64bit/tools/prepare_busybox64.py --archive "$(BUSYBOX64_ARCHIVE)" \
 		--output "$(BUSYBOX64_STAGE)"
 
@@ -52,10 +52,6 @@ BB64_$(1)_OBJS = $$(BB64_$(1))/main.o $$(BB64_$(1))/utf864.o $$(BB64_$(1)_CORE)
 .PHONY : unix64-busybox-$(1)
 unix64-busybox-$(1) : $(UNIX64_BUILD)/$(1)/bin/busybox.elf
 
-ifeq ($(strip $(3)),)
-$(UNIX64_BUILD)/$(1)/bin/busybox.elf : unix64-busybox-force
-	@echo "Set the $(1) mlibc sysroot for BusyBox"; exit 1
-else
 $$(BB64_$(1))/.sysroot : unix64-busybox-force
 	@$$(MKDIR) $$(dir $$@)
 	@if test ! -f $$@ || test "$$$$(cat $$@)" != "$(abspath $(3))"; then \
@@ -84,11 +80,10 @@ $(UNIX64_BUILD)/$(1)/bin/busybox.elf : $$(BB64_$(1)_OBJS) $(3)/usr/lib/unix64.ld
 		$$$$($(2) -print-file-name=crtend.o)
 
 -include $$(BB64_$(1)_OBJS:.o=.d)
-endif
 endef
 
-$(eval $(call BUSYBOX64_RULES,x86_64,$(X64_CC),$(UNIX64_LIBC_SYSROOT),-mno-red-zone))
-$(eval $(call BUSYBOX64_RULES,aarch64,$(A64_CC),$(UNIX64_A64_LIBC_SYSROOT),-mno-outline-atomics))
+$(eval $(call BUSYBOX64_RULES,x86_64,$(X64_CC),$(UNIX64_X86_LIBC),-mno-red-zone))
+$(eval $(call BUSYBOX64_RULES,aarch64,$(A64_CC),$(UNIX64_A64_LIBC),-mno-outline-atomics))
 
 .PHONY : unix64-busybox
 unix64-busybox : unix64-busybox-x86_64 $(if $(UNIX64_A64_LIBC_SYSROOT),unix64-busybox-aarch64)

@@ -26,10 +26,6 @@ UNANO64_$(1)_CORE = $$(addprefix $$(UNANO64_$(1))/vendor/,$$(addsuffix .o,$$(NAN
 .PHONY : unix64-nano-$(1)
 unix64-nano-$(1) : $(UNIX64_BUILD)/$(1)/bin/nano.elf
 
-ifeq ($(strip $(3)),)
-$(UNIX64_BUILD)/$(1)/bin/nano.elf : unix64-nano-force
-	@echo "Set the $(1) mlibc sysroot for nano"; exit 1
-else
 # A different sysroot may have older headers and archives.
 $$(UNANO64_$(1))/.sysroot : unix64-nano-force
 	@$$(MKDIR) $$(dir $$@)
@@ -59,11 +55,10 @@ $(UNIX64_BUILD)/$(1)/bin/nano.elf : $$(UNANO64_$(1)_PORT) $$(UNANO64_$(1)_CORE) 
 		$$$$($(2) -print-file-name=crtend.o)
 
 -include $$(UNANO64_$(1)_PORT:.o=.d) $$(UNANO64_$(1)_CORE:.o=.d)
-endif
 endef
 
-$(eval $(call UNANO64_RULES,x86_64,$(X64_CC),$(UNIX64_LIBC_SYSROOT),-mno-red-zone))
-$(eval $(call UNANO64_RULES,aarch64,$(A64_CC),$(UNIX64_A64_LIBC_SYSROOT),-mno-outline-atomics))
+$(eval $(call UNANO64_RULES,x86_64,$(X64_CC),$(UNIX64_X86_LIBC),-mno-red-zone))
+$(eval $(call UNANO64_RULES,aarch64,$(A64_CC),$(UNIX64_A64_LIBC),-mno-outline-atomics))
 
 .PHONY : unix64-nano
 unix64-nano : unix64-nano-x86_64 $(if $(UNIX64_A64_LIBC_SYSROOT),unix64-nano-aarch64)

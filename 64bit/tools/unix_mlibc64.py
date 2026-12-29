@@ -81,7 +81,6 @@ def build(archives: Path, work: Path, architecture: str, jobs: int, sdk: Path) -
     run(["ninja", "-C", str(output), "install"], work, dict(env, DESTDIR=str(sysroot)))
     shutil.copytree(sdk, sysroot, dirs_exist_ok=True)
     (work / "sources.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print(f"Mowkow {architecture} mlibc built: {sysroot}")
 
 
 def main() -> None:
@@ -96,6 +95,7 @@ def main() -> None:
         parser.error("jobs must be between 1 and 32")
     sdk = args.sdk or ROOT / "build64/unix64" / args.architecture / "sysroot"
     build(args.archives.resolve(), args.work.resolve(), args.architecture, args.jobs, sdk.resolve())
+    print(f"Mowkow {args.architecture} mlibc built: {args.work.resolve() / 'sysroot'}")
 
 
 if __name__ == "__main__":

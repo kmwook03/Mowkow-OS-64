@@ -7,7 +7,7 @@
 #   common/mk/config.mk    디렉터리, 도구, 컴파일 옵션 (공통)
 #   32bit/mk/x86.mk        32비트 트리: 32bit/src, 32bit/app -> img/haribote.img
 #   64bit/mk/micropython.mk 사용자 MicroPython 소스 목록
-#   64bit/mk/x86_64.mk     64비트 트리: 64bit/src64, 64bit/app64 -> img64/mowkow64.img
+#   64bit/mk/x86_64.mk     64비트 트리: 64bit/src64, 64bit/app64 -> img64/mowkow64-nano-busybox.img
 #
 # 무엇을 만들 수 있는지는 `make help`.
 # ===========================================================================
@@ -29,10 +29,12 @@ include 64bit/mk/unix64.mk
 .PHONY : default help info \
 	run iso clean $(APPS) \
 	x86_64 run64 run64-ahci parity64 parity64-ahci clean64 mpy-qstr \
-	aarch64 aarch64-stage aarch64-mpy-foundation clean-a64 \
+	AArch64 aarch64 aarch64-stage aarch64-mpy-foundation clean-a64 \
 	style64 check64 test64-host test64-qemu test64-qemu-ahci
 
 default : $(IMG_FILE)
+
+AArch64 : aarch64
 
 help :
 	@echo "Mowkow OS"
@@ -43,8 +45,9 @@ help :
 	@echo "    make iso        이미지를 ISO로 변환"
 	@echo "    make clean      build/ img/ 지우기"
 	@echo ""
-	@echo "  64비트 (64bit/  ->  img64/mowkow64.img)"
-	@echo "    make x86_64     이미지 빌드"
+	@echo "  64비트 (64bit/  ->  $(IMG64_FILE))"
+	@echo "    make x86_64     나노·BusyBox 포함 이미지 빌드"
+	@echo "    UNIX64_NANO=0 UNIX64_BUSYBOX=0  나노와 BusyBox 없이 빌드"
 	@echo "    make run64      QEMU로 실행 (IDE, ATA PIO 경로)"
 	@echo "    make run64-ahci QEMU로 실행 (q35 + AHCI 경로)"
 	@echo "    make parity64   머꼬 병행 검사 (호스트 CPython과 견주기)"
@@ -54,7 +57,7 @@ help :
 	@echo "    TASK_STACK_DEBUG64=1  태스크 스택 guard/사용량 검사를 활성화"
 	@echo ""
 	@echo "  Raspberry Pi 5 (AArch64, M9)"
-	@echo "    make aarch64    Pi 5 커널·부트 파일·ext2 루트 파티션 빌드"
+	@echo "    make aarch64    Pi 5 커널·부트 파일·나노와 BusyBox가 담긴 ext2 빌드"
 	@echo "    make aarch64-stage  build64/aarch64-boot/ 동기화"
 	@echo "    make clean-a64  AArch64 빌드 산출물 지우기"
 	@echo ""

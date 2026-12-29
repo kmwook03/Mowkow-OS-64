@@ -2,14 +2,15 @@
 
 [프로젝트 소개](../../../README.md) · [mlibc 빌드](../mlibc/README.md) · [공통 시스템 구조](../../../docs/architecture.md)
 
-`UNIX64_BUSYBOX=1`을 켜면 로그인 셸 `/bin/sh`가 ash로 바뀌고 도구 15개가
+기본 이미지에 로그인 셸 ash(`/bin/sh`)와 도구 15개가
 설치된다. 한글 이름과 영어 이름 모두 ext2의 `/bin`에 있는 같은 정적 ELF의
 하드 링크다. `main.c`가 호출 이름으로 도구를 선택한다.
 
 ## 원본 준비
 
 저장소 루트에서 실행한다. 호스트 C 컴파일러, GNU Make, `patch`, Python 3.12
-이상이 필요하다. [공식 원본](https://busybox.net/downloads/busybox-1.37.0.tar.bz2)을
+이상이 필요하다. 기본 빌드는 원본을 자동으로 내려받는다.
+오프라인에서 빌드하려면 [공식 원본](https://busybox.net/downloads/busybox-1.37.0.tar.bz2)을
 mlibc 압축 파일과 같은 `UNIX64_ARCHIVES` 디렉터리에 둔다.
 
 ```bash
@@ -37,29 +38,20 @@ SELinux, PAM, utmp, lastlog, Linux reflink는 사용하지 않는다.
 
 ## 정적 링크와 실행
 
-[mlibc 빌드](../mlibc/README.md)를 마친 뒤 대상에 맞는 sysroot를 지정한다.
+기본 빌드에서 [mlibc](../mlibc/README.md)를 준비해 나노와 BusyBox를 함께 링크한다.
 
 ```bash
-export UNIX64_ARCHIVES=/tmp/mowkow-archives
-export UNIX64_LIBC_SYSROOT=/tmp/mowkow-mlibc-x86/sysroot
-make run64 UNIX64_BUSYBOX=1
+make run64       # IDE
+make run64-ahci  # AHCI
+make aarch64     # Pi 5
 ```
 
-위 명령은 `img64/mowkow64-busybox.img`를 만든 뒤 IDE로 부팅한다. AHCI에서는
-`make run64-ahci UNIX64_BUSYBOX=1`을 사용한다. 아래는 Pi 5용 빌드 예다.
-
-```bash
-export UNIX64_A64_LIBC_SYSROOT=/tmp/mowkow-mlibc-a64/sysroot
-make aarch64 UNIX64_BUSYBOX=1
-```
-
+QEMU는 `img64/mowkow64-nano-busybox.img`를 사용한다.
 [Pi 5 설치 절차](../../../docs/platforms/raspberry-pi-5.md#sd-카드-준비와-부팅)에 따라
-`build64/aarch64-boot/`와 `build64/aarch64/root-busybox.ext2`를 사용한다.
+`build64/aarch64-boot/`와 `build64/aarch64/root-nano-busybox.ext2`를 사용한다.
 
-- `make unix64-busybox`는 x86_64 ELF를 빌드한다. AArch64 sysroot도 설정하면
-  양쪽 ELF를 만든다. AArch64만 링크하려면 `make unix64-busybox-aarch64`를 사용한다.
-- 이미지 빌드에 `UNIX64_NANO=1`을 함께 주면 파일 이름이
-  `mowkow64-nano-busybox.img` 또는 `root-nano-busybox.ext2`가 된다.
+- ELF만 만들려면 `make unix64-busybox-x86_64` 또는 `make unix64-busybox-aarch64`를 실행한다.
+- `UNIX64_BUSYBOX=0`은 기존 셸과 도구를 사용한다. `UNIX64_NANO=0`은 나노를 뺀다.
   옵션 조합이 다른 이미지의 홈 디렉터리와 계정 정보는 독립적이다.
 
 ## 사용 예
@@ -106,11 +98,11 @@ make aarch64 UNIX64_BUSYBOX=1
 ```bash
 make test64-busybox
 make test64-busybox-ahci
-make test64-login UNIX64_BUSYBOX=1 UNIX64_NANO=1
-make test64-login-ahci UNIX64_BUSYBOX=1 UNIX64_NANO=1
+make test64-login
+make test64-login-ahci
 ```
 
-처음 두 목표는 BusyBox 옵션을 자동으로 켜고 일반 이미지의 복제본에서 로그인,
+처음 두 목표는 기본 이미지의 복제본에서 로그인,
 한글 명령·경로, 스크립트, 작업 제어, 파이프, 권한과 종료 상태를 확인한다.
 `BUSYBOX_LOG64`로 로그 경로를 바꿀 수 있다. 마지막 두 목표는 나노까지 설치한
 이미지의 로그인과 창 재사용, 종료 권한을 검사한다.
