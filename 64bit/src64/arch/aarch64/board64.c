@@ -66,6 +66,7 @@ void aarch64_high_main(void)
 {
 	struct PI5_HID64 keyboard = { 0 }, mouse = { 0 };
 	struct BOOTINFO64 bootinfo;
+	const uint8_t *font;
 	uint32_t rp1_bar0;
 	uint32_t rp1_bar1;
 	uint32_t rp1_chip_id;
@@ -134,7 +135,8 @@ void aarch64_high_main(void)
 		arch64_dbg_puts("\n");
 		arch64_panic_blink(6);
 	}
-	aarch64_boot_mount64();
+	if (aarch64_boot_mount64(0, &font)) { arch64_panic_blink(7); }
+	arch64_fb_set_hangul_font(font);
 	arch64_dbg_puts("M4: SDHCI + FAT32 + Hangul font OK\n");
 	rp1_vendor_device = 0;
 	rp1_class_revision = 0;

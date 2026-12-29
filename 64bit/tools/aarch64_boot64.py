@@ -39,7 +39,9 @@ def check_serial(log: str, memory: int) -> None:
     if not low or not high or not LOAD <= int(low[1], 16) < 0x40800000 or (
             int(high[1], 16) != HIGH + int(low[1], 16)):
         raise RuntimeError("incorrect PC across the MMU switch")
-    check_scheduler(lines[6:])
+    check_scheduler(lines[6:12])
+    if lines[12:] != ["virt: rejected virtio-blk unavailable"]:
+        raise RuntimeError("diskless boot must reject missing storage")
 
 
 def check_scheduler(lines: list[str]) -> None:
@@ -100,7 +102,7 @@ def boot(qemu: str, image: Path, memory: int, serial: Path) -> None:
         "-device", "virtio-keyboard-device", "-device", "virtio-mouse-device",
     ]
     print(shlex.join(command), flush=True)
-    marker = b"FP/SIMD: a=" if memory == 1024 else b"virt: rejected "
+    marker = b"virt: rejected "
     commands = (
         b'{"execute":"qmp_capabilities"}\n'
         b'{"execute":"human-monitor-command","arguments":{"command-line":"info registers"},'

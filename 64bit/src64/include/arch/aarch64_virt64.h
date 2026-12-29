@@ -40,6 +40,7 @@ static inline struct VIRT_RANGE64 virt_mmio_range64(const struct VIRT_BOARD64 *b
 
 /* Boot task, after the scheduler starts. Publish only a flush-capable disk. */
 int virtio_blk_probe64(const struct VIRT_BOARD64 *board, const struct BLOCK64_OPS **out);
+int virtio_blk_boot_error64(void);
 
 /* Boot only, IRQs masked. Validate the DTB before mapping, test after the jump. */
 int virt_mmu_init64(const struct VIRT_BOARD64 *board);

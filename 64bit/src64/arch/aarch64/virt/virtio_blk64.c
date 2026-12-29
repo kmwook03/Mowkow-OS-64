@@ -15,6 +15,15 @@ enum REQUEST64 { READ64 = 0, WRITE64 = 1, FLUSH64 = 4 };
 
 static uintptr_t base64;
 static uint64_t capacity64;
+static int io_error64;
+
+/* ext2 can still mount read-only after a failed dirty mark or flush.
+ * Keep that failure visible to the boot task even after a successful read.
+ */
+int virtio_blk_boot_error64(void)
+{
+	return io_error64;
+}
 static struct VIRTIO_QUEUE64 queue64;
 static struct {
 	uint32_t type, reserved;
@@ -25,6 +34,7 @@ static uint8_t status64;
 
 static int offline64(int error)
 {
+	io_error64 = error;
 	capacity64 = 0;
 	/* Probe can retry only after this same device acknowledges reset. */
 	if (!virtio_reset64(base64)) { base64 = 0; }
@@ -70,6 +80,7 @@ static int request64(enum REQUEST64 type, uint64_t lba, uint32_t bytes)
 	if (status64) {
 		/* An I/O error can complete without returning read data. */
 		error = status64 == 1 ? -5 : -95;
+		io_error64 = error;
 		aarch64_poll_fail64("virtio-blk", type == READ64 ? "read" :
 			(type == WRITE64 ? "write" : "flush"), "request status",
 			(uintptr_t) &status64, status64, error);
@@ -146,6 +157,7 @@ int virtio_blk_probe64(const struct VIRT_BOARD64 *board, const struct BLOCK64_OP
 	}
 	if (virtio_ready64(base64)) { return fail64("driver ready", -5); }
 	capacity64 = ((uint64_t) high << 32) | low;
+	io_error64 = 0;
 	*out = &ops;
 	return 0;
 }
