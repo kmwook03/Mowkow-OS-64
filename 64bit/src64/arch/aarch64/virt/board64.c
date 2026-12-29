@@ -82,7 +82,7 @@ void aarch64_main(void)
 	}
 	arch64_dbg_puts("virt: DTB OK\n");
 	trace_mmu64();
-	virt_mmu_init64();
+	if (virt_mmu_init64(&board64)) { stop64("MMIO mapping"); }
 	arch64_enter_high();
 }
 
@@ -90,5 +90,7 @@ void aarch64_high_main(void)
 {
 	arch64_mmu_finish_high();
 	trace_mmu64();
+	if (virt_mmu_self_test64(&board64)) { stop64("MMU self-test"); }
+	arch64_dbg_puts("virt: RAM and MMIO high, low aliases absent, EL0 denied\n");
 	for (;;) { arch64_halt(); }
 }

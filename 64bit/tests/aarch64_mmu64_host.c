@@ -116,8 +116,28 @@ static void cache64(void)
 }
 int main(void)
 {
+	struct VIRT_BOARD64 board = {
+		.ram = { 0x40000000, 0x80000000 },
+		.uart = { 0x9000000, 0x9001000 },
+		.distributor = { 0x8000000, 0x8010000 },
+		.cpu = { 0x8010000, 0x8020000 },
+		.fw_cfg = { 0x9020000, 0x9020018 }
+	};
+
 	pool64(); tables64(); cache64();
-	virt_mmu_init64();
+	for (size_t i = 0; i < 32; i++) {
+		uintptr_t start = 0xa000000 + i * 512;
+
+		board.slots[i] = (struct VIRT_RANGE64) { start, start + 512 };
+	}
+	board.slots[31].end = 0x40000001;
+	assert(virt_mmu_init64(&board) == -22);
+	board.slots[31].end = 0xb000000;
+	assert(virt_mmu_init64(&board) == -12);
+	assert(!bootstrap_l1[0] && !ttbr1_l1[1] && !mmio_l2[72] && !mmio_l3[0][0]);
+	board.slots[31].end = 0xa004000;
+	assert(!virt_mmu_init64(&board));
+	assert(virt_mmu_init64(&board) == -16);
 	assert(bootstrap_l1[1] == ((uintptr_t) low_l2 | 3));
 	assert(bootstrap_l1[0] == ((uintptr_t) mmio_l2 | 3));
 	assert(!memcmp(bootstrap_l1, ttbr1_l1, sizeof(ttbr1_l1)));
@@ -125,6 +145,10 @@ int main(void)
 	assert(low_l3[511][511] == UINT64_C(0x004000007ffff703));
 	assert(mmio_l2[72] == ((uintptr_t) mmio_l3[0] | 3));
 	assert(mmio_l3[0][0] == UINT64_C(0x0060000009000407));
+	assert(mmio_l3[0][32] == UINT64_C(0x0060000009020407));
+	assert(mmio_l3[1][31] == UINT64_C(0x006000000801f407));
+	assert(mmio_l3[2][3] == UINT64_C(0x006000000a003407));
+	assert(!mmio_l3[2][4] && !mmio_l3[1][32]);
 	assert(!mmio_l3[0][1] && !mmio_l2[71] && !mmio_l2[73]);
 
 	/* Simulate a second cold boot with Pi MMIO ownership. */

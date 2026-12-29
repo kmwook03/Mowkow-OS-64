@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #define TABLE_ENTRIES 512U
+#define MMIO_TABLES64 5U
 #define PAGE_SIZE 4096ULL
 #define L2_SPAN (1ULL << 21)
 #define LOW_RAM_SIZE AARCH64_RAM_BYTES64
@@ -49,7 +50,7 @@ static uint64_t low_l2[TABLE_ENTRIES] __attribute__((aligned(PAGE_SIZE)));
 static uint64_t low_l3[TABLE_ENTRIES][TABLE_ENTRIES]
 	__attribute__((aligned(PAGE_SIZE)));
 static uint64_t mmio_l2[TABLE_ENTRIES] __attribute__((aligned(PAGE_SIZE)));
-static uint64_t mmio_l3[5][TABLE_ENTRIES] __attribute__((aligned(PAGE_SIZE)));
+static uint64_t mmio_l3[MMIO_TABLES64][TABLE_ENTRIES] __attribute__((aligned(PAGE_SIZE)));
 
 static uint64_t table_descriptor64(const void *table)
 {
@@ -202,7 +203,7 @@ static int map_device_window64(uint64_t address, unsigned int table_index)
 	unsigned int l2_index;
 	unsigned int page;
 
-	if (table_index >= 5U || address >= (1ULL << 39) ||
+	if (table_index >= MMIO_TABLES64 || address >= (1ULL << 39) ||
 		(address / L1_SPAN != MAILBOX_BASE / L1_SPAN &&
 		address / L1_SPAN != SDHCI_BASE / L1_SPAN)) { return -22; }
 	window_base = address & ~(L2_SPAN - 1);
@@ -318,22 +319,46 @@ static void enable_mmu64(void)
 #endif
 }
 
-void virt_mmu_init64(void)
+int virt_mmu_init64(const struct VIRT_BOARD64 *board)
 {
-	const unsigned int window = VIRT_PL011_BASE64 / L2_SPAN;
-	const unsigned int page = (VIRT_PL011_BASE64 % L2_SPAN) / PAGE_SIZE;
+	uint8_t owner[TABLE_ENTRIES] = { 0 };
+	unsigned int next = 0;
 
 	_Static_assert(VIRT_RAM_BASE64 == L1_SPAN && AARCH64_RAM_BYTES64 == L1_SPAN,
 		"virt RAM must occupy L1 slot 1");
-	_Static_assert(VIRT_PL011_BASE64 < L1_SPAN && VIRT_PL011_BASE64 % PAGE_SIZE == 0,
-		"PL011 must start on a page in L1 slot 0");
+	if (!board || board->ram.start != VIRT_RAM_BASE64 ||
+		board->ram.end != VIRT_RAM_BASE64 + L1_SPAN ||
+		board->uart.start != VIRT_PL011_BASE64) { return -22; }
+	/* One L3 per occupied 2 MiB window. Preflight every range before
+	 * publishing any tables, including windows shared by several devices.
+	 */
+	for (size_t i = 0; i < VIRT_MMIO_COUNT64; i++) {
+		struct VIRT_RANGE64 r = virt_mmio_range64(board, i);
+
+		if (!r.start || r.start >= r.end || r.end > L1_SPAN) { return -22; }
+		for (size_t w = r.start / L2_SPAN; w <= (r.end - 1) / L2_SPAN; w++) {
+			if (mmio_l2[w]) { return -16; }
+			if (owner[w]) { continue; }
+			if (next == MMIO_TABLES64) { return -12; }
+			owner[w] = (uint8_t) ++next;
+		}
+	}
 	map_ram64(VIRT_RAM_BASE64);
-	/* Only the UART is live. Keep its device page privileged and XN. */
-	mmio_l3[0][page] = device_page_descriptor64(VIRT_PL011_BASE64);
-	mmio_l2[window] = table_descriptor64(mmio_l3[0]);
+	for (size_t i = 0; i < VIRT_MMIO_COUNT64; i++) {
+		struct VIRT_RANGE64 r = virt_mmio_range64(board, i);
+
+		for (uint64_t pa = r.start & ~(PAGE_SIZE - 1); pa < r.end; pa += PAGE_SIZE) {
+			size_t window = pa / L2_SPAN;
+			uint64_t *table = mmio_l3[owner[window] - 1];
+
+			mmio_l2[window] = table_descriptor64(table);
+			table[(pa % L2_SPAN) / PAGE_SIZE] = device_page_descriptor64(pa);
+		}
+	}
 	bootstrap_l1[0] = table_descriptor64(mmio_l2);
 	ttbr1_l1[0] = table_descriptor64(mmio_l2);
 	enable_mmu64();
+	return 0;
 }
 
 void arch64_mmu_finish_high(void)
@@ -429,6 +454,34 @@ int arch64_mmu_self_test(void)
 	/* TTBR1 kernel mappings are privileged-only even when translated as EL0. */
 	if (accessible_el0_64(high) != 0) {
 		return -5;
+	}
+	return 0;
+}
+
+static int private_alias64(uintptr_t pa)
+{
+	uintptr_t translated;
+	uintptr_t high = arch64_phys_to_virt(pa);
+
+	return translate_el1_64(pa, &translated) != 0 &&
+		translate_el1_64(high, &translated) == 0 && translated == pa &&
+		!accessible_el0_64(high);
+}
+
+int virt_mmu_self_test64(const struct VIRT_BOARD64 *board)
+{
+	uintptr_t pc = (uintptr_t) virt_mmu_self_test64;
+	uintptr_t unused;
+
+	if (pc < ARCH64_KERNEL_VA_BASE || !private_alias64(arch64_virt_to_phys(pc)) ||
+		!private_alias64(board->ram.start) || !private_alias64(board->ram.end - 1) ||
+		translate_el1_64(arch64_phys_to_virt(board->ram.end), &unused) == 0) {
+		return -14;
+	}
+	for (size_t i = 0; i < VIRT_MMIO_COUNT64; i++) {
+		struct VIRT_RANGE64 r = virt_mmio_range64(board, i);
+
+		if (!private_alias64(r.start) || !private_alias64(r.end - 1)) { return -5; }
 	}
 	return 0;
 }

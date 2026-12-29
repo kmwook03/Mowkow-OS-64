@@ -14,6 +14,7 @@ from pathlib import Path
 HIGH = 0xffffff8000000000
 LOAD = 0x40080000
 TIMEOUT = 10
+MMU_OK = "virt: RAM and MMIO high, low aliases absent, EL0 denied"
 
 
 def check_serial(log: str, memory: int) -> None:
@@ -31,7 +32,7 @@ def check_serial(log: str, memory: int) -> None:
         if lines[2:] != ["virt: rejected RAM size (require 1 GiB)"]:
             raise RuntimeError("unsupported RAM passed validation")
         return
-    if len(lines) != 5 or lines[2] != "virt: DTB OK":
+    if len(lines) != 6 or lines[2] != "virt: DTB OK" or lines[5] != MMU_OK:
         raise RuntimeError("missing device or MMU diagnostics")
     low = re.fullmatch(r"virt: MMU off pc=(0x[0-9a-f]{16})", lines[3])
     high = re.fullmatch(r"virt: MMU on pc=(0x[0-9a-f]{16})", lines[4])
@@ -64,7 +65,7 @@ def boot(qemu: str, image: Path, memory: int, serial: Path) -> None:
         "-device", "virtio-keyboard-device", "-device", "virtio-mouse-device",
     ]
     print(shlex.join(command), flush=True)
-    marker = b"virt: MMU on pc=" if memory == 1024 else b"virt: rejected "
+    marker = MMU_OK.encode() if memory == 1024 else b"virt: rejected "
     commands = (
         b'{"execute":"qmp_capabilities"}\n'
         b'{"execute":"human-monitor-command","arguments":{"command-line":"info registers"},'
