@@ -6,91 +6,12 @@
 #include <bootinfo64.h>
 #include <block64.h>
 #include <console64.h>
-#include <tty64.h>
-#include <fd64.h>
-#include <vfs64.h>
 #include <fifo64.h>
 #include <graphic64.h>
 #include <gui64.h>
-#include <hangul64.h>
-#include <memory64.h>
-#include <net64.h>
-#include <sheet64.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <usbhid64.h>
-#include <window64.h>
-
-/* Kernel-lifetime storage shared by framebuffer, windows and consoles. */
-static uint8_t disk_hangul_font[HANGUL64_FONT_SIZE];
-static struct SHEET64 *boot_console_sheet64;
-
-static int load_hangul_font64(void)
-{
-	struct FDHANDLE64 fh;
-	size_t loaded;
-	size_t n;
-
-	if (fd64_open(&fh, "H04.FNT") == 0 || fh.info.size != HANGUL64_FONT_SIZE) {
-		return -1;
-	}
-	loaded = 0;
-	while (loaded < HANGUL64_FONT_SIZE) {
-		n = fd64_read(&fh, disk_hangul_font + loaded,
-			HANGUL64_FONT_SIZE - loaded);
-		if (n == 0) {
-			return -1;
-		}
-		loaded += n;
-	}
-	arch64_fb_set_hangul_font(disk_hangul_font);
-	return 0;
-}
-
-static int init_gui64(const struct BOOTINFO64 *bootinfo)
-{
-	struct SHEET64 *console_sheet;
-
-	console_sheet = gui64_init(bootinfo);
-	if (console_sheet == NULL || console_sheet->buf == NULL ||
-			console_sheet->bxsize != bootinfo->scrnx ||
-			console_sheet->bysize <= 0 || console_sheet->bysize > bootinfo->scrny) {
-		return -1;
-	}
-	boot_console_sheet64 = console_sheet;
-	window64_set_hangul_font(disk_hangul_font);
-	return aarch64_boot_smoke_gui64(bootinfo, console_sheet);
-}
-
-static int init_console64(const struct BOOTINFO64 *bootinfo)
-{
-	if (boot_console_sheet64 == NULL) {
-		return -1;
-	}
-	console64_set_hangul_font(disk_hangul_font);
-	console64_init_on_sheet(bootinfo, boot_console_sheet64);
-	if (console64_start_task(console64_active()) != 0) {
-		return -2;
-	}
-	return 0;
-}
-
-void aarch64_boot_log_hex64(uint32_t value)
-{
-	static const char digits[] = "0123456789abcdef";
-	char text[11];
-	int shift;
-	int position;
-
-	text[0] = '0';
-	text[1] = 'x';
-	position = 2;
-	for (shift = 28; shift >= 0; shift -= 4) {
-		text[position++] = digits[(value >> shift) & 0x0fU];
-	}
-	text[position] = '\0';
-	arch64_dbg_puts(text);
-}
 
 static int reject_port64(uintptr_t rp1_base, uint32_t controller, uint32_t port)
 {
@@ -116,8 +37,21 @@ void aarch64_main(void)
 	arch64_enter_high();
 }
 
+/* Only successfully configured devices pass their HID descriptor to the
+ * poller. The boot task owns the descriptors for the entire live loop.
+ */
+struct PI5_HID64 {
+	const struct XHCI64_HID_RESULT *hid;
+	uint32_t slot;
+	uint32_t port;
+};
+
+static void run_desktop64(uintptr_t rp1_base, uint32_t controller,
+	struct PI5_HID64 keyboard, struct PI5_HID64 mouse);
+
 void aarch64_high_main(void)
 {
+	struct PI5_HID64 keyboard = { 0 }, mouse = { 0 };
 	struct BOOTINFO64 bootinfo;
 	uint32_t rp1_bar0;
 	uint32_t rp1_bar1;
@@ -151,27 +85,14 @@ void aarch64_high_main(void)
 	struct XHCI64_DESCRIPTOR_RESULT mouse_descriptor;
 	struct XHCI64_HID_RESULT mouse_hid;
 	struct XHCI64_CONFIGURE_RESULT mouse_configure;
-	struct USBHID64_STATE hid_state;
-	struct USBHID64_MOUSE_REPORT mouse_decoded;
-	struct CONSOLE64 *focused_console;
-	uint8_t hid_report[8];
-	uint8_t mouse_report[8];
 	uint32_t mouse_stage;
 	uint32_t keyboard_attempts = 0;
 	uint32_t mouse_attempts = 0;
 	int quarantine_status;
-	struct FIFO64 hid_fifo;
-	struct EVENT64 hid_event_buffer[32];
-	struct EVENT64 hid_event;
-	uint64_t heartbeat_frequency;
-	struct POLL_DEADLINE64 heartbeat_deadline;
-	int heartbeat_led_on;
-	int fp_test_reported;
 	uintptr_t rp1_base;
 	int mouse_available;
 	int keyboard_available = 1;
-	int mouse_status;
-	int status, ext2;
+	int status;
 
 	arch64_mmu_finish_high();
 	arch64_cpu_init();
@@ -192,24 +113,7 @@ void aarch64_high_main(void)
 	arch64_dbg_puts("Raspberry Pi 5 / AArch64\n");
 	arch64_dbg_puts("M2: MMU + mailbox framebuffer OK\n\n");
 	arch64_dbg_puts("한글 화면 출력 성공\n");
-	arch64_irqctl_init();
-	/* 태스크 스택도 memman64에서 나오므로 scheduler보다 먼저 한 번만
-	   초기화한다. scheduler 뒤에 다시 초기화하면 이미 할당한 스택이
-	   free list에 재등록되어 예외 복귀 frame이 파일 데이터에 덮어쓰인다. */
-	init_memory64();
-	if (memman64_total(&memman64) < MEMMAN64_PAGE_SIZE) {
-		arch64_dbg_puts("PANIC: memory init found no usable pages\n");
-		arch64_panic_blink(4);
-	}
-	status = arch64_scheduler_init();
-	if (status != 0) {
-		arch64_dbg_puts("M3: scheduler init failed, status=");
-		aarch64_boot_log_hex64((uint32_t) status);
-		arch64_dbg_puts("\n");
-		arch64_panic_blink(4);
-	}
-	arch64_timer_init(NULL);
-	arch64_dbg_puts("M3: exceptions + scheduler + high-half paging OK\n");
+	aarch64_boot_scheduler64();
 	status = block64_init();
 	if (status != 0) {
 		arch64_dbg_puts("M4a: SDHCI init failed, status=");
@@ -217,62 +121,7 @@ void aarch64_high_main(void)
 		arch64_dbg_puts("\n");
 		arch64_panic_blink(6);
 	}
-	status = fd64_init();
-	if (status != 0) {
-		arch64_dbg_puts("M4a: FAT32 mount failed, status=");
-		aarch64_boot_log_hex64((uint32_t) status);
-		arch64_dbg_puts("\n");
-		arch64_panic_blink(7);
-	}
-	ext2 = vfs_ext2_mount64("/");
-	if (ext2 != 0) {
-		/* A card without a usable 0x83 slice keeps FAT as "/". */
-		arch64_dbg_puts("M4a: ext2 not mounted, FAT is /, status=");
-		aarch64_boot_log_hex64((uint32_t) ext2);
-		arch64_dbg_puts("\n");
-	}
-	status = vfs_fat_mount64(ext2 == 0 ? "/boot" : "/");
-	if (status != 0) {
-		arch64_dbg_puts("M4a: FAT VFS mount failed, status=");
-		aarch64_boot_log_hex64((uint32_t) status);
-		arch64_dbg_puts("\n");
-		if (ext2 != 0) { arch64_panic_blink(7); }
-	}
-	status = vfs_tmpfs_mount64();
-	if (status != 0) {
-		/* A "/" without a "tmp" directory boots without /tmp. */
-		arch64_dbg_puts("M4a: tmpfs not mounted on /tmp, status=");
-		aarch64_boot_log_hex64((uint32_t) status);
-		arch64_dbg_puts("\n");
-	}
-	status = vfs_devfs_mount64();
-	if (status != 0) {
-		arch64_dbg_puts("M4a: devices not mounted on /dev, status=");
-		aarch64_boot_log_hex64((uint32_t) status);
-		arch64_dbg_puts("\n");
-	}
-	/* No driver for this board's Ethernet yet: only loopback. */
-	status = net64_init(NULL);
-	if (status != 0) {
-		arch64_dbg_puts("M4a: no network, status=");
-		aarch64_boot_log_hex64((uint32_t) status);
-		arch64_dbg_puts("\n");
-	}
-#if MOWKOW64_BOOT_TESTS
-	arch64_dbg_puts("destructive boot tests=enabled\n");
-	status = aarch64_boot_smoke_storage64();
-	if (status == -2) {
-		arch64_dbg_puts("M4b: existing write smoke is corrupt\n");
-		arch64_panic_blink(9);
-	} else if (status != 0 && status != 1) {
-		arch64_dbg_puts("M4b: write smoke failed\n");
-		arch64_panic_blink(8);
-	}
-#endif
-	if (load_hangul_font64() != 0) {
-		arch64_dbg_puts("M4c: H04.FNT load failed\n");
-		arch64_panic_blink(10);
-	}
+	aarch64_boot_mount64();
 	arch64_dbg_puts("M4: SDHCI + FAT32 + Hangul font OK\n");
 	rp1_vendor_device = 0;
 	rp1_class_revision = 0;
@@ -740,64 +589,55 @@ mouse_port64:
 		arch64_dbg_puts("PANIC: USB keyboard controller unavailable\n");
 		arch64_panic_blink(41);
 	}
-	status = aarch64_boot_smoke_sheet64();
-	if (status != 0) {
-		arch64_dbg_puts("M7a: 32bpp sheet compositor failed, status=");
-		aarch64_boot_log_hex64((uint32_t) status);
-		arch64_dbg_puts("\n");
-		arch64_panic_blink(32);
+	aarch64_boot_console64(&bootinfo);
+	if (keyboard_available) {
+		keyboard = (struct PI5_HID64) { &xhci_hid, xhci_slot.slot_id, xhci_port.port_id };
 	}
-	status = aarch64_boot_smoke_framebuffer64(&bootinfo);
-	if (status != 0) {
-		arch64_dbg_puts("M7b/c: live framebuffer sheet failed, status=");
-		aarch64_boot_log_hex64((uint32_t) status);
-		arch64_dbg_puts("\n");
-		arch64_panic_blink(33);
+	if (mouse_available) {
+		mouse = (struct PI5_HID64) { &mouse_hid, mouse_slot.slot_id, mouse_port.port_id };
 	}
-	status = aarch64_boot_smoke_window64(&bootinfo, disk_hangul_font);
-	if (status != 0) {
-		arch64_dbg_puts("M7d: live window sheet failed, status=");
-		aarch64_boot_log_hex64((uint32_t) status);
-		arch64_dbg_puts("\n");
-		arch64_panic_blink(34);
-	}
-	status = init_gui64(&bootinfo);
-	if (status != 0) {
-		arch64_dbg_puts("M7e: GUI sheet stack failed, status=");
-		aarch64_boot_log_hex64((uint32_t) status);
-		arch64_dbg_puts("\n");
-		arch64_panic_blink(35);
-	}
-	arch64_timer_set_debug_output(0);
-	status = init_console64(&bootinfo);
-	if (status != 0) {
-		arch64_dbg_puts("M7f/j: console64 init failed, status=");
-		aarch64_boot_log_hex64((uint32_t) status);
-		arch64_dbg_puts("\n");
-		arch64_panic_blink(36);
-	}
+	run_desktop64(rp1_base, xhci_start.controller_id, keyboard, mouse);
+}
+
+static void run_desktop64(uintptr_t rp1_base, uint32_t controller,
+	struct PI5_HID64 keyboard, struct PI5_HID64 mouse)
+{
+	struct USBHID64_STATE hid_state;
+	struct USBHID64_MOUSE_REPORT mouse_decoded;
+	uint8_t hid_report[8];
+	uint8_t mouse_report[8];
+	struct FIFO64 hid_fifo;
+	struct EVENT64 hid_event_buffer[32];
+	struct EVENT64 hid_event;
+	uint64_t heartbeat_frequency;
+	struct POLL_DEADLINE64 heartbeat_deadline;
+	int heartbeat_led_on;
+	int fp_test_reported;
+	int mouse_status;
+	int status;
+
 	status = fifo64_init(&hid_fifo, 32U, hid_event_buffer, NULL);
 	if (status != 0) {
 		arch64_dbg_puts("PANIC: live USB keyboard FIFO init failed\n");
 		arch64_panic_blink(29);
 	}
 	usbhid64_state_init(&hid_state);
-	status = keyboard_available ?
-		xhci64_keyboard_arm(rp1_base, xhci_slot.slot_id, &xhci_hid) : 0;
+	status = keyboard.hid != NULL ?
+		xhci64_keyboard_arm(rp1_base, keyboard.slot, keyboard.hid) : 0;
 	if (status != 0) {
 		arch64_dbg_puts("M6o: live USB keyboard arm failed, status=");
 		aarch64_boot_log_hex64((uint32_t) status);
 		arch64_dbg_puts("\n");
-		keyboard_available = 0;
-		reject_port64(rp1_base, xhci_start.controller_id, xhci_port.port_id);
+		keyboard.hid = NULL;
+		reject_port64(rp1_base, controller, keyboard.port);
 	}
-	if (mouse_available != 0 && (xhci64_select_controller(xhci_start.controller_id ^ 1U) != 0 ||
-			xhci64_hid_arm(rp1_base, mouse_slot.slot_id, &mouse_hid) != 0)) {
+	if (mouse.hid != NULL && (xhci64_select_controller(controller ^ 1U) != 0 ||
+			xhci64_hid_arm(rp1_base, mouse.slot, mouse.hid) != 0)) {
 		arch64_dbg_puts("DEGRADED: live USB mouse arm failed\n");
-		mouse_available = 0;
-		reject_port64(rp1_base, xhci_start.controller_id ^ 1U, mouse_port.port_id);
+		mouse.hid = NULL;
+		reject_port64(rp1_base, controller ^ 1U, mouse.port);
 	}
-	if (xhci64_select_controller(xhci_start.controller_id) != 0) {
+	if (xhci64_select_controller(controller) != 0) {
 		arch64_dbg_puts("PANIC: USB keyboard controller restore failed\n");
 		arch64_panic_blink(42);
 	}
@@ -814,18 +654,18 @@ mouse_port64:
 
 	/* Keep the ACT heartbeat as an independent liveness signal. */
 	for (;;) {
-		if (keyboard_available) {
-			status = xhci64_select_controller(xhci_start.controller_id);
+		if (keyboard.hid != NULL) {
+			status = xhci64_select_controller(controller);
 			if (status == 0) {
-				status = xhci64_keyboard_poll(rp1_base, xhci_slot.slot_id,
-					&xhci_hid, hid_report);
+				status = xhci64_keyboard_poll(rp1_base, keyboard.slot,
+					keyboard.hid, hid_report);
 			}
 			if (status < 0) {
 				arch64_dbg_puts("DEGRADED: USB keyboard poll failed, status=");
 				aarch64_boot_log_hex64((uint32_t) status);
 				arch64_dbg_puts("\n");
-				keyboard_available = 0;
-				reject_port64(rp1_base, xhci_start.controller_id, xhci_port.port_id);
+				keyboard.hid = NULL;
+				reject_port64(rp1_base, controller, keyboard.port);
 			} else if (status > 0) {
 				status = usbhid64_process_report_n(&hid_fifo, &hid_state,
 					hid_report, (size_t) status);
@@ -835,28 +675,20 @@ mouse_port64:
 					arch64_dbg_puts("\n");
 				}
 				while (fifo64_get(&hid_fifo, &hid_event) == 0) {
-					if (gui64_handle_key((uint16_t) hid_event.data) != 0) { continue; }
-					focused_console = gui64_focused_console();
-					if (focused_console != NULL &&
-						console64_post_input_key(focused_console,
-							(uint16_t) hid_event.data) != 0) {
-						arch64_dbg_puts("M7j: console task FIFO failed\n");
-						arch64_panic_blink(38);
-					}
-					if (focused_console != NULL) { console64_tty_pump(focused_console); }
+					aarch64_dispatch_key64((uint16_t) hid_event.data);
 				}
-				if (xhci64_keyboard_arm(rp1_base, xhci_slot.slot_id, &xhci_hid) != 0) {
+				if (xhci64_keyboard_arm(rp1_base, keyboard.slot, keyboard.hid) != 0) {
 					arch64_dbg_puts("DEGRADED: USB keyboard rearm failed\n");
-					keyboard_available = 0;
-					reject_port64(rp1_base, xhci_start.controller_id, xhci_port.port_id);
+					keyboard.hid = NULL;
+					reject_port64(rp1_base, controller, keyboard.port);
 				}
 			}
 		}
-		if (mouse_available != 0) {
-			status = xhci64_select_controller(xhci_start.controller_id ^ 1U);
+		if (mouse.hid != NULL) {
+			status = xhci64_select_controller(controller ^ 1U);
 			if (status == 0) {
 				mouse_status = xhci64_hid_poll(rp1_base,
-					mouse_slot.slot_id, &mouse_hid, mouse_report,
+					mouse.slot, mouse.hid, mouse_report,
 					sizeof(mouse_report));
 			} else {
 				mouse_status = status;
@@ -865,23 +697,23 @@ mouse_port64:
 				arch64_dbg_puts("\nDEGRADED: USB mouse poll failed, status=");
 				aarch64_boot_log_hex64((uint32_t) mouse_status);
 				arch64_dbg_puts("\n");
-				mouse_available = 0;
-				reject_port64(rp1_base, xhci_start.controller_id ^ 1U, mouse_port.port_id);
+				mouse.hid = NULL;
+				reject_port64(rp1_base, controller ^ 1U, mouse.port);
 			} else if (mouse_status > 0) {
 				status = usbhid64_decode_mouse_report(mouse_report,
 					(size_t) mouse_status, &mouse_decoded);
 				if (status != 0) {
 					arch64_dbg_puts("\nDEGRADED: USB mouse decode failed\n");
-					mouse_available = 0;
-					reject_port64(rp1_base, xhci_start.controller_id ^ 1U, mouse_port.port_id);
+					mouse.hid = NULL;
+					reject_port64(rp1_base, controller ^ 1U, mouse.port);
 				} else {
 					gui64_mouse_event(mouse_decoded.dx, mouse_decoded.dy,
 						(int32_t) mouse_decoded.buttons);
-					if (xhci64_hid_arm(rp1_base, mouse_slot.slot_id,
-							&mouse_hid) != 0) {
+					if (xhci64_hid_arm(rp1_base, mouse.slot,
+							mouse.hid) != 0) {
 						arch64_dbg_puts("\nDEGRADED: USB mouse rearm failed\n");
-						mouse_available = 0;
-						reject_port64(rp1_base, xhci_start.controller_id ^ 1U, mouse_port.port_id);
+						mouse.hid = NULL;
+						reject_port64(rp1_base, controller ^ 1U, mouse.port);
 					}
 				}
 			}

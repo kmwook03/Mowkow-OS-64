@@ -45,6 +45,8 @@ A64_SRCS = $(A64_ARCH_DIR)/boot64.S $(A64_ARCH_DIR)/vectors64.S \
 	$(A64_ARCH_DIR)/user64.S $(A64_ARCH_DIR)/fptest64.S \
 	$(A64_ARCH_DIR)/font64.S \
 	$(A64_ARCH_DIR)/gioaon64.c $(A64_ARCH_DIR)/board64.c \
+	$(A64_ARCH_DIR)/boot_runtime64.c $(A64_ARCH_DIR)/pi5_power64.c \
+	$(A64_ARCH_DIR)/usb_smoke64.c \
 	$(A64_ARCH_DIR)/boot_smoke64.c $(A64_ARCH_DIR)/mmu64.c \
 	$(A64_ARCH_DIR)/address_space64.c $(A64_ARCH_DIR)/user_signal64.c \
 	$(A64_ARCH_DIR)/mailbox64.c $(A64_ARCH_DIR)/fb64.c \
