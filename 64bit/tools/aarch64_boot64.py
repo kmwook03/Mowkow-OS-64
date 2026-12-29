@@ -1,4 +1,4 @@
-"""Check diskless virt boot and preemption over PL011 and QMP."""
+"""Check virt boot and preemption over PL011 and QMP."""
 from __future__ import annotations
 
 import argparse
@@ -40,8 +40,6 @@ def check_serial(log: str, memory: int) -> None:
             int(high[1], 16) != HIGH + int(low[1], 16)):
         raise RuntimeError("incorrect PC across the MMU switch")
     check_scheduler(lines[6:12])
-    if lines[12:] != ["virt: rejected virtio-blk unavailable"]:
-        raise RuntimeError("diskless boot must reject missing storage")
 
 
 def check_scheduler(lines: list[str]) -> None:
@@ -92,17 +90,18 @@ def check_cpu(qmp: bytes, image: Path, memory: int) -> None:
     print(f"EL1h WFI pc={pc:#018x}")
 
 
-def boot(qemu: str, image: Path, memory: int, serial: Path) -> None:
+def boot(qemu: str, image: Path, memory: int, serial: Path,
+         drive: tuple[str, ...] = ()) -> list[str]:
     command = [
         qemu, "-accel", "tcg", "-cpu", "cortex-a76", "-smp", "1", "-m", f"{memory}M",
         "-machine", "virt-8.2,gic-version=2,secure=off,virtualization=off",
         "-nodefaults", "-nic", "none", "-display", "none", "-monitor", "none",
         "-serial", f"file:{serial}", "-qmp", "stdio", "-kernel", str(image),
-        "-global", "virtio-mmio.force-legacy=false", "-device", "ramfb",
+        "-global", "virtio-mmio.force-legacy=false", *drive, "-device", "ramfb",
         "-device", "virtio-keyboard-device", "-device", "virtio-mouse-device",
     ]
     print(shlex.join(command), flush=True)
-    marker = b"virt: rejected "
+    markers = (b"virt: rejected ", b"virt: /bin/init ELF64 AArch64 OK", b"virt: panic ")
     commands = (
         b'{"execute":"qmp_capabilities"}\n'
         b'{"execute":"human-monitor-command","arguments":{"command-line":"info registers"},'
@@ -113,7 +112,7 @@ def boot(qemu: str, image: Path, memory: int, serial: Path) -> None:
             deadline = time.monotonic() + TIMEOUT
             while guest.poll() is None:
                 log = serial.read_bytes() if serial.exists() else b""
-                if marker in log and log.endswith(b"\n"):
+                if log.endswith(b"\n") and any(marker in log for marker in markers):
                     break
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"PL011 timeout after {TIMEOUT}s: {log!r}")
@@ -130,6 +129,10 @@ def boot(qemu: str, image: Path, memory: int, serial: Path) -> None:
         raise RuntimeError(f"QEMU exited with {guest.returncode}")
     check_serial(output, memory)
     check_cpu(qmp, image, memory)
+    storage = output.splitlines()[12:]
+    if memory == 1024 and not drive and storage != ["virt: rejected virtio-blk unavailable"]:
+        raise RuntimeError("diskless boot must reject missing storage")
+    return storage
 
 
 def main() -> None:

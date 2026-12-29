@@ -85,8 +85,9 @@ class Aarch64BuildTest(unittest.TestCase):
             virt_objects = self.check_kernel(virt, 0x40080000)
             self.assertTrue(pi_only <= pi_objects)
             self.assertFalse(pi_only & virt_objects)
-            self.assertIn("virt/board64.o", virt_objects)
-            self.assertNotIn("virt/board64.o", pi_objects)
+            virt_only = {"virt/board64.o", "virt/virtio64.o", "virt/virtio_blk64.o"}
+            self.assertTrue(virt_only <= virt_objects)
+            self.assertFalse(virt_only & pi_objects)
             self.assertFalse((self.output / "aarch64-boot").exists())
 
             # Rebuild one missing map and ensure the other board stays untouched.

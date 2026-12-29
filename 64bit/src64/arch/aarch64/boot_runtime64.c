@@ -165,9 +165,11 @@ int aarch64_boot_mount64(int require_unix, const uint8_t **font)
 	status = aarch64_boot_smoke_storage64();
 	if (status == -2) {
 		arch64_dbg_puts("M4b: existing write smoke is corrupt\n");
+		if (require_unix) { return -5; }
 		arch64_panic_blink(9);
 	} else if (status != 0 && status != 1) {
 		arch64_dbg_puts("M4b: write smoke failed\n");
+		if (require_unix) { return -5; }
 		arch64_panic_blink(8);
 	}
 #endif

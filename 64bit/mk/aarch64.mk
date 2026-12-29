@@ -159,6 +159,8 @@ clean-a64 :
 		$(A64_BOOT_DIR) \
 		$(A64_BOOT_DIR).tmp $(BUILD64_DIR)/aarch64-rootfs \
 		$(BUILD64_DIR)/aarch64-rootfs-nano $(BUILD64_DIR)/aarch64-rootfs-busybox \
-		$(BUILD64_DIR)/aarch64-rootfs-nano-busybox
+		$(BUILD64_DIR)/aarch64-rootfs-nano-busybox \
+		$(IMG64_DIR)/aarch64-qemu.img $(IMG64_DIR)/aarch64-qemu-nano.img \
+		$(IMG64_DIR)/aarch64-qemu-busybox.img $(IMG64_DIR)/aarch64-qemu-nano-busybox.img
 
 -include $(A64_OBJS:.o=.d) $(A64_QEMU_OBJS:.o=.d)
