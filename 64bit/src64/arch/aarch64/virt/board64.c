@@ -32,7 +32,8 @@ void arch64_panic_blink(int code)
 	for (;;) { arch64_halt(); }
 }
 
-static void trace_mmu64(void)
+/* The boot regression compares the same ADR instruction across aliases. */
+static __attribute__((noinline)) void trace_mmu64(void)
 {
 	uintptr_t pc;
 	uint64_t control;
