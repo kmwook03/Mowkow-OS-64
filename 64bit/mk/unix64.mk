@@ -178,4 +178,4 @@ $(A64_ROOT_IMAGE) : $(MKFAT32)
 	@$(MKDIR) $(dir $@)
 	$(PYTHON) $(MKFAT32) --ext2-only $(A64_ROOTFS64) $@
 
-aarch64-stage : $(A64_ROOT_IMAGE)
+aarch64-stage aarch64-qemu : $(A64_ROOT_IMAGE)

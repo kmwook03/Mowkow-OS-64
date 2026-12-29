@@ -1,6 +1,6 @@
 ENTRY(_start)
 
-KERNEL_PHYS_BASE = 0x80000;
+KERNEL_PHYS_BASE = KERNEL_RAM_BASE + 0x80000;
 KERNEL_VA_BASE = 0xffffff8000000000;
 
 PHDRS
@@ -12,11 +12,11 @@ PHDRS
 SECTIONS
 {
 	/*
-	 * The firmware loads the flat image at KERNEL_PHYS_BASE, but the kernel
+	 * The loader places the flat image at KERNEL_PHYS_BASE, but the kernel
 	 * executes through TTBR1 after the short bootstrap.  Giving sections their
 	 * final high-half VMA makes pointers emitted by static initializers usable
 	 * there.  Their LMA remains physical so objcopy still produces the exact
-	 * firmware image.  PC-relative bootstrap references continue to resolve to
+	 * flat image.  PC-relative bootstrap references continue to resolve to
 	 * the corresponding physical address while executing before the MMU jump.
 	 */
 	. = KERNEL_VA_BASE + KERNEL_PHYS_BASE;
@@ -29,7 +29,8 @@ SECTIONS
 	} :text
 
 	.vectors ALIGN(2048) : AT(ADDR(.vectors) - KERNEL_VA_BASE) {
-		KEEP(*(.vectors))
+		/* arch64_cpu_init references the table once the board uses VBAR. */
+		*(.vectors)
 	} :text
 
 	.rodata ALIGN(16) : AT(ADDR(.rodata) - KERNEL_VA_BASE) {
@@ -68,10 +69,14 @@ SECTIONS
 	}
 }
 
-ASSERT(__image_phys_end < 0x800000,
+ASSERT(KERNEL_RAM_BASE == 0 || KERNEL_RAM_BASE == 0x40000000,
+	"Unsupported AArch64 RAM base")
+ASSERT(__image_phys_end < KERNEL_RAM_BASE + 0x800000,
 	"AArch64 image overlaps the early allocator area")
 ASSERT(__image_start - KERNEL_VA_BASE == KERNEL_PHYS_BASE,
-	"AArch64 image must start at the firmware load address")
+	"AArch64 image must start at the board load address")
+ASSERT(KERNEL_RAM_BASE != 0 || SIZEOF(.vectors) >= 2048,
+	"Pi 5 requires the EL1 vector table")
 ASSERT((ADDR(.vectors) & 2047) == 0,
 	"AArch64 exception vectors must be 2 KiB aligned")
 ASSERT((__stack_bottom & 15) == 0 && (__stack_top & 15) == 0,
