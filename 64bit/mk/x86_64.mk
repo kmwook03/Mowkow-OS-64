@@ -56,13 +56,6 @@ LOADER64_BIN = $(BUILD64_DIR)/boot/loader64.bin
 IMG64_FILE = $(IMG64_DIR)/mowkow64$(UNIX64_IMAGE_SUFFIX).img
 
 # -- 앱 찾기 (app64/ 아래 디렉터리 하나가 앱 하나, 공용 런타임 crt는 뺀다) --
-# -- 이미지에 넣을 파이썬 소스 (py64/ 바로 아래, 이름이 곧 파일 이름) --
-# 머꼬 모듈은 py64/머꼬/ 아래 있고 이미지에서는 루트에 평평하게 놓인다.
-PY64_FILES = $(wildcard $(PY64_DIR)/*.PY) $(wildcard $(PY64_DIR)/*.SCM) \
-	$(wildcard $(PY64_DIR)/*.py) $(wildcard $(PY64_DIR)/*.scm) \
-	$(wildcard $(PY64_DIR)/머꼬/*.py) $(wildcard $(PY64_DIR)/머꼬/*.scm) \
-	$(wildcard $(PY64_DIR)/머꼬/*.mk) 64bit/unix64/python/mowio.py
-
 APP64_TARGETS = $(foreach app, $(APP64_NAMES), $(BUILD64_DIR)/app/$(app)/$(app).elf)
 APP64_CRT_OBJS = $(BUILD64_DIR)/app/crt/crt0.o \
 	$(addprefix $(BUILD64_DIR)/app/crt/,$(addsuffix .o,$(APP64_CRT_COMMON_NAMES))) \
@@ -157,14 +150,16 @@ $(foreach app,$(APP64_SINGLE_NAMES),$(eval $(call APP64_RULES,$(app))))
 # 부트 섹터, 2단계 로더, 커널은 예약 영역에 넣고 나머지는 파일로 넣는다.
 # app=경로 꼴로 넘기면 그 이름이 파일 이름이 된다(한글 이름은 VFAT 긴 이름).
 $(IMG64_FILE) : $(MBR64_BIN) $(BOOT64_BIN) $(LOADER64_BIN) $(KERNEL64_BIN) \
-		$(FONT_DIR)/H04.FNT $(PY64_FILES) $(MKFAT32) 64bit/mk/x86_64.mk
+		$(FONT_DIR)/H04.FNT $(PY64_FILES) $(MKFAT32) \
+		64bit/mk/x86_64.mk 64bit/mk/common64.mk
 	@$(MKDIR) $(IMG64_DIR)
 	$(PYTHON) $(MKFAT32) --ext2-root $(ROOTFS64) $@ $(MBR64_BIN) $(BOOT64_BIN) \
 		$(LOADER64_BIN) $(KERNEL64_BIN) $(FONT_DIR)/H04.FNT \
 		$(foreach f,$(PY64_FILES),$(notdir $(f))=$(f))
 
 $(TEST_IMG64_FILE) : $(MBR64_BIN) $(BOOT64_BIN) $(LOADER64_BIN) $(TEST_KERNEL64).bin \
-		$(APP64_TARGETS) $(FONT_DIR)/H04.FNT $(PY64_FILES) $(MKFAT32) 64bit/mk/x86_64.mk
+		$(APP64_TARGETS) $(FONT_DIR)/H04.FNT $(PY64_FILES) $(MKFAT32) \
+		64bit/mk/x86_64.mk 64bit/mk/common64.mk
 	@$(MKDIR) $(IMG64_DIR)
 	$(PYTHON) $(MKFAT32) --ext2-root $(TEST_ROOTFS64) $@ $(MBR64_BIN) $(BOOT64_BIN) \
 		$(LOADER64_BIN) $(TEST_KERNEL64).bin $(FONT_DIR)/H04.FNT \

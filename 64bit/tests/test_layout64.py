@@ -259,6 +259,44 @@ class Fat32LayoutTest(unittest.TestCase):
                 BUILDER.mbr_sector(code)
         self.assertEqual(BUILDER.mtools_image("disk.img"), "disk.img@@1048576")
 
+    def test_virt_disk_preserves_ext2_and_omits_bios_stages(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            output, source = base / "disk", base / "root.ext2"
+            font = ROOT / "common/font/H04.FNT"
+            script = ROOT / "64bit/py64/smoke.py"
+            root = BUILDER.ext2_partition(None)
+            source.write_bytes(root)
+            BUILDER.build_virt(output, source, font, [f"smoke.py={script}"])
+            with output.open("rb") as stream:
+                mbr = stream.read(512)
+                self.assertEqual(mbr[:446], bytes(446))
+                self.assertEqual(mbr[510:], b"\x55\xaa")
+                self.assertEqual(struct.unpack_from("<B3xB3xII", mbr, 446),
+                                 (0, 12, 2048, 131072))
+                self.assertEqual(struct.unpack_from("<B3xB3xII", mbr, 462),
+                                 (0, 131, 133120, 65536))
+                stream.seek(2048 * 512)
+                boot = stream.read(512)
+                self.assertEqual(boot[82:90], b"FAT32   ")
+                self.assertEqual(boot[90:510], bytes(420))
+                self.assertEqual(struct.unpack_from("<III", boot, 28), (2048, 131072, 1001))
+                stream.seek((2048 + 6) * 512)
+                self.assertEqual(stream.read(512), boot)
+                stream.seek((2048 + 8) * 512)
+                self.assertFalse(any(stream.read((1024 - 8) * 512)))
+                stream.seek((2048 + 3027) * 512)
+                self.assertEqual(stream.read(font.stat().st_size), font.read_bytes())
+                stream.seek(133120 * 512)
+                self.assertEqual(stream.read(), root)
+            with self.assertRaises(ValueError):
+                BUILDER.build_virt(source, source, font, [])
+            self.assertEqual(source.read_bytes(), root)
+            source.write_bytes(b"short")
+            with self.assertRaises(ValueError):
+                BUILDER.build_virt(output, source, font, [])
+            self.assertEqual(output.stat().st_size, 97 * 1024 * 1024)
+
     def test_ext2_partition_copies_a_tree_in_the_supported_format(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "root"

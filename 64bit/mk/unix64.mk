@@ -178,4 +178,12 @@ $(A64_ROOT_IMAGE) : $(MKFAT32)
 	@$(MKDIR) $(dir $@)
 	$(PYTHON) $(MKFAT32) --ext2-only $(A64_ROOTFS64) $@
 
-aarch64-stage aarch64-qemu : $(A64_ROOT_IMAGE)
+A64_QEMU_DISK = $(IMG64_DIR)/aarch64-qemu$(UNIX64_IMAGE_SUFFIX).img
+$(A64_QEMU_DISK) : $(A64_ROOT_IMAGE) $(FONT_DIR)/H04.FNT $(PY64_FILES) $(MKFAT32) \
+		64bit/mk/unix64.mk 64bit/mk/common64.mk
+	@$(MKDIR) $(dir $@)
+	$(PYTHON) $(MKFAT32) --virt $@ $< $(FONT_DIR)/H04.FNT \
+		$(foreach f,$(PY64_FILES),$(notdir $(f))=$(f))
+
+aarch64-stage : $(A64_ROOT_IMAGE)
+aarch64-qemu : $(A64_QEMU_DISK)
