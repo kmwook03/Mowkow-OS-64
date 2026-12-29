@@ -23,6 +23,9 @@ struct VIRT_BOARD64 {
 	int psci_hvc;
 };
 
+/* Call once after validating the RAM and PL011 ranges, with IRQs masked. */
+void virt_mmu_init64(void);
+
 /* Boot only. On failure leave board untouched and identify the rejected item.
  * No references to the blob survive a successful parse.
  */

@@ -32,6 +32,17 @@ void arch64_panic_blink(int code)
 	for (;;) { arch64_halt(); }
 }
 
+static void trace_mmu64(void)
+{
+	uintptr_t pc;
+	uint64_t control;
+
+	__asm__ volatile ("adr %0, .\n\tmrs %1, sctlr_el1" : "=r" (pc), "=r" (control));
+	arch64_dbg_puts((control & 1) ? "virt: MMU on pc=" : "virt: MMU off pc=");
+	address64(pc);
+	arch64_dbg_puts("\n");
+}
+
 void aarch64_main(void)
 {
 	uint64_t el;
@@ -68,5 +79,14 @@ void aarch64_main(void)
 		stop64("RAM size (require 1 GiB)");
 	}
 	arch64_dbg_puts("virt: DTB OK\n");
+	trace_mmu64();
+	virt_mmu_init64();
+	arch64_enter_high();
+}
+
+void aarch64_high_main(void)
+{
+	arch64_mmu_finish_high();
+	trace_mmu64();
 	for (;;) { arch64_halt(); }
 }

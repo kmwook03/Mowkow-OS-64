@@ -142,6 +142,13 @@ arch64_enter_high:
 	add	x1, x1, :lo12:__stack_top
 	add	x1, x1, x0
 	mov	sp, x1
+#ifdef AARCH64_VIRT_IMAGE
+	/* The physical VBAR alias will disappear with the bootstrap root. */
+	adrp	x1, .Lboot_vectors
+	add	x1, x1, :lo12:.Lboot_vectors
+	add	x1, x1, x0
+	msr	vbar_el1, x1
+#endif
 	adrp	x1, aarch64_high_main
 	add	x1, x1, :lo12:aarch64_high_main
 	add	x1, x1, x0

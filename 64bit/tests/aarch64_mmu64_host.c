@@ -87,7 +87,23 @@ static void cache64(void)
 int main(void)
 {
 	tables64(); cache64();
+	virt_mmu_init64();
+	assert(bootstrap_l1[1] == ((uintptr_t) low_l2 | 3));
+	assert(bootstrap_l1[0] == ((uintptr_t) mmio_l2 | 3));
+	assert(!memcmp(bootstrap_l1, ttbr1_l1, sizeof(ttbr1_l1)));
+	assert(low_l3[0][0] == UINT64_C(0x0040000040000703));
+	assert(low_l3[511][511] == UINT64_C(0x004000007ffff703));
+	assert(mmio_l2[72] == ((uintptr_t) mmio_l3[0] | 3));
+	assert(mmio_l3[0][0] == UINT64_C(0x0060000009000407));
+	assert(!mmio_l3[0][1] && !mmio_l2[71] && !mmio_l2[73]);
+
+	/* Simulate a second cold boot with Pi MMIO ownership. */
+	memset(bootstrap_l1, 0, sizeof(bootstrap_l1));
+	memset(ttbr1_l1, 0, sizeof(ttbr1_l1));
+	memset(mmio_l2, 0, sizeof(mmio_l2));
+	memset(mmio_l3, 0, sizeof(mmio_l3));
 	arch64_mmu_init();
+	assert(bootstrap_l1[0] == ((uintptr_t) low_l2 | 3) && !bootstrap_l1[1]);
 	/* Frozen boot PTE: last first-GiB page, AF/shareable/UXN, executable at EL1. */
 	assert(low_l3[511][511] == UINT64_C(0x004000003ffff703));
 	assert(map_device_window64(MAILBOX_BASE, 5) == -22);

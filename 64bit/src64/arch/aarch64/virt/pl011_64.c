@@ -1,5 +1,6 @@
 /* QEMU enables PL011 transmission at reset. Boot owns the port, IRQs masked. */
 #include <arch/aarch64_poll64.h>
+#include <arch/aarch64_memory64.h>
 #include <arch/aarch64_virt64.h>
 #include "../platform_io64.h"
 
@@ -22,6 +23,17 @@ static uintptr_t uart_address64(void)
 	return VIRT_PL011_BASE64;
 }
 
+/* A failure before the jump must remain inspectable after TTBR0 is cleared. */
+static const char *uart_label64(const char *label)
+{
+	uintptr_t address = (uintptr_t) label;
+
+	if (address >= VIRT_RAM_BASE64 && address < VIRT_RAM_BASE64 + AARCH64_RAM_BYTES64) {
+		return (const char *) arch64_phys_to_virt(address);
+	}
+	return label;
+}
+
 void arch64_dbg_puts(const char *s)
 {
 	struct POLL_DEADLINE64 deadline;
@@ -38,7 +50,8 @@ void arch64_dbg_puts(const char *s)
 		if (status || poll_deadline_expired64(&deadline, a64_counter64())) {
 			failed64 = 1;
 			aarch64_poll_record64((struct AARCH64_POLL_RECORD64) {
-				"pl011", "tx", "UARTFR", flags, value, status ? status : -110
+				uart_label64("pl011"), uart_label64("tx"), uart_label64("UARTFR"),
+				flags, value, status ? status : -110
 			});
 			return;
 		}
