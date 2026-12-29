@@ -96,7 +96,7 @@ static uint64_t frequency64 = 1000;
 static unsigned int polls64, arms64;
 static int mode64;
 static uint64_t tick64, main64;
-static int stalled64, fp_result64, irq_off64;
+static int stalled64, frozen_worker64, fp_result64, irq_off64;
 static char log64[2048];
 static size_t log_used64;
 
@@ -252,7 +252,7 @@ void aarch64_scheduler_sample64(struct AARCH64_SCHED_SAMPLE64 *sample)
 {
 	*sample = (struct AARCH64_SCHED_SAMPLE64) {
 		.ticks = tick64, .switches = tick64 / 10, .main = main64,
-		.worker = tick64 * 100, .fp_a = 32, .fp_b = 64
+		.worker = frozen_worker64 ? 1 : tick64 * 100, .fp_a = 32, .fp_b = 64
 	};
 }
 
@@ -268,6 +268,12 @@ static void scheduler64(void)
 	assert(aarch64_boot_smoke_scheduler64() == -5);
 	assert(!strstr(log64, " PASS"));
 	fp_result64 = 1;
+	frozen_worker64 = 1;
+	assert(aarch64_boot_smoke_scheduler64() == -110);
+	assert(main64 >= 100 && !strstr(log64, " PASS"));
+	assert(poll_failures64 == 2 && !strcmp(poll_last64.stage, "preemption"));
+	frozen_worker64 = 0;
+	tick64 = main64 = 0;
 	assert(aarch64_boot_smoke_scheduler64() == 0);
 	assert(main64 >= 100 && strstr(log64, " PASS"));
 }
