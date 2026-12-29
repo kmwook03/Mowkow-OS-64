@@ -2,6 +2,7 @@
  * Do not treat a child bus address as a physical address.
  */
 #include <arch/aarch64_virt64.h>
+#include <arch/aarch64_boot64.h>
 #include <kstring64.h>
 
 #define FDT_BEGIN_NODE64 1U
@@ -167,7 +168,7 @@ static int timer64(struct VIRT_BOARD64 *board, const struct PROPERTY64 *irq)
 		/* The second GIC specifier is the non-secure physical timer. */
 		if (i == 12) { board->timer_irq = 16 + ppi; }
 	}
-	return board->timer_irq == 30 ? 0 : -22;
+	return board->timer_irq == AARCH64_TIMER_PPI64 ? 0 : -22;
 }
 
 static int device64(struct TREE64 *tree, const struct NODE64 *node, unsigned int depth)

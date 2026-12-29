@@ -36,6 +36,10 @@ class Aarch64Platform64Test(unittest.TestCase):
     def test_pcie_bar_dma_validation_and_register_rollback(self) -> None:
         self.run_native("aarch64_pcie64_host.c")
 
+    def test_gic_cpu_interface_and_timer_groups(self) -> None:
+        self.run_native("aarch64_gic64_host.c", ("arch/aarch64/gic64.c",),
+                        ("-DAARCH64_IO_HOST_TEST",))
+
     def test_mmu_mapping_failure_and_cache_boundaries(self) -> None:
         for base in ("0", "0x40000000"):
             flags = ("-D__aarch64__", f"-DKERNEL_RAM_BASE64={base}")

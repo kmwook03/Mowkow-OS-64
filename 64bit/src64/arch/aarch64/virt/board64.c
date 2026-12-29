@@ -45,6 +45,13 @@ static __attribute__((noinline)) void trace_mmu64(void)
 	arch64_dbg_puts("\n");
 }
 
+void arch64_irqctl_init(void)
+{
+	/* With secure=off the enabled GICv2 group is Group 0. */
+	aarch64_gic_init64(arch64_phys_to_virt(board64.distributor.start),
+		arch64_phys_to_virt(board64.cpu.start), GIC_GROUP0_64);
+}
+
 void aarch64_main(void)
 {
 	uint64_t el;

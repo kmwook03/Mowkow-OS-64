@@ -16,6 +16,13 @@ void aarch64_boot_console64(const struct BOOTINFO64 *bootinfo);
 /* Task-context input poller only, after console startup. */
 void aarch64_dispatch_key64(uint16_t key);
 
+#define AARCH64_TIMER_PPI64 30U
+
+enum GIC_GROUP64 { GIC_GROUP0_64, GIC_GROUP1_64 };
+
+/* Boot only, with mapped device pages and IRQs masked. */
+void aarch64_gic_init64(uintptr_t distributor, uintptr_t cpu, enum GIC_GROUP64 group);
+
 /* Pi 5 GPIO works before and after the high-half switch. */
 void aarch64_act_led_set64(int on);
 /* The physical counter needs neither a scheduler nor IRQs. */

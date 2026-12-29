@@ -59,7 +59,11 @@ void arch64_early_init(void) { }
 void arch64_mmu_init(void) { }
 void arch64_mmu_finish_high(void) { }
 void arch64_cpu_init(void) { }
-void arch64_irqctl_init(void) { }
+void aarch64_gic_init64(uintptr_t distributor, uintptr_t cpu, enum GIC_GROUP64 group)
+{
+	assert(distributor == 0xffffff907fff9000ULL && cpu == 0xffffff907fffa000ULL);
+	assert(group == GIC_GROUP1_64);
+}
 int arch64_mmu_self_test(void) { return 0; }
 int arch64_scheduler_init(void) { return 0; }
 void arch64_timer_init(struct FIFO64 *fifo) { (void) fifo; }

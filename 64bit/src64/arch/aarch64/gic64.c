@@ -1,9 +1,9 @@
-/* BCM2712 GIC-400 (GICv2) interrupt controller. */
+/* Single-core GICv2 interrupt controller. */
 #include <arch/arch64.h>
+#include <arch/aarch64_boot64.h>
 #include <stdint.h>
 
-#define GICD_BASE 0x107fff9000ULL
-#define GICC_BASE 0x107fffa000ULL
+static uintptr_t gicd_base64, gicc_base64;
 
 #define GICD_CTLR 0x000
 #define GICD_TYPER 0x004
@@ -20,30 +20,39 @@
 #define GICC_IAR 0x00c
 #define GICC_EOIR 0x010
 
-#define TIMER_INTID 30U
+#define TIMER_INTID AARCH64_TIMER_PPI64
 #define SPURIOUS_INTID 1023U
 
 static volatile uint32_t *gicd_reg64(uint32_t offset)
 {
-	return (volatile uint32_t *) arch64_phys_to_virt(
-		(uintptr_t) GICD_BASE + offset);
+	return (volatile uint32_t *) (gicd_base64 + offset);
 }
 
 static volatile uint32_t *gicc_reg64(uint32_t offset)
 {
-	return (volatile uint32_t *) arch64_phys_to_virt(
-		(uintptr_t) GICC_BASE + offset);
+	return (volatile uint32_t *) (gicc_base64 + offset);
 }
 
-void arch64_irqctl_init(void)
+static void gic_sync64(void)
+{
+#ifndef AARCH64_IO_HOST_TEST
+	__asm__ volatile ("dsb sy\n\tisb" ::: "memory");
+#endif
+}
+
+void aarch64_gic_init64(uintptr_t distributor, uintptr_t cpu, enum GIC_GROUP64 group)
 {
 	uint32_t config;
 	uint32_t register_count;
 	uint32_t i;
 	volatile uint8_t *priority;
 
-	/* PPI registers 0 are banked per CPU. Route the physical timer to the
-	   non-secure group used by EL1, level-sensitive as described by the DT. */
+	gicd_base64 = distributor;
+	gicc_base64 = cpu;
+
+	/* The PPI registers are banked per CPU. CTLR bit 0 enables the group
+	 * exposed by this board to EL1. The physical timer is level-sensitive.
+	 */
 	*gicc_reg64(GICC_CTLR) = 0;
 	*gicd_reg64(GICD_CTLR) = 0;
 	register_count = (*gicd_reg64(GICD_TYPER) & 0x1fU) + 1;
@@ -51,9 +60,12 @@ void arch64_irqctl_init(void)
 		*gicd_reg64(GICD_ICENABLER + i * 4) = 0xffffffffU;
 		*gicd_reg64(GICD_ICPENDR + i * 4) = 0xffffffffU;
 	}
-	*gicd_reg64(GICD_IGROUPR) |= 1U << TIMER_INTID;
-	priority = (volatile uint8_t *) arch64_phys_to_virt(
-		(uintptr_t) GICD_BASE + GICD_IPRIORITYR + TIMER_INTID);
+	if (group == GIC_GROUP1_64) {
+		*gicd_reg64(GICD_IGROUPR) |= 1U << TIMER_INTID;
+	} else {
+		*gicd_reg64(GICD_IGROUPR) &= ~(1U << TIMER_INTID);
+	}
+	priority = (volatile uint8_t *) (gicd_base64 + GICD_IPRIORITYR + TIMER_INTID);
 	*priority = 0x80;
 	config = *gicd_reg64(GICD_ICFGR + (TIMER_INTID / 16) * 4);
 	config &= ~(3U << ((TIMER_INTID % 16) * 2));
@@ -64,7 +76,7 @@ void arch64_irqctl_init(void)
 	*gicc_reg64(GICC_BPR) = 0;
 	*gicc_reg64(GICC_CTLR) = 1;
 	*gicd_reg64(GICD_CTLR) = 1;
-	__asm__ volatile ("dsb sy\n\tisb" ::: "memory");
+	gic_sync64();
 }
 
 uintptr_t arch64_irq_dispatch(uintptr_t frame)
@@ -81,6 +93,6 @@ uintptr_t arch64_irq_dispatch(uintptr_t frame)
 		frame = arch64_timer_handle_irq(frame);
 	}
 	*gicc_reg64(GICC_EOIR) = acknowledge;
-	__asm__ volatile ("dsb sy" ::: "memory");
+	gic_sync64();
 	return frame;
 }

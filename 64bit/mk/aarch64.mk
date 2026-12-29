@@ -48,9 +48,9 @@ A64_LDFLAGS = -nostdlib --gc-sections -T $(A64_ARCH_DIR)/kernel64.ld
 # Paths here are relative to each board's object directory. Even common code
 # is compiled separately so board-specific dependencies cannot leak across builds.
 A64_CPU_OBJS = boot64.o vectors64.o user64.o fptest64.o font64.o \
-	address_space64.o user_signal64.o exception64.o gtimer64.o sched64.o \
+	address_space64.o user_signal64.o exception64.o gic64.o gtimer64.o sched64.o \
 	platform64.o poll64.o mmu64.o keyboard64.o boot_runtime64.o boot_smoke64.o
-A64_PI5_OBJS = board64.o gioaon64.o mailbox64.o fb64.o gic64.o \
+A64_PI5_OBJS = board64.o gioaon64.o mailbox64.o fb64.o \
 	sdhci64.o pcie64.o rp164.o xhci64.o usb_xhci64.o usbhid64.o usb_smoke64.o \
 	pi5_power64.o
 A64_VIRT_OBJS = virt/board64.o virt/pl011_64.o virt/dtb64.o
