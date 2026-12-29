@@ -54,7 +54,7 @@ static void failures64(void)
 			irq_off64 = 1;
 			assert(address_space_activate64(space) == -16 && !event_count64);
 			irq_off64 = 0;
-			assert(address_space_map64(space, 0x400000, 0x900000, 4096, 1) == -16);
+			assert(address_space_map64(space, 0x400000, TEST_RAM64 + 0x900000, 4096, 1) == -16);
 			free_fail64 = -1;
 			assert(address_space_destroy64(&space) == 0 && !space);
 			assert(live_pages64 == count);
@@ -81,6 +81,12 @@ static void mappings64(void)
 	uintptr_t pa;
 	unsigned int flags;
 
+	assert(pool_span64(TEST_RAM64 + 0x800000, 4096));
+	assert(pool_span64(TEST_RAM64 + 0x1ffff000, 4096));
+	assert(!pool_span64(TEST_RAM64 + 0x1ffff000, 8192));
+#ifdef TEST_AS_VIRT
+	assert(!pool_span64(0x800000, 4096));
+#endif
 	reset64(); assert(address_space_create64(&first) == 0);
 	assert(address_space_create64(&second) == 0);
 	assert(user_backing_alloc64(&one, 0x400000) == 0);
@@ -143,9 +149,9 @@ static void mappings64(void)
 	assert(address_space_map64(second, 0x401000, two.physical, 4095, 1) == -22);
 	assert(address_space_map64(second, 0x401000, two.physical, 4096, 7) == -22);
 	assert(address_space_map64(second, 0x401000, two.physical, 4096, 2) == -22);
-	assert(address_space_map64(second, 0x401000, 0x7ff000, 4096, 1) == -22);
-	assert(address_space_map64(second, 0x401000, 0x20000000, 4096, 1) == -22);
-	assert(address_space_map64(second, 0x401000, 0x1ffff000, 8192, 1) == -22);
+	assert(address_space_map64(second, 0x401000, TEST_RAM64 + 0x7ff000, 4096, 1) == -22);
+	assert(address_space_map64(second, 0x401000, TEST_RAM64 + 0x20000000, 4096, 1) == -22);
+	assert(address_space_map64(second, 0x401000, TEST_RAM64 + 0x1ffff000, 8192, 1) == -22);
 	assert(address_space_map64(second, 0x401000, UINTPTR_MAX - 4095, 8192, 1) == -22);
 	assert(address_space_map64(second, UINTPTR_MAX - 4095, two.physical, 8192, 1) == -22);
 	assert(address_space_map64(second, 0x7ff000, two.physical, 8192, 1) == -22);
@@ -180,7 +186,7 @@ static void activation64(void)
 	for (unsigned int i = 0; i < last; i++) { assert(address_space_create64(&all[i]) == 0); }
 	assert(address_space_create64(&all[last]) == -12 && all[last] == NULL);
 	assert(address_space_create64(&all[0]) == -22);
-	assert(address_space_map64(all[0], 0x400000, 0x1000000, 4096, 1) == 0);
+	assert(address_space_map64(all[0], 0x400000, TEST_RAM64 + 0x1000000, 4096, 1) == 0);
 	assert(walk64(all[0], 0x400000, &pa, &flags) == 0 && flags == 1);
 	assert(address_space_query64(all[0], 0x400000, &page) == 0 && page.permissions == 1);
 	assert(address_space_activate64(all[0]) == -1 && event_count64 == 0);
@@ -196,7 +202,7 @@ static void activation64(void)
 	assert(event_count64 == sizeof(sequence) / sizeof(sequence[0]));
 	assert(memcmp(events64, sequence, sizeof(sequence)) == 0);
 	assert(address_space_destroy64(&all[0]) == -16);
-	assert(address_space_map64(all[0], 0x401000, 0x1000000, 4096, 1) == -16);
+	assert(address_space_map64(all[0], 0x401000, TEST_RAM64 + 0x1000000, 4096, 1) == -16);
 	assert(address_space_activate64(all[1]) == 0);
 	assert(installed64 == as_cpu_physical64(all[1]->tables.page[0]));
 	assert(address_space_activate64(NULL) == 0);

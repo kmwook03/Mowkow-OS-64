@@ -74,7 +74,7 @@ SECTIONS
 
 ASSERT(KERNEL_RAM_BASE == 0 || KERNEL_RAM_BASE == 0x40000000,
 	"Unsupported AArch64 RAM base")
-ASSERT(__image_phys_end < KERNEL_RAM_BASE + 0x800000,
+ASSERT(__stack_top == __image_end && __image_phys_end <= KERNEL_RAM_BASE + 0x800000,
 	"AArch64 image overlaps the early allocator area")
 ASSERT(__image_start - KERNEL_VA_BASE == KERNEL_PHYS_BASE,
 	"AArch64 image must start at the board load address")

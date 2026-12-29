@@ -147,7 +147,7 @@ static void response64(void)
 		TAG_SET_VIRTUAL_OFFSET, 8, 0x80000008, 0, 0,
 		TAG_SET_DEPTH, 4, 0x80000004, 32,
 		TAG_SET_PIXEL_ORDER, 4, 0x80000004, 1,
-		TAG_ALLOCATE_BUFFER, 8, 0x80000008, 0xc0100000, 7680 * 1080,
+		TAG_ALLOCATE_BUFFER, 8, 0x80000008, 0xe0000000, 7680 * 1080,
 		TAG_GET_PITCH, 4, 0x80000004, 7680, 0, 0
 	};
 	struct BOOTINFO64 info, saved;
@@ -156,13 +156,14 @@ static void response64(void)
 		{ 5, 0 }, { 5, 65536 }, { 6, 0 }, { 6, 65536 },
 		{ 9, 0x80000004 }, { 10, 1919 }, { 11, 1079 }, { 15, 1 },
 		{ 16, 1 }, { 20, 24 }, { 24, 2 },
-		{ 27, 0x80000004 }, { 28, 0xc0000000 }, { 28, 0xc0100001 },
+		{ 27, 0x80000004 }, { 28, 0xc0000000 }, { 28, 0xe0000001 },
+		{ 28, 0xc0100000 }, { 28, 0xc0800000 }, { 28, 0xdffff000 },
 		{ 28, 0xfffff000 }, { 29, 0 }, { 29, 7680 * 1080 - 1 },
 		{ 32, 4 }, { 33, 7679 }, { 33, 7681 }, { 33, 65536 }, { 34, 1 }
 	};
 
 	assert(framebuffer_response64(response, &info) == 0);
-	assert(info.vram == arch64_phys_to_virt(0x100000));
+	assert(info.vram == arch64_phys_to_virt(0x20000000));
 	assert(info.scrnx == 1920 && info.scrny == 1080 && info.reserved2 == 7680 * 1080);
 	saved = info;
 	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {

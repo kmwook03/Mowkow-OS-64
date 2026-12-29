@@ -1,6 +1,7 @@
 #ifndef MOWKOW64_ARCH_AARCH64_MEMORY64_H
 #define MOWKOW64_ARCH_AARCH64_MEMORY64_H
 
+#include <memory64.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -10,11 +11,21 @@
 #define PCIE_OUTBOUND_BASE64 0x1f00000000ULL
 #define PCIE_OUTBOUND_BYTES64 (1ULL << 32)
 
-/* Only the first GiB has a normal-RAM direct mapping in this kernel. */
+_Static_assert(KERNEL_RAM_BASE64 == 0 || KERNEL_RAM_BASE64 == 0x40000000ULL,
+	"unsupported AArch64 direct map");
+_Static_assert(MEMMAN64_EARLY_START == 0x800000 && MEMMAN64_EARLY_END <= AARCH64_RAM_BYTES64,
+	"pool must follow the linker-reserved image and fit in RAM");
+
+static inline int aarch64_ram_offset64(uintptr_t offset, size_t bytes)
+{
+	return bytes && offset < AARCH64_RAM_BYTES64 && bytes <= AARCH64_RAM_BYTES64 - offset;
+}
+
 static inline int aarch64_ram_span64(uintptr_t physical, size_t bytes)
 {
-	return bytes != 0 && physical < AARCH64_RAM_BYTES64 &&
-		bytes <= AARCH64_RAM_BYTES64 - physical;
+	const uintptr_t base = KERNEL_RAM_BASE64;
+
+	return physical >= base && aarch64_ram_offset64(physical - base, bytes);
 }
 
 static inline int rp1_dma_range64(uintptr_t physical, size_t bytes,

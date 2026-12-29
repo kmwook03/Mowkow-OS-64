@@ -17,6 +17,10 @@ class AddressSpace64Test(unittest.TestCase):
     def test_aarch64_private_tables_and_lifecycle(self) -> None:
         self.run_native(("-DTEST_AS_AARCH64",))
 
+    def test_virt_private_tables_and_lifecycle(self) -> None:
+        self.run_native(("-DTEST_AS_AARCH64", "-DTEST_AS_VIRT",
+                         "-DKERNEL_RAM_BASE64=0x40000000"))
+
     def run_native(self, defines: tuple[str, ...]) -> None:
         with tempfile.TemporaryDirectory(prefix="address-space64-") as temporary:
             executable = Path(temporary) / "address_space64_host"

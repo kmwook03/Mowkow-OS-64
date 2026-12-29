@@ -37,7 +37,12 @@ class Aarch64Platform64Test(unittest.TestCase):
         self.run_native("aarch64_pcie64_host.c")
 
     def test_mmu_mapping_failure_and_cache_boundaries(self) -> None:
-        self.run_native("aarch64_mmu64_host.c")
+        for base in ("0", "0x40000000"):
+            flags = ("-D__aarch64__", f"-DKERNEL_RAM_BASE64={base}")
+            if base != "0":
+                flags += ("-DTEST_VIRT64",)
+            with self.subTest(base=base):
+                self.run_native("aarch64_mmu64_host.c", ("kernel/memory64.c",), flags)
 
     def run_native(self, fixture: str, sources: tuple[str, ...] = (),
                    defines: tuple[str, ...] = ()) -> None:

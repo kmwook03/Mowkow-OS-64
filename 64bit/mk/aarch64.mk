@@ -77,15 +77,15 @@ $(A64_QEMU_BUILD_DIR)/boot64.o : private A64_CFLAGS += -DAARCH64_VIRT_IMAGE
 define A64_KERNEL_RULES
 $(1)/%.o : $(A64_ARCH_DIR)/%.S
 	@$$(MKDIR) $$(dir $$@)
-	$$(A64_CC) $$(A64_CFLAGS) -c $$< -o $$@
+	$$(A64_CC) $$(A64_CFLAGS) -DKERNEL_RAM_BASE64=$(3) -c $$< -o $$@
 
 $(1)/%.o : $(A64_ARCH_DIR)/%.c
 	@$$(MKDIR) $$(dir $$@)
-	$$(A64_CC) $$(A64_CFLAGS) -c $$< -o $$@
+	$$(A64_CC) $$(A64_CFLAGS) -DKERNEL_RAM_BASE64=$(3) -c $$< -o $$@
 
 $(1)/%.o : $(SRC64_DIR)/%.c
 	@$$(MKDIR) $$(dir $$@)
-	$$(A64_CC) $$(A64_CFLAGS) -c $$< -o $$@
+	$$(A64_CC) $$(A64_CFLAGS) -DKERNEL_RAM_BASE64=$(3) -c $$< -o $$@
 
 $(1)/kernel/mtask64.o : $(TASK_STACK_DEBUG64_STAMP)
 $(1)/boot_runtime64.o $(1)/boot_smoke64.o : $(A64_BOOT_TEST_STAMP)

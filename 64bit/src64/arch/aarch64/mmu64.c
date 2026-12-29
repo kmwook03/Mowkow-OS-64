@@ -129,7 +129,7 @@ int arch64_user_map_range(uintptr_t base, size_t size, int executable)
 	unsigned int slot;
 	int status;
 
-	if (!aarch64_ram_span64(base, size) || (executable != 0 && executable != 1)) {
+	if (!aarch64_ram_offset64(base, size) || (executable != 0 && executable != 1)) {
 		return -22;
 	}
 	current = base & ~(uintptr_t) (PAGE_SIZE - 1U);
@@ -155,7 +155,7 @@ int arch64_user_map_range(uintptr_t base, size_t size, int executable)
 			user_l2[l2_index] = table_descriptor64(user_l3[slot]);
 		}
 		if (executable == 0) { flags |= DESC_UXN; }
-		user_l3[slot][l3_index] = (current & DESC_ADDRESS_MASK) | flags;
+		user_l3[slot][l3_index] = (KERNEL_RAM_BASE64 + current) | flags;
 		current += PAGE_SIZE;
 	}
 	flush_user_tlb64();

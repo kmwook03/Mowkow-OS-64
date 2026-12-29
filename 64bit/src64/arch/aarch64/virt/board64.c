@@ -3,6 +3,7 @@
 #include <arch/aarch64_virt64.h>
 #include <arch/aarch64_memory64.h>
 
+_Static_assert(KERNEL_RAM_BASE64 == VIRT_RAM_BASE64, "virt kernel RAM base");
 static struct VIRT_BOARD64 board64;
 
 static void address64(uint64_t value)
