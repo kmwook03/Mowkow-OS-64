@@ -60,7 +60,7 @@ help :
 	@echo "    make aarch64    Pi 5 커널·부트 파일·나노와 BusyBox가 담긴 ext2 빌드"
 	@echo "    make aarch64-stage  build64/aarch64-boot/ 동기화"
 	@echo "    make aarch64-qemu  QEMU virt 부팅 이미지와 공용 ext2 빌드"
-	@echo "    make test-a64-qemu-boot  디스크 없이 virt 직렬 출력·RAM 검사·MMU 전환 확인"
+	@echo "    make test-a64-qemu-boot  디스크 없이 virt 부팅·메모리·타이머 선점 검사"
 	@echo "    make clean-a64  AArch64 빌드 산출물 지우기"
 	@echo ""
 	@echo "  64비트 검사"

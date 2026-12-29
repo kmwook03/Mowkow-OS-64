@@ -87,7 +87,8 @@ QEMU를 강제로 닫거나 전원을 끊으면 다음 부팅에서 ext2가 읽�
 Pi 5의 UNIX 로그인과 프로세스 격리는 아직 실기 검증이 필요합니다.
 
 AArch64 커널의 초기 부팅은 [QEMU virt 부팅 검사](docs/platforms/aarch64-qemu.md)로
-확인할 수 있습니다. `make test-a64-qemu-boot`는 디스크 없이 MMU 전환까지 검사합니다.
+확인할 수 있습니다. `make test-a64-qemu-boot`는 디스크 없이 MMU 전환, 타이머 선점과
+FP/SIMD 문맥 보존을 검사합니다.
 
 ## 명령어
 
