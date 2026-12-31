@@ -116,11 +116,14 @@ def boot(qemu: str, image: Path, memory: int, serial: Path,
                          "arguments": {"filename": str(screen)}})
     commands.append({"execute": "quit"})
     requests = b"".join(json.dumps(command).encode() + b"\n" for command in commands)
+    # QEMU opens its chardev after Popen returns. Never match the prompt
+    # from a previous boot while waiting for that truncation.
+    serial.write_bytes(b"")
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guest:
         try:
             deadline = time.monotonic() + TIMEOUT
             while guest.poll() is None:
-                log = serial.read_bytes() if serial.exists() else b""
+                log = serial.read_bytes()
                 if log.endswith(PROMPT.encode()) or (
                         log.endswith(b"\n") and any(marker in log for marker in markers)):
                     break

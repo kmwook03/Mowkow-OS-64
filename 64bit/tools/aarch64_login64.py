@@ -81,13 +81,14 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="mowkow-virt-login-") as directory:
         folder = Path(directory)
         disk = folder / "guest.img"
+        # Reuse the log to check that the second boot ignores the old prompt.
+        serial = folder / "pl011.log"
         for missing in (False, True):
             shutil.copyfile(args.disk, disk)
             if missing:
                 remove_init(disk, folder / "root.ext2")
             screen = folder / ("missing.ppm" if missing else "login.ppm")
-            lines = boot(args.qemu, args.image, 1024, screen.with_suffix(".log"),
-                         drive(disk), screen=screen)
+            lines = boot(args.qemu, args.image, 1024, serial, drive(disk), screen=screen)
             expected = [READY, MOUNTS, FONT, *CONSOLE, LOGIN_FAILED if missing else PROMPT]
             if lines[1:2] == ["destructive boot tests=enabled"]:
                 expected.insert(1, lines[1])
