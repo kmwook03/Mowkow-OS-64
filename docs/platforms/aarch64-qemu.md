@@ -1,4 +1,8 @@
-# AArch64 QEMU virt 부팅 검사
+# AArch64 QEMU virt 실행과 검사
+
+`make run-a64-qemu`는 AArch64 커널과 UNIX 디스크를 빌드하고 QEMU 그래픽 창을 엽니다.
+**매번 새 임시 디스크를 사용합니다. 창을 닫으면 저장한 파일도 사라집니다.**
+게스트 전원 종료와 다음 부팅에서의 파일 보존은 아직 지원하지 않습니다.
 
 `make test-a64-qemu-boot`는 디스크 없이 커널을 부팅해 EL1 진입, 장치 트리
 판독, RAM 크기 검사와 MMU 전환을 확인합니다. 1 GiB 구성에서는 타이머 인터럽트로
@@ -8,8 +12,9 @@
 정상 디스크에서는 네 파일시스템을 마운트하고 한글 글꼴을 읽은 뒤 UNIX 셸을 시작합니다.
 
 `make test-a64-qemu-login`은 같은 GUI 경로에서 셸과 로그인 실패 화면을 검사합니다.
-그래픽 창을 열지 않고도 QMP로 ramfb 화면을 캡처합니다. 아직 키보드나 마우스로
-조작할 수 없으며, 모든 자동 검사는 호스트에서 QEMU를 종료합니다.
+`make test-a64-qemu-input`은 키보드와 마우스로 한글 명령, 창 전환, 파일 편집을
+검사합니다. 두 검사 모두 창을 열지 않고 QMP로 ramfb 화면을 캡처합니다.
+모든 자동 검사는 호스트에서 QEMU를 종료합니다.
 
 ## 실행
 
@@ -28,6 +33,22 @@ make test-a64-qemu-boot
 
 ```sh
 git submodule update --init --recursive
+make run-a64-qemu
+```
+
+그래픽 세션과 GTK 또는 SDL을 지원하는 QEMU가 필요합니다. 셸 입력은 QEMU 창에서
+받고, 실행한 호스트 터미널에는 PL011 출력이 표시됩니다. 한글 모드로 시작합니다.
+`Shift+Space`로 한영을 전환하고 `F12`로 첫 터미널을 전체 화면으로 바꾸거나
+창 모드로 돌아옵니다. `새창`을 실행한 뒤 아래 작업 표시줄에서 터미널을 선택하세요.
+입력이 안 되면 직렬 로그의 `virt: keyboard ready`와 `virt: mouse ready`를 확인하세요.
+`virt: no keyboard` 또는 `virt: no mouse`가 표시되면 해당 장치의 QEMU 인자와
+`virtio-mmio.force-legacy=false` 설정을 확인하세요.
+
+자동 검사만 실행할 때는 그래픽 세션이 필요 없습니다.
+
+```sh
+make test-a64-qemu-input
+make test-a64-qemu-input UNIX64_NANO=0 UNIX64_BUSYBOX=0
 make test-a64-qemu-storage
 make test-a64-qemu-storage UNIX64_NANO=0 UNIX64_BUSYBOX=0
 make test-a64-qemu-login
@@ -58,6 +79,53 @@ QMP로 PC를 읽어 EL1h의 상위 커널 주소를 확인합니다. 셸 실행 
 WFI 명령을 확인합니다.
 
 ## 실행 기록
+
+### Q5 한글 입력과 파일 편집
+
+2026-12-31, `7d333da`까지의 변경을 QEMU 8.2.2의 virt-8.2에서 확인했습니다.
+[입력 검사](../../64bit/tools/aarch64_input64.py)는 로그인 직후 빈 줄을 보내지 않고
+첫 키부터 두벌식으로 명령을 입력합니다. 기본 이미지에서는 `make run-a64-qemu`에
+QMP를 연결해 그래픽 창에서도 같은 순서를 실행했습니다. 입력은 QMP로 주입했습니다.
+
+1. `위치`를 실행합니다. `출력 학`까지 입력한 뒤 Backspace로 조합 중인 받침을
+   지우고 ㄴ과 ‘글’을 입력합니다. 셸이 ‘한글’을 출력해야 합니다.
+2. `cat`을 실행하고 Ctrl-C를 누른 뒤 `echo $?`로 종료 상태 130을 확인합니다.
+3. F12를 두 번 눌러 전체 화면과 창 모드의 제목 표시줄과 하단 색을 대조합니다.
+   `새창`에서 `이동 /tmp`를 실행합니다. 작업 표시줄의 첫째, 둘째, 첫째 창을
+   클릭해 각각 `위치`를 실행하면 `/home`, `/tmp`, `/home` 순으로 출력됩니다.
+4. 첫 창에서 `나노 새글`을 실행합니다. ‘한글’ 입력 후 왼쪽 방향키, ‘가’,
+   오른쪽 방향키, ‘끝’을 차례로 입력합니다. Ctrl-S로 저장하고 Ctrl-X로 나와
+   `읽기 새글`로 확인합니다. 호스트에서도 `debugfs`로 `/home/새글`을 읽어
+   UTF-8 본문과 마지막 LF까지 13바이트를 대조했습니다. `UNIX64_NANO=0`이면
+   이 단계만 생략합니다.
+
+![두 터미널 중 첫 창에서 나노로 새글을 저장한 화면](aarch64-qemu-nano.png)
+
+기본 구성의 `build64/aarch64-qemu/input-nano-busybox.log`에서 발췌했습니다.
+두 옵션을 모두 끄면 로그는 같은 디렉터리의 `input.log`에 남습니다.
+
+```text
+~ $ 위치
+/home
+~ $ 출력 한글
+한글
+~ $ cat
+^C
+~ $ echo $?
+130
+```
+
+```text
+~ $ 읽기 새글
+한가글끝
+```
+
+- 장치 순서를 뒤집거나 마우스를 제외해도 `위치`가 실행됐습니다.
+  키보드 없이 마우스만 연결해도 로그인 프롬프트에 도달했습니다.
+- [장치 모형](../../64bit/tests/aarch64_virtio_input64_host.c)에서 잘못된 기능 정보,
+  큐 고갈, 짧은 완료와 리셋 미응답을 확인했습니다. 키보드가 멈춘 뒤에도
+  마우스는 동작했습니다. [이벤트 검사](../../64bit/tests/aarch64_input_event64_host.c)는
+  반복 키, 이동량 범위와 동기화 손실 후 조합 키 및 드래그 해제를 확인합니다.
 
 ### Q4 화면과 첫 UNIX 셸
 
