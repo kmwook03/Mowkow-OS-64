@@ -191,11 +191,18 @@ void file_map_reclaim64(void)
 	(void) address_space_reclaim64();
 }
 
-void file_map_flush64(void)
+int file_map_flush64(void)
 {
-	if (file_map_lock64() != 0) { return; }
+	int status = file_map_lock64();
+
+	if (status != 0) { return status; }
 	for (unsigned int i = 0; i < FILE_MAPS64; i++) {
-		if (file_maps64[i].backing != NULL) { (void) file_map_sync64(&file_maps64[i]); }
+		int error;
+
+		if (file_maps64[i].backing == NULL) { continue; }
+		error = file_map_sync64(&file_maps64[i]);
+		if (status == 0) { status = error; }
 	}
 	file_map_unlock64();
+	return status;
 }

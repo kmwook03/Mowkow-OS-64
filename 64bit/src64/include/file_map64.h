@@ -46,7 +46,7 @@ int file_map_msync64(const struct USER_BACKING64 *backing, size_t offset, size_t
  * is tried again each time.
  */
 void file_map_reclaim64(void);
-/* At shutdown, before the volumes are sealed. */
-void file_map_flush64(void);
+/* At shutdown, before sealing volumes. Retain mappings for retry on error. */
+int file_map_flush64(void);
 
 #endif
