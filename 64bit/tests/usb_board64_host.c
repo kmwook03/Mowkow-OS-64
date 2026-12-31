@@ -19,6 +19,7 @@
 #include "../src64/arch/aarch64/board64.c"
 
 enum BOARD_CASE64 {
+	NO_ROOT64, BAD_ROOT64,
 	NORMAL64, FIFO_FULL64, KEY_PREFIX64, KEY_CONFIG64, MOUSE_PREFIX64, MOUSE_CONFIG64,
 	KEY_RESET64, KEY_SLOT64, KEY_ADDRESS64, KEY_POLL64, KEY_ARM64,
 	RETIRE_FAIL64, FALLBACK64, RECOVER64, MOUSE_RECOVER64
@@ -36,6 +37,7 @@ static size_t serial_used64;
 static uint8_t pixels64[800 * 600];
 static struct SHEET64 sheet64;
 static unsigned int pumps64;
+static int notices64;
 static int console_token64, cursor_updates64, system_keys64, console_keys64;
 struct MEMMAN64 memman64;
 
@@ -118,11 +120,19 @@ void init_memory64(void)
 size_t memman64_total(const struct MEMMAN64 *man) { (void) man; return 0x100000; }
 int block64_init(void) { return 0; }
 int fd64_init(void) { return 0; }
-int vfs_fat_mount64(const char *path) { (void) path; return 0; }
+int vfs_fat_mount64(const char *path)
+{
+	assert(strcmp(path, mode64 <= BAD_ROOT64 ? "/" : "/boot") == 0);
+	return 0;
+}
 int vfs_tmpfs_mount64(void) { return 0; }
 int vfs_devfs_mount64(void) { return 0; }
 int net64_init(const struct NET_DEVICE64 *device) { assert(device == NULL); return 0; }
-int vfs_ext2_mount64(const char *path) { (void) path; return 0; }
+int vfs_ext2_mount64(const char *path)
+{
+	assert(strcmp(path, "/") == 0);
+	return mode64 == NO_ROOT64 ? -19 : mode64 == BAD_ROOT64 ? -5 : 0;
+}
 int fd64_open(struct FDHANDLE64 *file, const char *name)
 {
 	assert(strcmp(name, "H04.FNT") == 0);
@@ -149,8 +159,18 @@ void console64_init_on_sheet(const struct BOOTINFO64 *info, struct SHEET64 *shee
 {
 	assert(info->bpp == 32 && sheet == &sheet64);
 	assert(sheet->bysize == 600);
+	notices64 = 0;
 }
-int console64_start_task(struct CONSOLE64 *console) { assert(console != NULL); return 0; }
+void console64_message(enum MESSAGE_ID64 id)
+{
+	assert(id == (mode64 == NO_ROOT64 ? MESSAGE_PI5_NO_ROOT64 : MESSAGE_PI5_BAD_ROOT64));
+	notices64++;
+}
+int console64_start_task(struct CONSOLE64 *console)
+{
+	assert(console != NULL && notices64 == (mode64 <= BAD_ROOT64));
+	return 0;
+}
 int console64_post_input_key(struct CONSOLE64 *console, uint16_t key)
 {
 	(void) console; (void) key;
@@ -387,7 +407,7 @@ int xhci_port_quarantine64(uintptr_t base, uint32_t port)
 
 int main(void)
 {
-	for (mode64 = NORMAL64; mode64 <= MOUSE_RECOVER64; mode64++) {
+	for (mode64 = NO_ROOT64; mode64 <= MOUSE_RECOVER64; mode64++) {
 		keyboard_controller64 = mode64 == FALLBACK64 ? 0 : 1;
 		memset(quarantined64, 0, sizeof(quarantined64));
 		memset(enum_port64, 0, sizeof(enum_port64));
@@ -417,7 +437,7 @@ int main(void)
 			assert(quarantined64[keyboard_controller64 ^ 1U] == 1);
 			assert(enum_port64[keyboard_controller64 ^ 1U] == 2);
 		}
-		if (mode64 != NORMAL64 && mode64 != FIFO_FULL64 && mode64 != FALLBACK64 &&
+		if (mode64 > FIFO_FULL64 && mode64 != FALLBACK64 &&
 				mode64 != MOUSE_PREFIX64 && mode64 != MOUSE_CONFIG64 && mode64 != MOUSE_RECOVER64) {
 			assert(quarantined64[keyboard_controller64] == 1);
 			if (mode64 == RECOVER64) {

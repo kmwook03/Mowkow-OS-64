@@ -1,5 +1,7 @@
 /* ID, policy, Korean, English. Formats and user data never enter this table. */
 MESSAGE64(INIT_FAILED64, OS_ERROR, "로그인 시작 실패. 키를 눌러 다시 시도하세요.", "")
+MESSAGE64(PI5_NO_ROOT64, OS_ERROR, "SD 카드에 리눅스 파티션(0x83)이 없습니다. 로그인하려면 ext2 루트 이미지를 설치하세요.", "")
+MESSAGE64(PI5_BAD_ROOT64, OS_ERROR, "SD 카드의 ext2 루트를 열 수 없습니다. 두 번째 파티션과 루트 이미지를 확인하세요.", "")
 MESSAGE64(CONSOLE_X8664, NOTICE, "머꼬 OS x86_64 콘솔", "")
 MESSAGE64(CONSOLE_A6464, NOTICE, "머꼬 OS AArch64 콘솔", "")
 MESSAGE64(INPUT_HINT64, NOTICE, "한글 입력이 기본입니다. Shift+Space로 영어 입력으로 전환합니다.", "")

@@ -16,6 +16,7 @@
 /* Kernel-lifetime storage shared by framebuffer, windows and consoles. */
 static uint8_t disk_hangul_font[HANGUL64_FONT_SIZE];
 static struct SHEET64 *boot_console_sheet64;
+static int root_status64;
 
 static int load_hangul_font64(void)
 {
@@ -65,6 +66,10 @@ static int init_console64(const struct BOOTINFO64 *bootinfo, int windowed)
 		if (error) { return error; }
 	} else {
 		console64_init_on_sheet(bootinfo, boot_console_sheet64);
+	}
+	/* The GUI has replaced the Pi boot framebuffer and its mount log. */
+	if (root_status64 != 0) {
+		console64_message(root_status64 == -19 ? MESSAGE_PI5_NO_ROOT64 : MESSAGE_PI5_BAD_ROOT64);
 	}
 	if (console64_start_task(console64_active()) != 0) {
 		return -2;
@@ -126,6 +131,7 @@ int aarch64_boot_mount64(int require_unix, const uint8_t **font)
 		arch64_panic_blink(7);
 	}
 	ext2 = vfs_ext2_mount64("/");
+	root_status64 = ext2;
 	if (ext2 != 0) {
 		if (require_unix) {
 			arch64_dbg_puts("virt: ext2 root mount failed\n");
