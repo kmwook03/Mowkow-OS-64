@@ -28,6 +28,8 @@ struct AARCH64_SCHED_SAMPLE64 {
 };
 
 void aarch64_scheduler_sample64(struct AARCH64_SCHED_SAMPLE64 *sample);
+/* Main task only, once the last sleep/wake sample has been collected. */
+int aarch64_scheduler_finish_probe64(void);
 uint32_t aarch64_timer_interval64(void);
 uint32_t aarch64_timer_control64(void);
 int aarch64_boot_smoke_scheduler64(void);

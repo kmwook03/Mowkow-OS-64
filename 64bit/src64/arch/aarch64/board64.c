@@ -746,6 +746,10 @@ static void run_desktop64(uintptr_t rp1_base, uint32_t controller,
 					arch64_dbg_puts("\nM9b: FP/SIMD context self-test failed\n");
 					arch64_panic_blink(43);
 				} else if (status > 0) {
+					if (aarch64_scheduler_finish_probe64()) {
+						arch64_dbg_puts("\nM9b: scheduler worker cleanup failed\n");
+						arch64_panic_blink(43);
+					}
 					fp_test_reported = 1;
 				}
 			}

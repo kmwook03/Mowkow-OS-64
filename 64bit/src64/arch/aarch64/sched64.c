@@ -8,14 +8,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SCHEDULER_QUANTUM_TICKS 10U
 #define SPSR_EL1H 0x5ULL
 
 static volatile uint64_t main_beats;
 static volatile uint64_t worker_beats;
 static volatile uint64_t sleep_cycles;
 static volatile uint64_t wake_cycles;
-static uint64_t scheduler_ticks;
 static struct TASK64 *worker_task;
 static struct TASK64 *fp_task_a_task;
 static struct TASK64 *fp_task_b_task;
@@ -96,7 +94,6 @@ int arch64_scheduler_init(void)
 	worker_beats = 0;
 	sleep_cycles = 0;
 	wake_cycles = 0;
-	scheduler_ticks = 0;
 	worker_task = NULL;
 	fp_task_a_task = NULL;
 	fp_task_b_task = NULL;
@@ -161,21 +158,19 @@ uintptr_t arch64_scheduler_tick(uintptr_t frame)
 	struct TASK64 *current;
 	struct TASK64 *next;
 
-	scheduler_ticks++;
 	current = task_now64();
 	if (current == NULL) {
 		return frame;
 	}
 	current->context.stack_pointer = frame;
-	if (current->flags != TASK64_FLAGS_SLEEP_PENDING &&
-			scheduler_ticks % SCHEDULER_QUANTUM_TICKS != 0) {
-		return frame;
-	}
+	/* The desktop polls input and remains runnable even in WFI. Rotate
+	 * every 100 Hz tick so a ready shell can use the next one.
+	 */
 	__asm__ volatile ("mrs %0, tpidr_el0" : "=r" (current->context.thread_pointer));
 	__asm__ volatile ("mrs %0, tpidrro_el0" :
 		"=r" (current->context.readonly_thread_pointer));
 	next = task_switch_prepare64();
-	if (next == NULL || next->context.stack_pointer == 0) {
+	if (next == NULL || next == current || next->context.stack_pointer == 0) {
 		return frame;
 	}
 	process64_switch_task64(next);
@@ -195,6 +190,16 @@ void arch64_scheduler_main_beat(void)
 		wake_cycles++;
 	}
 	arch64_irq_restore(irq);
+}
+
+int aarch64_scheduler_finish_probe64(void)
+{
+	uint64_t irq = arch64_irq_save();
+	int status = task_kill64(worker_task);
+
+	if (!status) { worker_task = NULL; }
+	arch64_irq_restore(irq);
+	return status;
 }
 
 void aarch64_scheduler_sample64(struct AARCH64_SCHED_SAMPLE64 *sample)
