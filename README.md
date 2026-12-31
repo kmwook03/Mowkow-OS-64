@@ -86,11 +86,12 @@ QEMU를 강제로 닫거나 전원을 끊으면 다음 부팅에서 ext2가 읽�
 `/etc`, 예제 파일은 FAT32 볼륨인 `/boot`에 있습니다. `/tmp`는 재부팅하면 비워집니다.
 Pi 5의 UNIX 로그인과 프로세스 격리는 아직 실기 검증이 필요합니다.
 
-AArch64 커널의 초기 부팅은 [QEMU virt 부팅 검사](docs/platforms/aarch64-qemu.md)로
-확인할 수 있습니다. `make test-a64-qemu-boot`는 디스크 없이 MMU 전환, 타이머 선점과
+[AArch64 QEMU virt 검사](docs/platforms/aarch64-qemu.md)는 한글 GUI에서 UNIX 셸이
+뜰 때까지 확인합니다. `make test-a64-qemu-boot`는 디스크 없이 MMU 전환, 타이머 선점과
 FP/SIMD 문맥 보존을 검사합니다. `make test-a64-qemu-storage`는 VirtIO 디스크 복사본으로
 부팅해 네 파일시스템의 마운트, 한글 글꼴과 `/bin/init` 읽기, I/O 오류 처리를 검사합니다.
-virt에서 로그인과 셸 실행은 아직 지원하지 않습니다.
+`make test-a64-qemu-login`은 실제 화면과 직렬 출력에서 셸 프롬프트와 `init` 누락 시
+실패 안내를 확인합니다. virt의 키보드·마우스 입력과 게스트 종료는 아직 지원하지 않습니다.
 
 ## 명령어
 
