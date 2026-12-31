@@ -1,8 +1,9 @@
 # AArch64 QEMU virt 실행과 검사
 
 `make run-a64-qemu`는 AArch64 커널과 UNIX 디스크를 빌드하고 QEMU 그래픽 창을 엽니다.
-**매번 새 임시 디스크를 사용합니다. 창을 닫으면 저장한 파일도 사라집니다.**
-게스트 전원 종료와 다음 부팅에서의 파일 보존은 아직 지원하지 않습니다.
+첫 실행 때 작업 디스크를 만들고 다음 실행부터 같은 디스크를 엽니다.
+**편집한 파일을 저장한 뒤 root 셸에서 `시스템종료` 또는 `shutdown`을 입력하세요.**
+QEMU 창을 강제로 닫으면 다음 부팅에서 ext2가 읽기 전용으로 열릴 수 있습니다.
 
 `make test-a64-qemu-boot`는 디스크 없이 커널을 부팅해 EL1 진입, 장치 트리
 판독, RAM 크기 검사와 MMU 전환을 확인합니다. 1 GiB 구성에서는 타이머 인터럽트로
@@ -14,7 +15,9 @@
 `make test-a64-qemu-login`은 같은 GUI 경로에서 셸과 로그인 실패 화면을 검사합니다.
 `make test-a64-qemu-input`은 키보드와 마우스로 한글 명령, 창 전환, 파일 편집을
 검사합니다. 두 검사 모두 창을 열지 않고 QMP로 ramfb 화면을 캡처합니다.
-모든 자동 검사는 호스트에서 QEMU를 종료합니다.
+입력 검사는 `시스템종료` 후 호스트에서 ext2를 확인합니다.
+`make test-a64-qemu-shutdown`은 종료 권한, 재부팅 후 한글 파일 내용과 크기,
+저장 오류가 발생했을 때의 동작을 검사합니다. 자동 검사는 작업 디스크를 쓰지 않습니다.
 
 ## 실행
 
@@ -44,11 +47,33 @@ make run-a64-qemu
 `virt: no keyboard` 또는 `virt: no mouse`가 표시되면 해당 장치의 QEMU 인자와
 `virtio-mmio.force-legacy=false` 설정을 확인하세요.
 
-자동 검사만 실행할 때는 그래픽 세션이 필요 없습니다.
+### 작업 디스크
+
+기본 작업 디스크는 `out/aarch64-qemu/work-nano-busybox.img`입니다.
+`UNIX64_NANO=0 UNIX64_BUSYBOX=0`으로 실행하면 별도의 `work.img`를 사용합니다.
+커널이나 원본 이미지를 다시 빌드해도 기존 작업 디스크의 파일과 프로그램은 그대로입니다.
+`make clean-a64`와 `make clean64`도 기본 작업 디스크를 보존합니다.
+새 프로그램이 들어 있는 원본으로 시작하려면 새 경로를 지정하세요.
+
+```sh
+make run-a64-qemu A64_QEMU_WORK_DISK=out/aarch64-qemu/second.img
+```
+
+같은 경로를 다시 지정하면 그 디스크를 재사용합니다. 실행 중에는 디스크를 수정하지
+말고 정상 종료 후 백업하세요. 강제 종료했다면 디스크를 별도로 보관하고 복사본에서
+두 번째 파티션을 추출해 `e2fsck -fn`으로 검사하세요. `BOOT_TEST64=1`은 FAT32를
+변경하는 부팅 검사이므로 작업 경로를 지정해도 임시 복사본에서만 실행합니다.
+
+### 자동 검사
+
+그래픽 세션이 필요 없습니다. 종료 검사에는 e2fsprogs의 `e2fsck`, `dumpe2fs`,
+`debugfs`가 필요합니다.
 
 ```sh
 make test-a64-qemu-input
 make test-a64-qemu-input UNIX64_NANO=0 UNIX64_BUSYBOX=0
+make test-a64-qemu-shutdown
+make test-a64-qemu-shutdown UNIX64_NANO=0 UNIX64_BUSYBOX=0
 make test-a64-qemu-storage
 make test-a64-qemu-storage UNIX64_NANO=0 UNIX64_BUSYBOX=0
 make test-a64-qemu-login
@@ -65,7 +90,7 @@ make test-a64-qemu-login UNIX64_NANO=0 UNIX64_BUSYBOX=0
 두 번째는 LBA 133120에서 시작하는 32 MiB ext2입니다. Pi 5와 공유하는
 `build64/aarch64/root*.ext2` 중 같은 옵션으로 만든 파일을 그대로 복사합니다.
 
-**수동 부팅에는 디스크 복사본을 사용하세요.** ext2는 쓰기 가능으로 마운트할 때
+**QEMU를 직접 호출할 때는 원본을 복사해 사용하세요.** ext2는 쓰기 가능으로 마운트할 때
 정상 종료 표시를 지웁니다. QMP로 종료한 디스크를 다시 사용하면 읽기 전용으로
 마운트됩니다. [저장장치 검사](../../64bit/tools/aarch64_storage64.py)는 임시
 복사본에만 쓰며, `BOOT_TEST64=1`이면 FAT32의 `M4TEST.TXT` 쓰기와 호스트
@@ -79,6 +104,58 @@ QMP로 PC를 읽어 EL1h의 상위 커널 주소를 확인합니다. 셸 실행 
 WFI 명령을 확인합니다.
 
 ## 실행 기록
+
+### Q6 정상 종료와 파일 보존
+
+2026-12-31, `06edb47`까지의 변경을 QEMU 8.2.2의 virt-8.2에서 확인했습니다.
+[종료 검사](../../64bit/tools/aarch64_shutdown64.py)를 기본 BusyBox ash와
+나노·BusyBox를 제외한 최소 셸에서 각각 실행했습니다.
+
+첫 부팅에서 `사용자전환 user` 후 `시스템종료 ; 출력 $?`를 실행하자 권한 오류와
+상태 1이 표시됐습니다. `종료`로 root 셸에 돌아와 아래 명령을 실행했습니다.
+
+```text
+~ $ 출력 한글 자료 > 저장
+~ $ 읽기 저장
+한글 자료
+~ $ 세기 < 저장
+1 2 14
+~ $ shutdown
+시스템 종료: 저장장치를 동기화합니다.
+저장 완료. 시스템 전원을 끕니다.
+```
+
+같은 복사본을 다시 부팅해 `읽기 저장`과 `세기 < 저장`의 결과를 대조했습니다.
+`출력 확인 > 재부팅`과 `읽기 재부팅`으로 새 파일도 쓸 수 있음을 확인한 뒤
+`시스템종료`를 실행했습니다.
+
+두 번 모두 QMP의 `SHUTDOWN` 이벤트에 `guest=true`와 `reason=guest-shutdown`이
+기록됐고 QEMU 종료 코드는 0이었습니다. 매번 추출한 ext2 파티션이 `e2fsck -fn`을
+통과했고 `dumpe2fs`는 `clean`을 보고했습니다. `debugfs`로 읽은 `/home/저장`의
+UTF-8 본문은 마지막 줄바꿈까지 14바이트로 일치했습니다.
+
+공통 종료 경로는 파일 매핑의 변경 내용을 기록하고 ext2와 FAT32를 차례로
+동기화합니다. 장치 flush까지 성공하면 virt는 PSCI `SYSTEM_OFF`를 HVC로 호출합니다.
+파일 매핑 기록에 실패하면 볼륨을 닫기 전에 종료를 취소합니다. 쓰기 가능했던 ext2에
+쓰기나 flush 오류가 발생하면 같은 부팅에서 종료를 다시 요청해도 거부합니다.
+
+검사한 디스크를 세 번 복사해 각각 실행 중인 VirtIO 장치에 오류를 주입했습니다.
+세 경우 모두 기존 파일의 내용은 보존됐습니다.
+
+| 오류 | 게스트에서 확인한 결과 | 호스트에서 읽은 ext2 상태 |
+|---|---|---|
+| 파일 읽기 | 오류 제거 후 같은 파일 읽기, 새 파일 쓰기와 정상 종료 성공 | `clean` |
+| 파일 끝에 쓰기 | 오류 제거 후에도 새 쓰기와 종료 거부, 기존 파일 읽기 성공 | `not clean with errors` |
+| 종료 중 flush | 첫 종료와 재시도 모두 거부, 새 쓰기 거부, 기존 파일 읽기 성공 | `not clean with errors` |
+
+종료가 거부된 두 세션은 셸이 계속 응답하는 것을 확인한 뒤 호스트에서 정리했습니다.
+PL011 로그는 `build64/aarch64-qemu/shutdown-nano-busybox-{create,reboot,read,write,flush}.log`에
+남습니다. 최소 구성에서는 파일 이름에서 `-nano-busybox`가 빠집니다.
+
+별도 작업 경로로 `make run-a64-qemu` 그래픽 창에도 QMP 키 입력을 보냈습니다.
+`출력 한글 > 글`과 `shutdown` 후 다시 부팅해 `읽기 글`로 내용을 확인하고
+`시스템종료`로 종료했습니다. 세 번째 부팅에서 QMP `quit`을 보내자 실행 명령이
+예상대로 실패했습니다.
 
 ### Q5 한글 입력과 파일 편집
 

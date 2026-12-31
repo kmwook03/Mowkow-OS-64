@@ -16,7 +16,7 @@ Mowkow OS는 한글로 명령어를 입력하고 프로그램을 작성할 수 �
 **관련 문서**
 
 - [x86_64 빌드와 실행](docs/platforms/x86_64.md)
-- [AArch64 QEMU virt 실행과 입력 검사](docs/platforms/aarch64-qemu.md)
+- [AArch64 QEMU virt 실행과 파일 보존](docs/platforms/aarch64-qemu.md)
 - [Pi 5 빌드와 SD 카드 준비](docs/platforms/raspberry-pi-5.md)
 - [공통 시스템 구조](docs/architecture.md)
 
@@ -71,7 +71,7 @@ make run64
 root의 홈은 `/home`입니다. `세기`는 줄·단어·바이트 수를 차례로 세어
 `1 1 7`을 출력합니다. 마지막 두 명령의 결과는 `42`와 `(안녕, 머꼬?)`입니다.
 
-**x86_64에서는 편집한 내용을 저장한 뒤 root 셸에서 `시스템종료`를 입력하세요.**
+**QEMU에서는 편집한 내용을 저장한 뒤 root 셸에서 `시스템종료` 또는 `shutdown`을 입력하세요.**
 QEMU를 강제로 닫거나 전원을 끊으면 다음 부팅에서 ext2가 읽기 전용으로 열릴 수 있습니다.
 디스크 이미지 재생성이나 `make clean64` 전에 보관할 이미지를 `build64/`와 `img64/` 밖에 백업하세요.
 
@@ -80,7 +80,7 @@ QEMU를 강제로 닫거나 전원을 끊으면 다음 부팅에서 ext2가 읽�
 | 대상 | 빌드 | 산출물과 실행 방법 |
 |---|---|---|
 | [x86_64 / QEMU](docs/platforms/x86_64.md#빌드와-실행) | `make x86_64` | `img64/mowkow64-nano-busybox.img`를 `make run64`(IDE) 또는 `make run64-ahci`(q35)로 실행 |
-| [AArch64 / QEMU virt](docs/platforms/aarch64-qemu.md#실행) | `make aarch64-qemu` | `make run-a64-qemu`로 그래픽 창 실행. 창을 닫으면 임시 디스크 삭제 |
+| [AArch64 / QEMU virt](docs/platforms/aarch64-qemu.md#실행) | `make aarch64-qemu` | `make run-a64-qemu`로 그래픽 창 실행. `out/aarch64-qemu/`의 작업 디스크 재사용 |
 | [Raspberry Pi 5 / AArch64](docs/platforms/raspberry-pi-5.md#sd-카드-준비와-부팅) | `make aarch64` | `build64/aarch64-boot/`의 파일과 `build64/aarch64/root-nano-busybox.ext2`를 SD 카드의 두 파티션에 각각 설치 |
 | 32비트 참조 구현 | `make` | `img/haribote.img` FAT12 플로피를 `make run`으로 실행 |
 
@@ -90,10 +90,10 @@ Pi 5의 UNIX 로그인과 프로세스 격리는 아직 실기 검증이 필요�
 
 AArch64를 QEMU에서 실행하려면 `make run-a64-qemu`를 사용하세요. QEMU 창에서
 `Shift+Space`로 한영을 전환하고, `새창`으로 터미널을 열어 마우스로 전환할 수 있습니다.
-**현재 virt에서는 창을 닫으면 저장한 파일도 사라집니다.** 게스트 전원 종료는 아직
-지원하지 않습니다. `make test-a64-qemu-input`으로 한글 입력과 편집을 검사합니다.
-[입력 검사와 실행 예시](docs/platforms/aarch64-qemu.md#q5-한글-입력과-파일-편집)에서
-한글 명령과 나노 저장을 재현할 수 있습니다.
+기본 작업 디스크는 `out/aarch64-qemu/work-nano-busybox.img`입니다.
+정상 종료한 뒤 같은 명령으로 다시 부팅하면 홈에 저장한 파일을 읽을 수 있습니다.
+`make test-a64-qemu-input`으로 [한글 입력과 나노 편집](docs/platforms/aarch64-qemu.md#q5-한글-입력과-파일-편집)을,
+`make test-a64-qemu-shutdown`으로 [종료와 파일 보존](docs/platforms/aarch64-qemu.md#q6-정상-종료와-파일-보존)을 검사합니다.
 
 ## 명령어
 
