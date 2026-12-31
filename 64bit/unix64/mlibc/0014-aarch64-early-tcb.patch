@@ -1,0 +1,18 @@
+--- a/options/rtld/generic/main.cpp
++++ b/options/rtld/generic/main.cpp
+@@ -45,4 +45,15 @@
+ uintptr_t *entryStack;
++#ifdef __aarch64__
++// Align the TCB end like allocateTcb() so TP is 16-byte aligned.
++struct alignas(16) EarlyStorage {
++	uint64_t padding;
++	Tcb value;
++};
++static_assert((offsetof(EarlyStorage, value) + sizeof(Tcb) - TP_TCB_OFFSET) % 16 == 0);
++static constinit EarlyStorage storage{};
++static constexpr Tcb &earlyTcb = storage.value;
++#else
+ static constinit Tcb earlyTcb{};
++#endif
+ frg::manual_box<ObjectRepository> initialRepository;
+ frg::manual_box<Scope> globalScope;

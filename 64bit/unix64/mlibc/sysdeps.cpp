@@ -160,9 +160,21 @@ void sys_libc_log(const char *message)
 
 [[noreturn]] void sys_libc_panic() { sys_exit(127); }
 
+/* The kernel installs the native thread pointer for both startup and clone.
+ * On AArch64 the last 16 bytes of the TCB precede the TLS block at TP + 16.
+ */
+static uintptr_t thread_pointer64(void *tcb)
+{
+#ifdef __aarch64__
+	return (uintptr_t) tcb + (sizeof(Tcb) - TP_TCB_OFFSET);
+#else
+	return (uintptr_t) tcb;
+#endif
+}
+
 int sys_tcb_set(void *pointer)
 {
-	return unix64_result_errno(call(UNIX64_SYS_TCB_SET, (uintptr_t) pointer));
+	return unix64_result_errno(call(UNIX64_SYS_TCB_SET, thread_pointer64(pointer)));
 }
 
 int sys_futex_tid() { return (int) call(UNIX64_SYS_THREAD_ID); }
@@ -368,12 +380,8 @@ int sys_prepare_stack(void **stack, void *entry, void *argument, void *, size_t 
 
 int sys_clone(void *tcb, pid_t *tid, void *stack)
 {
-	uintptr_t pointer = (uintptr_t) tcb;
-#ifdef __aarch64__
-	pointer += sizeof(Tcb) - TP_TCB_OFFSET;
-#endif
 	int64_t result = call(UNIX64_SYS_THREAD_CREATE, (uintptr_t) thread_entry64,
-		(uintptr_t) stack, pointer, (uintptr_t) stack);
+		(uintptr_t) stack, thread_pointer64(tcb), (uintptr_t) stack);
 	int error = unix64_result_errno(result);
 	if (!error) { *tid = (pid_t) result; }
 	return error;
