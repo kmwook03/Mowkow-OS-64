@@ -207,6 +207,7 @@ int gui_close_console_checked64(struct CONSOLE64 *con)
 	if (status == 0) { closes64++; console_finish_destroy64(con); }
 	return status;
 }
+int gui_toggle_window_checked64(void) { return -12; }
 void gui64_toggle_window(void) { toggles64++; }
 uint32_t fd64_file_count(void) { return 1; }
 int fd64_file_at(uint32_t index, struct FDINFO64 *out, char *name, size_t size)

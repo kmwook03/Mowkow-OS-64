@@ -604,7 +604,7 @@ mouse_port64:
 		arch64_dbg_puts("PANIC: USB keyboard controller unavailable\n");
 		arch64_panic_blink(41);
 	}
-	aarch64_boot_console64(&bootinfo);
+	aarch64_boot_console64(&bootinfo, 0);
 	if (keyboard_available) {
 		keyboard = (struct PI5_HID64) { &xhci_hid, xhci_slot.slot_id, xhci_port.port_id };
 	}

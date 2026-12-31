@@ -2,10 +2,10 @@
 #include <arch/platform64.h>
 #include <block64.h>
 #include <bootinfo64.h>
-#include <kstring64.h>
+#include <console64.h>
+#include <graphic64.h>
+#include <gui64.h>
 #include <memory64.h>
-#include <process_file64.h>
-#include <vfs64.h>
 #include <arch/aarch64_boot64.h>
 #include <arch/aarch64_virt64.h>
 #include <arch/aarch64_memory64.h>
@@ -105,36 +105,6 @@ void aarch64_main(void)
 	arch64_enter_high();
 }
 
-/* No process owns a cwd yet. Read the executable through the new root
- * and drop the private node before handing control to later boot stages.
- */
-static int check_init64(void)
-{
-	struct UNIX_FILE64 file = { .references = 1, .flags = PROCESS_FILE_READ64 };
-	struct FILE_INFO64 info;
-	uint8_t bytes[512];
-	uint32_t offset = 0;
-	int error = vfs_open_path64(NULL, &file, "/bin/init", FD64_OPEN_EXEC64);
-
-	if (error) { return error; }
-	if (!file.ops || !file.ops->stat || !file.ops->read_at ||
-		file.ops->stat(&file, &info) || info.size64 < 64) { error = -5; }
-	while (!error && offset < info.size64) {
-		size_t count = info.size64 - offset;
-
-		if (count > sizeof(bytes)) { count = sizeof(bytes); }
-		if (file.ops->read_at(&file, bytes, count, offset) != (int64_t) count) {
-			error = -5;
-		} else if (!offset && (memcmp(bytes, "\177ELF\2\1\1", 7) ||
-			bytes[18] != 183 || bytes[19])) {
-			error = -8;
-		}
-		offset += count;
-	}
-	process_file_close_private64(&file);
-	return error;
-}
-
 void aarch64_high_main(void)
 {
 	struct BOOTINFO64 bootinfo;
@@ -167,11 +137,14 @@ void aarch64_high_main(void)
 	if (virtio_blk_boot_error64()) { stop64("virtio-blk I/O"); }
 	arch64_dbg_puts("virt: ext2 / FAT32 /boot tmpfs /tmp devfs /dev OK\n");
 	arch64_dbg_puts("virt: /boot/H04.FNT OK\n");
-	if (check_init64()) { stop64("/bin/init"); }
-	arch64_dbg_puts("virt: /bin/init ELF64 AArch64 OK\n");
+	arch64_dbg_puts("virt: ramfb ready\n");
+	init_palette64();
+	aarch64_boot_console64(&bootinfo, 1);
 	for (;;) {
-		arch64_halt();
 		arch64_scheduler_main_beat();
+		console64_cursor_update(arch64_timer_ticks());
+		console64_reap_closed();
+		if (!gui64_present()) { arch64_halt(); }
 	}
 }
 

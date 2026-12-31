@@ -39,11 +39,12 @@ struct CONSOLE64 *console64_active(void)
 	return console_active;
 }
 
-static void console64_init_with_sheet(const struct BOOTINFO64 *boot_info,
-	struct SHEET64 *sht)
+static int console64_init_with_sheet(const struct BOOTINFO64 *boot_info,
+	struct SHEET64 *sht, int windowed)
 {
 	struct CONSOLE64 *con = console_active;
 
+	if (windowed && (!boot_info || !sht)) { return -22; }
 	con->slot_state = CONSOLE64_LIVE;
 	con->vram = (uint8_t *) boot_info->vram;
 	con->width = boot_info->scrnx != 0 ? boot_info->scrnx : 800;
@@ -60,11 +61,24 @@ static void console64_init_with_sheet(const struct BOOTINFO64 *boot_info,
 	con->caret_focused = 1;
 	hangul64_init(&con->composing);
 	if (sht != NULL) {
-		struct SURFACE64 surface = sheet64_surface(sht);
-
 		gui64_bind_console(sht, con);
-		console64_attach_sheet(con, sht, 0, 0,
-			(uint16_t) surface.width, (uint16_t) surface.height);
+		if (windowed) {
+			/* Switching sheets clears the console. Finish before the first
+			 * message and before init can observe the terminal size.
+			 */
+			int error = gui_toggle_window_checked64();
+
+			if (error) {
+				gui64_bind_console(sht, NULL);
+				*con = (struct CONSOLE64) { 0 };
+				return error;
+			}
+		} else {
+			struct SURFACE64 surface = sheet64_surface(sht);
+
+			console64_attach_sheet(con, sht, 0, 0,
+				(uint16_t) surface.width, (uint16_t) surface.height);
+		}
 	} else {
 		console_clear_screen64(con);
 	}
@@ -77,19 +91,25 @@ static void console64_init_with_sheet(const struct BOOTINFO64 *boot_info,
 #ifdef MOWKOW64_TEST_CONSOLE
 	console_prompt64(con);
 #endif
+	return 0;
+}
+
+int console64_init_window64(const struct BOOTINFO64 *boot_info, struct SHEET64 *sheet)
+{
+	return console64_init_with_sheet(boot_info, sheet, 1);
 }
 
 void console64_init(const struct BOOTINFO64 *boot_info)
 {
 	/* 컴포지터가 뜨면 콘솔은 전체 화면 창 하나가 된다 (로드맵 decision 3b).
 	   실패하면 지금까지처럼 LFB에 직접 그린다. */
-	console64_init_with_sheet(boot_info, gui64_init(boot_info));
+	(void) console64_init_with_sheet(boot_info, gui64_init(boot_info), 0);
 }
 
 void console64_init_on_sheet(const struct BOOTINFO64 *boot_info,
 	struct SHEET64 *sheet)
 {
-	console64_init_with_sheet(boot_info, sheet);
+	(void) console64_init_with_sheet(boot_info, sheet, 0);
 }
 
 static void console_task_main64(void)

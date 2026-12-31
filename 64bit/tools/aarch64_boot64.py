@@ -14,6 +14,8 @@ from pathlib import Path
 HIGH = 0xffffff8000000000
 LOAD = 0x40080000
 TIMEOUT = 10
+PROMPT = "~ $ "
+LOGIN_FAILED = "로그인 시작 실패. 키를 눌러 다시 시도하세요."
 MMU_OK = "virt: RAM and MMIO high, low aliases absent, EL0 denied"
 
 
@@ -70,10 +72,14 @@ def check_scheduler(lines: list[str]) -> None:
         raise RuntimeError("FP/SIMD context test did not complete")
 
 
-def check_cpu(qmp: bytes, image: Path, memory: int) -> None:
+def check_cpu(qmp: bytes, image: Path, memory: int, shell: bool) -> None:
     replies = [json.loads(line) for line in qmp.splitlines()]
     registers = next((item.get("return", "") for item in replies if item.get("id") == 1), "")
     match = re.search(r"PC=([0-9a-fA-F]+)", registers)
+    # A live shell can return from write before QMP samples the CPU.
+    if shell and match and "EL0t" in registers and 0x400000 <= int(match[1], 16) < 0x800000:
+        print(f"EL0t user pc={int(match[1], 16):#018x}")
+        return
     if not match or "EL1h" not in registers:
         raise RuntimeError(f"expected EL1h registers, got {replies!r}")
     pc = int(match[1], 16)
@@ -101,7 +107,7 @@ def boot(qemu: str, image: Path, memory: int, serial: Path,
         "-device", "virtio-keyboard-device", "-device", "virtio-mouse-device",
     ]
     print(shlex.join(command), flush=True)
-    markers = (b"virt: rejected ", b"virt: /bin/init ELF64 AArch64 OK", b"virt: panic ")
+    markers = (b"virt: rejected ", b"virt: panic ", LOGIN_FAILED.encode())
     commands = (
         b'{"execute":"qmp_capabilities"}\n'
         b'{"execute":"human-monitor-command","arguments":{"command-line":"info registers"},'
@@ -112,7 +118,8 @@ def boot(qemu: str, image: Path, memory: int, serial: Path,
             deadline = time.monotonic() + TIMEOUT
             while guest.poll() is None:
                 log = serial.read_bytes() if serial.exists() else b""
-                if log.endswith(b"\n") and any(marker in log for marker in markers):
+                if log.endswith(PROMPT.encode()) or (
+                        log.endswith(b"\n") and any(marker in log for marker in markers)):
                     break
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"PL011 timeout after {TIMEOUT}s: {log!r}")
@@ -123,12 +130,12 @@ def boot(qemu: str, image: Path, memory: int, serial: Path,
         finally:
             if guest.poll() is None:
                 guest.kill()
-    output = serial.read_text(encoding="ascii")
-    print(output, end="")
+    output = serial.read_text(encoding="utf-8")
+    print(output.rstrip())
     if guest.returncode:
         raise RuntimeError(f"QEMU exited with {guest.returncode}")
     check_serial(output, memory)
-    check_cpu(qmp, image, memory)
+    check_cpu(qmp, image, memory, output.endswith(PROMPT))
     storage = output.splitlines()[12:]
     if memory == 1024 and not drive and storage != ["virt: rejected virtio-blk unavailable"]:
         raise RuntimeError("diskless boot must reject missing storage")
