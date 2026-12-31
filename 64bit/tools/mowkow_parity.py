@@ -89,6 +89,18 @@ class Console:
     command_prompt = PROMPT
 
     def __init__(self, image: str, ahci: bool, log_path: str | None = None) -> None:
+        # Named so ext2_regression64.py can put a fault filter between them.
+        nodes = "node-name=disk,file.node-name=media"
+        disk = (["-machine", "q35", "-drive",
+                 f"file={image},format=raw,if=none,id=disk0,{nodes}",
+                 "-device", "ich9-ahci,id=ahci",
+                 "-device", "ide-hd,drive=disk0,bus=ahci.0"] if ahci else
+                ["-drive", f"file={image},format=raw,if=ide,{nodes}"])
+        command = ["qemu-system-x86_64", *disk, *self.network, "-boot", "c", "-m", "512M"]
+        self._start(command, log_path)
+
+    def _start(self, command: list[str], log_path: str | None) -> None:
+        """Attach the private QMP socket and serial log to a board command."""
         self.log_path = log_path
         self.proc = None
         self.connection = None
@@ -104,16 +116,8 @@ class Console:
             Path(self.log_path).write_bytes(b"")
             self.stderr = open(self.log_path + ".qemu.log", "wb")
             endpoint = str(Path(self.temporary.name) / "qmp.sock")
-            # Named so ext2_regression64.py can put a fault filter between them.
-            nodes = "node-name=disk,file.node-name=media"
-            disk = (["-machine", "q35", "-drive",
-                     f"file={image},format=raw,if=none,id=disk0,{nodes}",
-                     "-device", "ich9-ahci,id=ahci",
-                     "-device", "ide-hd,drive=disk0,bus=ahci.0"] if ahci else
-                    ["-drive", f"file={image},format=raw,if=ide,{nodes}"])
             self.proc = subprocess.Popen(
-                ["qemu-system-x86_64", *disk, *self.network, "-boot", "c", "-m", "512M",
-                 "-display", "none", "-serial", f"file:{self.log_path}",
+                [*command, "-display", "none", "-serial", f"file:{self.log_path}",
                  "-qmp", f"unix:{endpoint},server,nowait"],
                 stdout=subprocess.DEVNULL, stderr=self.stderr,
             )
