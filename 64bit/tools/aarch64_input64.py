@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shlex
 import shutil
 import subprocess
@@ -14,9 +15,10 @@ from aarch64_login64 import BLACK, BLUE, HEADER
 from aarch64_storage64 import CONSOLE, drive
 from mkfat32_64 import verify_ext2
 from shell_regression64 import ShellConsole
+from shutdown_regression64 import ShutdownConsole
 
 
-class VirtConsole(ShellConsole):
+class VirtConsole(ShellConsole, ShutdownConsole):
     boot_prompt = PROMPT
 
     def __init__(self, qemu: str, image: Path, disk: Path, log: Path) -> None:
@@ -28,6 +30,19 @@ class VirtConsole(ShellConsole):
         # No sacrificial Enter. The first syllable must reach the login shell.
         if not self.text().endswith("\n".join([*CONSOLE, PROMPT])):
             raise AssertionError(self.text())
+
+    def shutdown(self, command: str) -> None:
+        super().shutdown(command)
+        # The final Enter was submitted without waiting for a reply. The
+        # owned process has exited, so the remaining socket data is finite.
+        self.connection.settimeout(2)
+        with self.connection.makefile("rb") as stream:
+            data = self.received + stream.read(65536)
+        events = [item["data"] for item in map(json.loads, data.splitlines())
+                  if item.get("event") == "SHUTDOWN"]
+        if events != [{"guest": True, "reason": "guest-shutdown"}]:
+            raise AssertionError(f"expected guest poweroff, got {events!r}")
+        print(f"PSCI guest shutdown ({command}): PASS", flush=True)
 
     def keys(self) -> None:
         self.expect("위치", "/home\n")
@@ -117,9 +132,9 @@ def main() -> None:
             for marker in ("EXCEPTION", "virtio-input", "key dropped", "virt: panic"):
                 if marker in console.text():
                     raise AssertionError(f"{marker} on PL011")
+            console.shutdown("시스템종료")
+        files = verify_ext2(disk, "clean", () if args.no_nano else ("/home/새글",))
         if not args.no_nano:
-            # Host termination leaves the volume mounted. Check the actual file.
-            files = verify_ext2(disk, "not clean", ("/home/새글",))
             if files["/home/새글"] != "한가글끝\n".encode():
                 raise AssertionError(f"unexpected editor bytes: {files!r}")
             print("Host ext2 readback: PASS")

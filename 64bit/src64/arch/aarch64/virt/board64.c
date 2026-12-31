@@ -151,8 +151,19 @@ void aarch64_high_main(void)
 	}
 }
 
-/* EL0 exception dispatch links the shutdown path. PSCI poweroff is not wired yet. */
 int platform_poweroff64(void)
 {
-	return -95;
+	register uint64_t function __asm__("x0") = 0x84000008U;
+
+	/* Only the HVC conduit is accepted by the virt DTB parser.
+	 * PSCI SYSTEM_OFF never returns on success.
+	 */
+	if (!board64.psci_hvc) { return -95; }
+	__asm__ volatile ("dsb sy\n\thvc #0"
+		: "+r" (function)
+		:
+		: "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9",
+		  "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17",
+		  "memory", "cc");
+	return -5;
 }
