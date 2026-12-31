@@ -29,6 +29,7 @@ static int irq_depth64, locked64;
 static uint8_t *media64;
 static uint64_t sectors64;
 /* Writes so far, the one to fail (-1: none), and device flushes. */
+static int reads64, fail_read64 = -1;
 static int writes64, fail_write64 = -1, flushes64, fail_flush64;
 
 uint64_t platform_irq_save64(void) { return (uint64_t) irq_depth64++; }
@@ -60,6 +61,7 @@ int block64_slice_read(const struct BLOCK64_SLICE *slice, uint64_t lba, uint32_t
 {
 	assert(slice->type == 0x83 && locked64);
 	if (lba >= slice->count || count > slice->count - lba) { return -22; }
+	if (reads64++ == fail_read64) { return -5; }
 	memcpy(dst, media64 + lba * 512, (size_t) count * 512);
 	return 0;
 }
@@ -134,6 +136,24 @@ static int valid64(void)
 	char cwd_path[VFS_PATH_MAX64] = "";
 	uint32_t flags;
 
+	/* A failed directory read must not populate the cache. Then the same
+	 * listing and stat fit entirely in the warmed metadata working set.
+	 */
+	fail_read64 = reads64;
+	CHECK64(stat_size64("/mnt/dir/note.txt", &flags) == -5);
+	for (int pass = 0; pass < 2; pass++) {
+		struct UNIX_DIRENT64 entry;
+		int before = reads64;
+
+		CHECK64(open64(&file, "/mnt/dir", FD64_OPEN_DIRECTORY64) == 0);
+		file.offset = 2;
+		CHECK64(file.ops->readdir(&file, &entry) == 1 && !strcmp(entry.name, "note.txt"));
+		file.offset = entry.next;
+		CHECK64(file.ops->readdir(&file, &entry) == 0);
+		vfs_node_put64(file.node);
+		CHECK64(stat_size64("/mnt/dir/note.txt", &flags) == 5);
+		CHECK64(pass ? reads64 == before : reads64 > before);
+	}
 	CHECK64(stat_size64("/mnt", &flags) == 4096);
 	CHECK64(flags == FILE_DIRECTORY64);
 	CHECK64(open64(&file, "/mnt/hello.txt", 0) == 0 && file.node != NULL);
