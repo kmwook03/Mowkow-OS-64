@@ -148,6 +148,8 @@ aarch64-stage : aarch64-mpy-foundation $(A64_BOOT_STAGE_INPUTS) $(A64_BOOT_STAGE
 	$(PYTHON) $(A64_BOOT_STAGER) $(A64_BOOT_DIR) $(A64_BOOT_STAGE_SPECS)
 
 aarch64 : aarch64-stage
+	@echo "Pi 5 로그인에는 부트 파일과 별도 루트 파티션이 필요합니다 ($(A64_ROOT_IMAGE))."
+	@echo "새 SD 카드용 전체 이미지는 make aarch64-sd로 만드세요."
 
 aarch64-qemu : aarch64-mpy-foundation $(A64_QEMU_IMAGE)
 
@@ -161,6 +163,8 @@ clean-a64 :
 		$(A64_BOOT_DIR).tmp $(BUILD64_DIR)/aarch64-rootfs \
 		$(BUILD64_DIR)/aarch64-rootfs-nano $(BUILD64_DIR)/aarch64-rootfs-busybox \
 		$(BUILD64_DIR)/aarch64-rootfs-nano-busybox \
+		$(IMG64_DIR)/pi5.img $(IMG64_DIR)/pi5-nano.img \
+		$(IMG64_DIR)/pi5-busybox.img $(IMG64_DIR)/pi5-nano-busybox.img \
 		$(IMG64_DIR)/aarch64-qemu.img $(IMG64_DIR)/aarch64-qemu-nano.img \
 		$(IMG64_DIR)/aarch64-qemu-busybox.img $(IMG64_DIR)/aarch64-qemu-nano-busybox.img
 

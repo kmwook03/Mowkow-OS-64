@@ -38,6 +38,17 @@ class UnixImage64Test(unittest.TestCase):
                     self.assertIn(f"rootfs-nano-busybox/bin/{name}\n", plan)
                 self.assertNotIn("/bin/sh.elf ", plan)
 
+    def test_pi_sd_uses_the_boot_manifest_and_matching_unix_root(self) -> None:
+        for flags, suffix in (([], "-nano-busybox"), (["UNIX64_NANO=0", "UNIX64_BUSYBOX=0"], "")):
+            plan = self.plan("aarch64-stage", "aarch64-sd", *flags)
+            stage, = (line for line in plan.splitlines() if "stage_aarch64_boot.py " in line)
+            disk, = (line for line in plan.splitlines() if " --aarch64 " in line)
+            self.assertIn(f"/img/pi5{suffix}.img ", disk)
+            self.assertIn(f"/aarch64/root{suffix}.ext2 ", disk)
+            self.assertEqual(stage.split("config.txt=", 1)[1], disk.split("config.txt=", 1)[1])
+            self.assertIn("/aarch64/kernel_2712.img ", disk)
+            self.assertNotIn("aarch64-qemu", disk)
+
     def test_virt_work_disk_and_destructive_boot(self) -> None:
         for flags, suffix in (([], "-nano-busybox"), (["UNIX64_NANO=0", "UNIX64_BUSYBOX=0"], "")):
             plan = self.plan("run-a64-qemu", *flags)

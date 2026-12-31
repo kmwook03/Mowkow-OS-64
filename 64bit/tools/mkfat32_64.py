@@ -22,7 +22,7 @@ sectors, 1 sector per cluster):
     LBA 3026         data area, cluster 2 = root directory
 
 Stage 2 and the kernel sit in the reserved region, so growing the kernel never
-shifts cluster numbering. For virt, --virt leaves those sectors and MBR
+shifts cluster numbering. For Pi 5 and virt, the builder leaves those sectors and MBR
 code empty and copies an existing AArch64 root partition byte for byte.
 """
 import errno
@@ -619,7 +619,11 @@ def data_bpb() -> bytes:
 
 
 def build_virt(output: Path, partition: Path, font: Path, specs: list[str]) -> None:
-    inputs = [partition, font, *(Path(spec.partition("=")[2]) for spec in specs)]
+    build_aarch64(output, partition, [f"H04.FNT={font}", *specs])
+
+
+def build_aarch64(output: Path, partition: Path, specs: list[str]) -> None:
+    inputs = [partition, *(Path(spec.partition("=")[2]) for spec in specs)]
     if output.exists() and any(output.samefile(path) for path in inputs):
         raise ValueError("디스크 출력 경로가 입력 파일과 같습니다")
     if partition.stat().st_size != EXT2_SECTORS * SECTOR_SIZE:
@@ -628,8 +632,7 @@ def build_virt(output: Path, partition: Path, font: Path, specs: list[str]) -> N
     if len(root) != EXT2_SECTORS * SECTOR_SIZE or root[1080:1082] != b"\x53\xef":
         raise ValueError("잘못된 ext2 파티션입니다")
     mbr = mbr_sector(bytes(510) + b"\x55\xaa", active=False)
-    files = [("H04.FNT", font.read_bytes()), *read_specs(specs)]
-    assemble(output, mbr, data_bpb(), b"", b"", files, ext2=root)
+    assemble(output, mbr, data_bpb(), b"", b"", read_specs(specs), ext2=root)
 
 
 def assemble(image_path: Path, mbr: bytes, boot: bytes, loader: bytes, kernel: bytes,
@@ -671,6 +674,9 @@ def assemble(image_path: Path, mbr: bytes, boot: bytes, loader: bytes, kernel: b
 
 
 def main() -> int:
+    if len(sys.argv) >= 5 and sys.argv[1] == "--aarch64":
+        build_aarch64(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4:])
+        return 0
     if len(sys.argv) >= 5 and sys.argv[1] == "--virt":
         build_virt(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), sys.argv[5:])
         return 0

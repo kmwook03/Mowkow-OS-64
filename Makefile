@@ -58,6 +58,7 @@ help :
 	@echo ""
 	@echo "  AArch64 (Raspberry Pi 5, QEMU virt)"
 	@echo "    make aarch64    Pi 5 커널·부트 파일·나노와 BusyBox가 담긴 ext2 빌드"
+	@echo "    make aarch64-sd  새 SD 카드용 Pi 5 전체 이미지 빌드 (FAT32와 ext2)"
 	@echo "    make aarch64-stage  build64/aarch64-boot/ 동기화"
 	@echo "    make aarch64-qemu  QEMU virt 커널과 FAT32·ext2 디스크 빌드"
 	@echo "    make run-a64-qemu  작업 디스크로 virt 데스크톱 실행 (시스템종료로 저장)"
@@ -107,6 +108,18 @@ test64-host :
 
 check64 : style64 test64-host x86_64 aarch64 aarch64-qemu nano64-compat nano64-apps \
 	unix64-sdk unix64-bin $(APP64_TARGETS) $(A64_APP_TARGETS)
+
+# The Pi firmware loads the kernel by name from FAT. Use the same manifest
+# as staging, even if another build has since replaced the staging directory.
+A64_SD_DISK = $(IMG64_DIR)/pi5$(UNIX64_IMAGE_SUFFIX).img
+.PHONY : aarch64-sd
+aarch64-sd : $(A64_SD_DISK)
+	@echo "Pi 5 새 SD 카드용 전체 이미지: $<"
+
+$(A64_SD_DISK) : $(A64_ROOT_IMAGE) $(A64_BOOT_STAGE_INPUTS) $(MKFAT32) \
+		Makefile 64bit/mk/aarch64.mk
+	@$(MKDIR) $(dir $@)
+	$(PYTHON) $(MKFAT32) --aarch64 $@ $< $(A64_BOOT_STAGE_SPECS)
 
 .PHONY : test-a64-qemu-input
 test-a64-qemu-input : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)
