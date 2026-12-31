@@ -138,13 +138,16 @@ void aarch64_high_main(void)
 	arch64_dbg_puts("virt: ext2 / FAT32 /boot tmpfs /tmp devfs /dev OK\n");
 	arch64_dbg_puts("virt: /boot/H04.FNT OK\n");
 	arch64_dbg_puts("virt: ramfb ready\n");
+	virtio_input_init64(&board64);
 	init_palette64();
 	aarch64_boot_console64(&bootinfo, 1);
 	for (;;) {
+		int busy = virtio_input_poll64();
+
 		arch64_scheduler_main_beat();
 		console64_cursor_update(arch64_timer_ticks());
 		console64_reap_closed();
-		if (!gui64_present()) { arch64_halt(); }
+		if (!gui64_present() && !busy) { arch64_halt(); }
 	}
 }
 

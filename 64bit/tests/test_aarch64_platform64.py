@@ -31,6 +31,11 @@ class Aarch64Platform64Test(unittest.TestCase):
         self.run_native("aarch64_input_event64_host.c",
                         ("arch/aarch64/virt/input_event64.c", "arch/aarch64/keyboard64.c"))
 
+    def test_virtio_input_queues_and_device_isolation(self) -> None:
+        self.run_native("aarch64_virtio_input64_host.c",
+                        ("arch/aarch64/virt/virtio64.c", "arch/aarch64/virt/virtio_input64.c"),
+                        ("-DAARCH64_IO_HOST_TEST", "-DKERNEL_RAM_BASE64=0x40000000"))
+
     def test_virtio_split_queue_and_reset(self) -> None:
         self.run_native("aarch64_virtio64_host.c", ("arch/aarch64/virt/virtio64.c",
                                                     "arch/aarch64/virt/virtio_blk64.c"),

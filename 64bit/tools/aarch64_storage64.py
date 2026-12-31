@@ -16,7 +16,8 @@ EXT2 = layout.EXT2_PARTITION_LBA * layout.SECTOR_SIZE
 READY = "virt: virtio-blk ready"
 MOUNTS = "virt: ext2 / FAT32 /boot tmpfs /tmp devfs /dev OK"
 FONT = "virt: /boot/H04.FNT OK"
-CONSOLE = ["virt: ramfb ready", "머꼬 OS AArch64 콘솔",
+CONSOLE = ["virt: ramfb ready", "virt: keyboard ready", "virt: mouse ready",
+           "머꼬 OS AArch64 콘솔",
            "한글 입력이 기본입니다. Shift+Space로 영어 입력으로 전환합니다."]
 REJECTED = "virt: rejected UNIX mounts or font"
 
