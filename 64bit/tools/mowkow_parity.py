@@ -296,7 +296,11 @@ class Console:
         if command == "머꼬" and inputs:
             self._wait_after(before, MOWKOW_PROMPT, CMD_TIMEOUT, "머꼬 시작")
         for line in inputs:
-            time.sleep(1.0)
+            if command == "머꼬 greet.mk":
+                # The echoed name can otherwise split the question on slow boots.
+                self._wait_after(before, "(이름이 뭐니?)\n", CMD_TIMEOUT, command)
+            else:
+                time.sleep(1.0)
             self.type(line)
             self._send(["ret"])
         self._wait_after(before, self.command_prompt, CMD_TIMEOUT, command)

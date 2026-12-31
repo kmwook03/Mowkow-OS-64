@@ -223,6 +223,15 @@ class MowkowOutputTest(unittest.TestCase):
                 with self.assertRaises(TimeoutError):
                     console._wait_after(offset, PARITY.PROMPT, 1, "test")
 
+    def test_greeting_waits_for_a_fresh_complete_question(self) -> None:
+        with Harness(self) as harness, PARITY.Console("image", True) as console:
+            with harness.logs[-1].open("a") as stream:
+                stream.write("(이름이 뭐니?)\n")
+            with patch.object(console, "type") as typed:
+                with self.assertRaises(TimeoutError):
+                    console.run("머꼬 greet.mk", ["가나"])
+                typed.assert_called_once_with("머꼬 greet.mk")
+
     def test_exact_prompts_preserve_greater_and_dot_values(self) -> None:
         expected = [">", ">>", ">=", "..", "...", ">value", "..value"]
         host = ">  >\n>  >>\n>  >=\n>  ..\n>  ...\n>  >value\n>  ..value\n>  "
