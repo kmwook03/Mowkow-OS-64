@@ -79,6 +79,7 @@ void io_out8(uint16_t port, uint8_t value)
 		flip_language64 = NULL;
 	}
 }
+void arch64_console_putc(char c) { io_out8(0, (uint8_t) c); }
 uint64_t platform_irq_save64(void) { int old = irq64; irq64 = 1; return old; }
 void platform_irq_restore64(uint64_t value) { irq64 = (int) value; }
 void platform_irq_disable64(void) { irq64 = 1; }
@@ -295,7 +296,6 @@ static void guards64(void)
 	}
 }
 
-#ifndef __aarch64__
 static void message_bytes64(size_t start, const char *expected)
 {
 	/* This fixture has only 16 cells per row; wrapping is expected. */
@@ -305,13 +305,10 @@ static void message_bytes64(size_t start, const char *expected)
 	}
 	assert(*expected == '\0');
 }
-#endif
 
 static void messages64(struct CONSOLE64 *boot, struct CONSOLE64 *second)
 {
-#ifndef __aarch64__
 	size_t at = serial_length64;
-#endif
 	/* The running task and explicit output owner deliberately disagree. */
 	current64 = boot->task;
 	boot->lang_hangul = 0;
@@ -321,7 +318,6 @@ static void messages64(struct CONSOLE64 *boot, struct CONSOLE64 *second)
 	console64_message(MESSAGE_CAT_OPEN64);
 	current64 = second->task;
 	assert((console64_input_mode() & 1) != 0);
-#ifndef __aarch64__
 	message_bytes64(at, "파일을 열 수 없습니다.open failed");
 	at = serial_length64;
 
@@ -363,7 +359,6 @@ static void messages64(struct CONSOLE64 *boot, struct CONSOLE64 *second)
 		}
 	}
 	force_status64 = 0;
-#endif
 	boot->lang_hangul = second->lang_hangul = 1;
 }
 
@@ -456,18 +451,14 @@ int main(void)
 	assert(console64_hangul_smoke() == 1);
 	terminal64(boot);
 	for (int mode = 0; mode <= 1; mode++) {
-#ifndef __aarch64__
 		size_t at = serial_length64;
-#endif
 
 		boot->lang_hangul = mode;
 		command64(boot, "exit");
 		command64(boot, "종료");
 		assert(close_owner64 == boot && !boot->close_requested && executions64 == 0);
-#ifndef __aarch64__
 		message_bytes64(at, "CLI 모드에서는 창을 닫을 수 없습니다.> "
 			"CLI 모드에서는 창을 닫을 수 없습니다.> ");
-#endif
 	}
 	boot->lang_hangul = 1;
 	command64(boot, "help");
@@ -560,11 +551,9 @@ int main(void)
 	console64_destroy(boot);
 	assert(allocations64 == frees64 && wakes64 >= 4 && irq64 == 0);
 	guards64();
-#ifndef __aarch64__
 	assert(strstr(serial64, "명령: help") != NULL);
 	assert(strstr(serial64, "hello.elf") == NULL); /* argv stays out of normal output */
 	assert(strstr(serial64, "전체화면은") != NULL);
-#endif
 	puts("Console modules: dispatch, cooked/IME, raw, task routing and lifecycle: PASS");
 	return 0;
 }
