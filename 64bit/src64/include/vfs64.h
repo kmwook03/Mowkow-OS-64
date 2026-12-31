@@ -289,8 +289,8 @@ int vfs_devfs_mount64(void);
  */
 int vfs_ext2_mount64(const char *path);
 /* Task context, at shutdown: mark a read-write ext2 clean, flush, and seal
- * it read-only. 0, also when it was never writable, or EIO (power must stay
- * on; the volume is left marked with errors for host fsck).
+ * it read-only. Return 0 also for a read-only mount. Any write or flush
+ * failure on this writable mount keeps returning EIO until reboot.
  */
 int vfs_ext2_shutdown64(void);
 

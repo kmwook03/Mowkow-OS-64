@@ -695,7 +695,7 @@ static int namefail64(void)
 		return 0;
 	}
 	CHECK64(result == -5 && op64(VFS_MKDIR64, "/mnt/z", NULL) == -5);
-	CHECK64(vfs_ext2_shutdown64() == 0 && media64[1024 + 58] == 2);
+	CHECK64(vfs_ext2_shutdown64() == -5 && media64[1024 + 58] == 2);
 	return 0;
 }
 
@@ -735,7 +735,7 @@ static int fail64(void)
 	}
 	CHECK64(open64(&file, "/mnt/hello.txt", FILE_WRITING64) == -5);
 	CHECK64(stat_size64("/mnt/hello.txt", &flags) == 6 && (flags & FILE_VOLUME_READONLY64));
-	CHECK64(vfs_ext2_shutdown64() == 0 && media64[1024 + 58] == 2);
+	CHECK64(vfs_ext2_shutdown64() == -5 && media64[1024 + 58] == 2);
 	return 0;
 }
 
@@ -754,7 +754,7 @@ static int flushfail64(int shutdown)
 	CHECK64(media64[1024 + 58] == 2 && file.ops->sync(&file) == -5);
 	CHECK64(file.ops->write(&file, "x", 1) == -5);
 	vfs_node_put64(file.node);
-	CHECK64(vfs_ext2_shutdown64() == 0 && media64[1024 + 58] == 2);
+	CHECK64(vfs_ext2_shutdown64() == -5 && media64[1024 + 58] == 2);
 	return 0;
 }
 

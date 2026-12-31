@@ -1610,8 +1610,10 @@ int vfs_ext2_shutdown64(void)
 		status = write_super64() == 0 ? block64_flush() : -5;
 		if (status == 0) { ext2_writable64 = 0; }
 		else { status = fail64(); }
-	} else {
-		/* Read-only, sealed, or failed and reported then: nothing waits. */
+	} else if (status == -30) {
+		/* Only a read-only mount or a successful seal has nothing to
+		 * flush. A failed write cannot be reconstructed on retry.
+		 */
 		status = 0;
 	}
 	(void) mutex64_unlock(&ext2_mutex64);
