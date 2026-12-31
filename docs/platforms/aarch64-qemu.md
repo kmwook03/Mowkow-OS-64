@@ -5,6 +5,9 @@
 **편집한 파일을 저장한 뒤 root 셸에서 `시스템종료` 또는 `shutdown`을 입력하세요.**
 QEMU 창을 강제로 닫으면 다음 부팅에서 ext2가 읽기 전용으로 열릴 수 있습니다.
 
+`make test-a64-qemu`는 [자동 검사](#자동-검사) 여섯 단계를 차례로 실행합니다.
+개별 검사 명령으로 실패한 단계만 다시 실행할 수도 있습니다.
+
 `make test-a64-qemu-boot`는 디스크 없이 커널을 부팅해 EL1 진입, 장치 트리
 판독, RAM 크기 검사와 MMU 전환을 확인합니다. 1 GiB 구성에서는 타이머 인터럽트로
 태스크를 교대하고 FP/SIMD 문맥 보존을 검사한 뒤 디스크 누락을 보고해야 합니다.
@@ -15,7 +18,9 @@ QEMU 창을 강제로 닫으면 다음 부팅에서 ext2가 읽기 전용으로 
 `make test-a64-qemu-login`은 같은 GUI 경로에서 셸과 로그인 실패 화면을 검사합니다.
 `make test-a64-qemu-input`은 키보드와 마우스로 한글 명령, 창 전환, 파일 편집을
 검사합니다. 두 검사 모두 창을 열지 않고 QMP로 ramfb 화면을 캡처합니다.
-입력 검사는 `시스템종료` 후 호스트에서 ext2를 확인합니다.
+입력 검사는 파이프와 리다이렉션으로 파이썬과 머꼬를 실행하고, `시스템종료` 후
+호스트에서 ext2를 확인합니다. `make test-a64-qemu-process`는 두 창에서
+자식 프로세스의 메모리 접근 예외가 부모와 다른 창에 영향을 주는지 확인합니다.
 `make test-a64-qemu-shutdown`은 종료 권한, 재부팅 후 한글 파일 내용과 크기,
 저장 오류가 발생했을 때의 동작을 검사합니다. 자동 검사는 작업 디스크를 쓰지 않습니다.
 
@@ -66,18 +71,40 @@ make run-a64-qemu A64_QEMU_WORK_DISK=out/aarch64-qemu/second.img
 
 ### 자동 검사
 
-그래픽 세션이 필요 없습니다. 종료 검사에는 e2fsprogs의 `e2fsck`, `dumpe2fs`,
-`debugfs`가 필요합니다.
+그래픽 세션은 필요 없습니다. 위 빌드 도구에 GNU coreutils의 `timeout`,
+mtools의 `mtype`과 `mcopy`, e2fsprogs의 `e2fsck`, `dumpe2fs`, `debugfs`를 추가로 준비합니다.
 
 ```sh
-make test-a64-qemu-input
-make test-a64-qemu-input UNIX64_NANO=0 UNIX64_BUSYBOX=0
-make test-a64-qemu-shutdown
-make test-a64-qemu-shutdown UNIX64_NANO=0 UNIX64_BUSYBOX=0
+make test-a64-qemu
+make test-a64-qemu UNIX64_NANO=0 UNIX64_BUSYBOX=0
+```
+
+첫 명령은 기본 BusyBox ash와 나노를, 두 번째는 최소 셸을 사용합니다.
+`boot → storage → login → input → process → shutdown` 순으로 실행하며
+한 단계가 180초를 넘거나 실패하면 중단합니다. 기본 기록은
+`build64/aarch64-qemu/regression-nano-busybox.log`, 최소 구성은 같은 디렉터리의
+`regression.log`입니다. 같은 구성으로 재실행하면 이전 기록을 교체합니다.
+
+#### 실패 지점 찾기
+
+1. 기록 끝의 `FAIL` 앞 단계 이름과 `last=` 뒤의 마지막 성공 단계를 확인하세요.
+   `last=none`이면 첫 단계에서 중단된 것입니다. 종료 상태 124는 제한 시간 초과입니다.
+2. 해당 단계의 QEMU 버전과 전체 인자, `-serial file:` 다음의 경로를 확인하세요.
+   부팅·저장장치·로그인 단계의 임시 직렬 출력은 통합 로그에 남습니다.
+   이후 단계는 같은 빌드 디렉터리에 PL011 로그와 `.qemu.log`를 남깁니다.
+3. `process`에서만 자식의 `EL0 FAULT` 두 건이 정상입니다. `ESR`, `FAR`, `ELR`,
+   `SPSR`, `SP`와 일반 레지스터를 확인하세요. `EL1 PANIC`은 커널 오류입니다.
+   셸 프롬프트가 없으면 마운트·글꼴 진단과 `/bin/init`을 먼저 확인하세요.
+4. 아래에서 해당 단계만 같은 옵션으로 다시 실행하세요. 자동 검사에 성공해도
+   기존 작업 디스크에서만 실패하면 [새 경로](#작업-디스크)로 비교하세요.
+
+```sh
+make test-a64-qemu-boot
 make test-a64-qemu-storage
-make test-a64-qemu-storage UNIX64_NANO=0 UNIX64_BUSYBOX=0
 make test-a64-qemu-login
-make test-a64-qemu-login UNIX64_NANO=0 UNIX64_BUSYBOX=0
+make test-a64-qemu-input
+make test-a64-qemu-process
+make test-a64-qemu-shutdown
 ```
 
 `make aarch64-qemu`는 QEMU 실행 없이 커널과 디스크를 만듭니다. Pi 5 부트
@@ -104,6 +131,37 @@ QMP로 PC를 읽어 EL1h의 상위 커널 주소를 확인합니다. 셸 실행 
 WFI 명령을 확인합니다.
 
 ## 실행 기록
+
+### Q7 통합 회귀
+
+2026-12-31, `3989225`까지의 변경을 QEMU 8.2.2의 virt-8.2, Cortex-A76 한 코어,
+TCG, GICv2와 RAM 1 GiB로 검사했습니다. 기본 구성과 최소 구성에서 각각
+`make test-a64-qemu`의 여섯 단계가 통과했습니다.
+
+| 단계 | 확인한 결과 |
+| --- | --- |
+| boot | 디스크 없는 부팅과 지원하지 않는 RAM 거부, 타이머 선점과 FP/SIMD 보존 |
+| storage | 루트 일치, FAT 글꼴, 네 마운트, 디스크 누락·FAT 단독·읽기·쓰기·플러시 오류 |
+| login | 정상 프롬프트와 init 누락 안내를 PL011과 QMP 화면에서 대조 |
+| input | 두벌식·삭제·Ctrl-C·F12·창 전환, 파이썬과 머꼬의 파일 출력, 기본 구성의 나노 저장 |
+| process | 두 창에서 TLS·FP 보존, fork 후 exec 초기화, 자식만 SIGSEGV로 종료, 부모의 waitpid와 정상 복귀 |
+| shutdown | 권한 거부, 두 종료 명령과 재부팅, 14바이트 파일 보존, 쓰기·플러시 실패 후 종료 거부 |
+
+입력 검사에서 `출력 21 | python -c 'print(int(input())*2)' > 답`과
+`머꼬 /boot/hello.mk | 읽기 > 인사`를 실행했습니다. 명령 에코를 제외한 셸 결과는
+각각 `42`와 `(안녕, 머꼬?)`였고, 종료 후 두 파일의 마지막 줄바꿈까지 일치했습니다.
+두 자식 프로세스의 의도한 예외는 각각 `ESR=0x0000000092000006`, `FAR=0`이었습니다.
+`BOOT_TEST64=1` 저장 검사는 별도 복사본에서 통과했습니다. 저장장치 단계에서 QEMU를
+강제로 실패시킨 별도 검사에서는 `[storage] FAIL status=1 last=boot`를 확인했습니다.
+
+빈 빌드 경로에 `make check64 aarch64-sd`를 실행해 호스트 테스트 163개와
+x86_64·Pi 5·virt 빌드를 통과했습니다. 기존 virt 작업 디스크의 SHA-256은
+검사 전후 동일했습니다.
+
+x86_64 IDE와 AHCI의 QEMU·ext2·종료·로그인 검사도 통과했습니다. 첫 AHCI 검사에서는
+`greet.mk`의 질문 중간에 입력 에코가 끼었습니다. 질문 한 줄을 기다리도록 수정한 후
+두 전송 방식에서 각각 12개 비교와 앱 검사를 통과했습니다.
+[Pi 5의 실기 로그인 실패와 재검증 항목](raspberry-pi-5.md#q7-실기-기록)은 별도로 기록했습니다.
 
 ### Q6 정상 종료와 파일 보존
 
