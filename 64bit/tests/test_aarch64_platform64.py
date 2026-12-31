@@ -27,6 +27,10 @@ class Aarch64Platform64Test(unittest.TestCase):
     def test_virt_dtb_bounds_and_device_ranges(self) -> None:
         self.run_native("aarch64_dtb64_host.c", ("arch/aarch64/virt/dtb64.c",))
 
+    def test_virtio_input_reports_and_loss(self) -> None:
+        self.run_native("aarch64_input_event64_host.c",
+                        ("arch/aarch64/virt/input_event64.c", "arch/aarch64/keyboard64.c"))
+
     def test_virtio_split_queue_and_reset(self) -> None:
         self.run_native("aarch64_virtio64_host.c", ("arch/aarch64/virt/virtio64.c",
                                                     "arch/aarch64/virt/virtio_blk64.c"),

@@ -54,7 +54,7 @@ A64_PI5_OBJS = board64.o gioaon64.o mailbox64.o fb64.o \
 	sdhci64.o pcie64.o rp164.o xhci64.o usb_xhci64.o usbhid64.o usb_smoke64.o \
 	pi5_power64.o
 A64_VIRT_OBJS = virt/board64.o virt/pl011_64.o virt/dtb64.o virt/ramfb64.o \
-	virt/virtio64.o virt/virtio_blk64.o
+	virt/virtio64.o virt/virtio_blk64.o virt/input_event64.o
 A64_COMMON_OBJS = $(A64_CPU_OBJS) $(COMMON64_C_SRCS:$(SRC64_DIR)/%.c=%.o) \
 	$(LWIP_NAMES:%=lwip/%.o)
 A64_OBJS = $(addprefix $(A64_BUILD_DIR)/,$(A64_COMMON_OBJS) $(A64_PI5_OBJS))
