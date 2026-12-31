@@ -61,6 +61,25 @@ class VirtConsole(ShellConsole, ShutdownConsole):
         self.expect("읽기 인사", "(안녕, 머꼬?)\n")
         print("Pipes, redirection, MicroPython and Mowkow: PASS", flush=True)
 
+    def disk_reads(self) -> int:
+        device, = self._qmp({"execute": "query-blockstats"})["return"]
+        return device["stats"]["rd_operations"]
+
+    def listings(self) -> None:
+        # The small shell may install separate copies of the two tools.
+        # Warm both before checking device traffic, independent of TCG speed.
+        output = self.ready(self.begin("ls /bin"), "ls")
+        names = output.split()
+        if not {"ls", "목록", "init", "login", "sh"}.issubset(names):
+            raise AssertionError(f"incomplete /bin listing: {output!r}")
+        self.expect("목록 /bin", output)
+        before = self.disk_reads()
+        self.expect("ls /bin", output)
+        reads = self.disk_reads() - before
+        if reads:
+            raise AssertionError(f"warm ls /bin issued {reads} disk reads")
+        print("ls and 목록 agree, warm /bin listing without disk reads: PASS", flush=True)
+
     def window(self, path: Path, fullscreen: bool) -> None:
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
@@ -128,6 +147,7 @@ def main() -> None:
         shutil.copyfile(args.disk, disk)
         with VirtConsole(args.qemu, args.image, disk, args.log) as console:
             console.keys()
+            console.listings()
             console.interpreters()
             console.desktop(directory)
             if not args.no_nano:
