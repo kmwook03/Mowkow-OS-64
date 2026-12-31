@@ -97,7 +97,7 @@ def check_cpu(qmp: bytes, image: Path, memory: int, shell: bool) -> None:
 
 
 def boot(qemu: str, image: Path, memory: int, serial: Path,
-         drive: tuple[str, ...] = ()) -> list[str]:
+         drive: tuple[str, ...] = (), *, screen: Path | None = None) -> list[str]:
     command = [
         qemu, "-accel", "tcg", "-cpu", "cortex-a76", "-smp", "1", "-m", f"{memory}M",
         "-machine", "virt-8.2,gic-version=2,secure=off,virtualization=off",
@@ -108,11 +108,14 @@ def boot(qemu: str, image: Path, memory: int, serial: Path,
     ]
     print(shlex.join(command), flush=True)
     markers = (b"virt: rejected ", b"virt: panic ", LOGIN_FAILED.encode())
-    commands = (
-        b'{"execute":"qmp_capabilities"}\n'
-        b'{"execute":"human-monitor-command","arguments":{"command-line":"info registers"},'
-        b'"id":1}\n{"execute":"quit"}\n'
-    )
+    commands = [{"execute": "qmp_capabilities"},
+                {"execute": "human-monitor-command", "id": 1,
+                 "arguments": {"command-line": "info registers"}}]
+    if screen:
+        commands.append({"execute": "screendump", "id": 2,
+                         "arguments": {"filename": str(screen)}})
+    commands.append({"execute": "quit"})
+    requests = b"".join(json.dumps(command).encode() + b"\n" for command in commands)
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guest:
         try:
             deadline = time.monotonic() + TIMEOUT
@@ -126,7 +129,13 @@ def boot(qemu: str, image: Path, memory: int, serial: Path,
                 time.sleep(0.02)
             else:
                 raise RuntimeError(f"QEMU exited early ({guest.returncode})")
-            qmp, _ = guest.communicate(commands, timeout=TIMEOUT)
+            if screen:
+                # Observe the idle terminal for a second. This also lets the
+                # compositor finish tiles queued after the last serial byte.
+                time.sleep(1)
+                if guest.poll() is not None or serial.read_bytes() != log:
+                    raise RuntimeError(f"unstable login: {serial.read_bytes()!r}")
+            qmp, _ = guest.communicate(requests, timeout=TIMEOUT)
         finally:
             if guest.poll() is None:
                 guest.kill()
@@ -134,6 +143,8 @@ def boot(qemu: str, image: Path, memory: int, serial: Path,
     print(output.rstrip())
     if guest.returncode:
         raise RuntimeError(f"QEMU exited with {guest.returncode}")
+    if screen and {"id": 2, "return": {}} not in map(json.loads, qmp.splitlines()):
+        raise RuntimeError(f"QMP screendump failed: {qmp!r}")
     check_serial(output, memory)
     check_cpu(qmp, image, memory, output.endswith(PROMPT))
     storage = output.splitlines()[12:]

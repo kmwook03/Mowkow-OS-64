@@ -62,6 +62,7 @@ help :
 	@echo "    make aarch64-qemu  QEMU virt 커널과 FAT32·ext2 디스크 빌드"
 	@echo "    make test-a64-qemu-boot  디스크 없이 virt 부팅·메모리·타이머 선점 검사"
 	@echo "    make test-a64-qemu-storage  virt 마운트·파일 읽기·디스크 오류 검사"
+	@echo "    make test-a64-qemu-login  virt 화면·한글 글꼴·UNIX 셸과 init 누락 검사"
 	@echo "    make clean-a64  AArch64 빌드 산출물 지우기"
 	@echo ""
 	@echo "  64비트 검사"
