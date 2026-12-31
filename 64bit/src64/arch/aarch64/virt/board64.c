@@ -1,6 +1,7 @@
 #include <arch/arch64.h>
 #include <arch/platform64.h>
 #include <block64.h>
+#include <bootinfo64.h>
 #include <kstring64.h>
 #include <memory64.h>
 #include <process_file64.h>
@@ -136,6 +137,7 @@ static int check_init64(void)
 
 void aarch64_high_main(void)
 {
+	struct BOOTINFO64 bootinfo;
 	const uint8_t *font;
 
 	arch64_mmu_finish_high();
@@ -158,6 +160,7 @@ void aarch64_high_main(void)
 		arch64_irq_disable();
 		stop64("timer or scheduler self-test");
 	}
+	if (virt_ramfb_init64(&board64, &bootinfo)) { stop64("fw_cfg etc/ramfb"); }
 	if (block64_init()) { stop64("virtio-blk unavailable"); }
 	arch64_dbg_puts("virt: virtio-blk ready\n");
 	if (aarch64_boot_mount64(1, &font)) { stop64("UNIX mounts or font"); }

@@ -32,6 +32,11 @@ class Aarch64Platform64Test(unittest.TestCase):
                                                     "arch/aarch64/virt/virtio_blk64.c"),
                         ("-DAARCH64_IO_HOST_TEST", "-DKERNEL_RAM_BASE64=0x40000000"))
 
+    def test_virt_ramfb_directory_dma_and_capacity(self) -> None:
+        self.run_native("aarch64_ramfb64_host.c",
+                        ("kernel/framebuffer64.c", "drivers/graphic64.c"),
+                        ("-DAARCH64_IO_HOST_TEST", "-DKERNEL_RAM_BASE64=0x40000000"))
+
     def test_virt_uart_aliases_and_tx_timeout(self) -> None:
         self.run_native("aarch64_pl011_64_host.c")
 
