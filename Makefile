@@ -65,6 +65,7 @@ help :
 	@echo "    make test-a64-qemu-storage  virt 마운트·파일 읽기·디스크 오류 검사"
 	@echo "    make test-a64-qemu-login  virt 화면·한글 글꼴·UNIX 셸과 init 누락 검사"
 	@echo "    make test-a64-qemu-input  virt 한글 입력·창 전환·나노 저장 검사"
+	@echo "    make test-a64-qemu-shutdown  virt 종료 권한·재부팅·한글 파일 보존 검사"
 	@echo "    make clean-a64  AArch64 빌드 산출물 지우기"
 	@echo ""
 	@echo "  64비트 검사"
@@ -113,6 +114,12 @@ test-a64-qemu-input : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)
 		--image $(A64_QEMU_IMAGE) --disk $(A64_QEMU_DISK) \
 		--log $(A64_QEMU_BUILD_DIR)/input$(UNIX64_IMAGE_SUFFIX).log \
 		$(if $(filter 0,$(UNIX64_NANO)),--no-nano)
+
+.PHONY : test-a64-qemu-shutdown
+test-a64-qemu-shutdown : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)
+	$(PYTHON) -B $(TOOL64PATH)/aarch64_shutdown64.py --qemu $(A64_QEMU) \
+		--image $(A64_QEMU_IMAGE) --disk $(A64_QEMU_DISK) \
+		--log $(A64_QEMU_BUILD_DIR)/shutdown$(UNIX64_IMAGE_SUFFIX)
 
 test64-qemu : $(TEST_IMG64_FILE)
 	$(PYTHON) $(TOOL64PATH)/app_regression64.py --image $(TEST_IMG64_FILE)
