@@ -77,6 +77,12 @@ class Ext2Test(unittest.TestCase):
     def test_valid_tree(self) -> None:
         self.run_case("valid")
 
+    def test_exec_reuses_clean_blocks_and_observes_writes(self) -> None:
+        for case in ("exec", "exec-nomem"):
+            with self.subTest(case=case):
+                image = self.run_case(case)
+                self.assertEqual(debugfs(image, "cat /hello.txt"), "Hello\n")
+
     def test_unclean_volume_mounts_read_only_and_untouched(self) -> None:
         patch = [(SUPER + 58, struct.pack("<H", 0))]
         image = self.run_case("readonly", patch)

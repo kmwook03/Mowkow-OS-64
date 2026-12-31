@@ -1,5 +1,5 @@
 /* ext2_64.c over a real mke2fs image: ext2_64_host IMAGE CASE.
- * CASE is valid, readonly, write, names, owners, fail=<write number>,
+ * CASE is valid, exec, readonly, write, names, owners, fail=<write number>,
  * namefail=<write number>, or "<step>=<errno>" with step mount, lookup,
  * read, open, alloc, create or truncate. The image is written back so
  * test_ext2_64.py can run e2fsck and debugfs on the result.
@@ -12,6 +12,7 @@
 
 #include <block64.h>
 #include <fd64.h>
+#include <memory64.h>
 #include <mutex64.h>
 #include <process_file64.h>
 #include <vfs64.h>
@@ -31,6 +32,17 @@ static uint64_t sectors64;
 /* Writes so far, the one to fail (-1: none), and device flushes. */
 static int reads64, fail_read64 = -1;
 static int writes64, fail_write64 = -1, flushes64, fail_flush64;
+
+struct MEMMAN64 memman64;
+static int cache_enabled64;
+
+uintptr_t memman64_alloc_4k(struct MEMMAN64 *man, size_t size)
+{
+	static _Alignas(4096) uint8_t pages[1024 * 1024];
+
+	assert(man == &memman64 && locked64 && size <= sizeof(pages));
+	return cache_enabled64 ? (uintptr_t) pages : 0;
+}
 
 uint64_t platform_irq_save64(void) { return (uint64_t) irq_depth64++; }
 void platform_irq_restore64(uint64_t state) { assert((uint64_t) --irq_depth64 == state); }
@@ -574,6 +586,30 @@ static int chmod64(const char *path, uint32_t mode)
 	return vfs_change_attr_path64(NULL, path, mode, VFS_KEEP64, VFS_KEEP64);
 }
 
+static int exec_cache64(void)
+{
+	struct UNIX_FILE64 file, writer;
+	char bytes[6];
+	int before;
+
+	CHECK64(chmod64("/mnt/hello.txt", 0755) == 0);
+	CHECK64(open64(&file, "/mnt/hello.txt", FD64_OPEN_EXEC64) == 0);
+	fail_read64 = reads64;
+	CHECK64(file.ops->read(&file, bytes, 6) == -5 && file.offset == 0);
+	CHECK64(file.ops->read(&file, bytes, 6) == 6 && !memcmp(bytes, "hello\n", 6));
+	vfs_node_put64(file.node);
+	before = reads64;
+	CHECK64(open64(&file, "/mnt/hello.txt", FD64_OPEN_EXEC64) == 0);
+	CHECK64(file.ops->read_at(&file, bytes, 6, 0) == 6 && !memcmp(bytes, "hello\n", 6));
+	CHECK64(cache_enabled64 ? reads64 == before : reads64 > before);
+	CHECK64(open64(&writer, "/mnt/hello.txt", FILE_WRITING64) == 0);
+	CHECK64(writer.ops->write_at(&writer, "H", 1, 0) == 1);
+	CHECK64(file.ops->read_at(&file, bytes, 6, 0) == 6 && !memcmp(bytes, "Hello\n", 6));
+	vfs_node_put64(writer.node);
+	vfs_node_put64(file.node);
+	return vfs_ext2_shutdown64();
+}
+
 static int chown64(const char *path, uint32_t uid, uint32_t gid)
 {
 	return vfs_change_attr_path64(NULL, path, VFS_KEEP64, uid, gid);
@@ -797,6 +833,7 @@ int main(int argc, char **argv)
 	fclose(image);
 	sectors64 = (uint64_t) bytes / 512;
 	if (strchr(argv[2], '=') != NULL) { expected = atoi(strchr(argv[2], '=') + 1); }
+	cache_enabled64 = !strcmp(argv[2], "exec");
 	/* The mount's own dirty-state write is write 0. */
 	if (strncmp(argv[2], "fail=", 5) == 0 || strncmp(argv[2], "namefail=", 9) == 0) {
 		fail_write64 = expected;
@@ -812,6 +849,8 @@ int main(int argc, char **argv)
 		CHECK64(vfs_ext2_mount64("/mnt") == 0 && vfs_ext2_mount64("/mnt") == -16);
 		if (strcmp(argv[2], "valid") == 0) {
 			CHECK64(valid64() == 0);
+		} else if (cache_enabled64 || !strcmp(argv[2], "exec-nomem")) {
+			CHECK64(exec_cache64() == 0);
 		} else if (strcmp(argv[2], "readonly") == 0) {
 			CHECK64(readonly64() == 0);
 		} else if (strcmp(argv[2], "write") == 0) {
