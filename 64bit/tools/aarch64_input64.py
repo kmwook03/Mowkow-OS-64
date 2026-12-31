@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import shlex
 import shutil
 import subprocess
@@ -10,7 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from aarch64_boot64 import PROMPT, virt_command
+from aarch64_boot64 import PROMPT, guest_poweroff, virt_command
 from aarch64_login64 import BLACK, BLUE, HEADER
 from aarch64_storage64 import CONSOLE, drive
 from mkfat32_64 import verify_ext2
@@ -38,10 +37,8 @@ class VirtConsole(ShellConsole, ShutdownConsole):
         self.connection.settimeout(2)
         with self.connection.makefile("rb") as stream:
             data = self.received + stream.read(65536)
-        events = [item["data"] for item in map(json.loads, data.splitlines())
-                  if item.get("event") == "SHUTDOWN"]
-        if events != [{"guest": True, "reason": "guest-shutdown"}]:
-            raise AssertionError(f"expected guest poweroff, got {events!r}")
+        if not guest_poweroff(data.splitlines()):
+            raise AssertionError(f"expected guest poweroff, got {data!r}")
         print(f"PSCI guest shutdown ({command}): PASS", flush=True)
 
     def keys(self) -> None:

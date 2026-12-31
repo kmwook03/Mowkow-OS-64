@@ -60,7 +60,7 @@ help :
 	@echo "    make aarch64    Pi 5 커널·부트 파일·나노와 BusyBox가 담긴 ext2 빌드"
 	@echo "    make aarch64-stage  build64/aarch64-boot/ 동기화"
 	@echo "    make aarch64-qemu  QEMU virt 커널과 FAT32·ext2 디스크 빌드"
-	@echo "    make run-a64-qemu  임시 디스크로 virt 데스크톱 실행 (종료 시 변경 삭제)"
+	@echo "    make run-a64-qemu  작업 디스크로 virt 데스크톱 실행 (시스템종료로 저장)"
 	@echo "    make test-a64-qemu-boot  디스크 없이 virt 부팅·메모리·타이머 선점 검사"
 	@echo "    make test-a64-qemu-storage  virt 마운트·파일 읽기·디스크 오류 검사"
 	@echo "    make test-a64-qemu-login  virt 화면·한글 글꼴·UNIX 셸과 init 누락 검사"
