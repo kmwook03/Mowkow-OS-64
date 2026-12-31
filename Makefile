@@ -66,6 +66,7 @@ help :
 	@echo "    make test-a64-qemu-storage  virt 마운트·파일 읽기·디스크 오류 검사"
 	@echo "    make test-a64-qemu-login  virt 화면·한글 글꼴·UNIX 셸과 init 누락 검사"
 	@echo "    make test-a64-qemu-input  virt 한글 입력·창 전환·나노 저장 검사"
+	@echo "    make test-a64-qemu-process  virt 두 창에서 프로세스·TLS·부동소수점·예외 격리 검사"
 	@echo "    make test-a64-qemu-shutdown  virt 종료 권한·재부팅·한글 파일 보존 검사"
 	@echo "    make clean-a64  AArch64 빌드 산출물 지우기"
 	@echo ""
@@ -127,6 +128,22 @@ test-a64-qemu-input : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)
 		--image $(A64_QEMU_IMAGE) --disk $(A64_QEMU_DISK) \
 		--log $(A64_QEMU_BUILD_DIR)/input$(UNIX64_IMAGE_SUFFIX).log \
 		$(if $(filter 0,$(UNIX64_NANO)),--no-nano)
+
+A64_SESSION_PROBE = $(A64_QEMU_BUILD_DIR)/session.elf
+$(A64_SESSION_PROBE) : 64bit/tests/aarch64_session64.c $(UNIX64_DIR)/bin/lib.c \
+		$(UNIX64_DIR)/bin/lib.h $(UNIX64_aarch64_LIB)/crt1.o \
+		$(UNIX64_aarch64_LIB)/syscall64.o $(UNIX64_aarch64_LIB)/unix64.ld Makefile
+	@$(MKDIR) $(dir $@)
+	$(A64_CC) $(UNIX64_BIN_FLAGS) -mgeneral-regs-only -I$(UNIX64_aarch64_INCLUDE) \
+		-I$(UNIX64_DIR)/bin -nostdlib -static -Wl,-z,noexecstack \
+		-Wl,-T,$(UNIX64_aarch64_LIB)/unix64.ld -o $@ $(UNIX64_aarch64_LIB)/crt1.o \
+		$< $(UNIX64_DIR)/bin/lib.c $(UNIX64_aarch64_LIB)/syscall64.o
+
+.PHONY : test-a64-qemu-process
+test-a64-qemu-process : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK) $(A64_SESSION_PROBE)
+	$(PYTHON) -B $(TOOL64PATH)/aarch64_process64.py --qemu $(A64_QEMU) \
+		--image $(A64_QEMU_IMAGE) --disk $(A64_QEMU_DISK) --probe $(A64_SESSION_PROBE) \
+		--log $(A64_QEMU_BUILD_DIR)/process$(UNIX64_IMAGE_SUFFIX).log
 
 .PHONY : test-a64-qemu-shutdown
 test-a64-qemu-shutdown : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)
