@@ -21,6 +21,7 @@ include 64bit/mk/x86_64.mk
 include 64bit/mk/aarch64.mk
 include 64bit/mk/nano64.mk
 include 64bit/mk/unix64.mk
+include 64bit/mk/aarch64_tests.mk
 
 # 32비트 이미지가 기본. include 순서와 상관없이 이것이 기본 목표가 되도록
 # .DEFAULT_GOAL로 못 박는다.
@@ -62,6 +63,7 @@ help :
 	@echo "    make aarch64-stage  build64/aarch64-boot/ 동기화"
 	@echo "    make aarch64-qemu  QEMU virt 커널과 FAT32·ext2 디스크 빌드"
 	@echo "    make run-a64-qemu  작업 디스크로 virt 데스크톱 실행 (시스템종료로 저장)"
+	@echo "    make test-a64-qemu  virt 부팅부터 종료·재부팅까지 전체 회귀 검사"
 	@echo "    make test-a64-qemu-boot  디스크 없이 virt 부팅·메모리·타이머 선점 검사"
 	@echo "    make test-a64-qemu-storage  virt 마운트·파일 읽기·디스크 오류 검사"
 	@echo "    make test-a64-qemu-login  virt 화면·한글 글꼴·UNIX 셸과 init 누락 검사"
@@ -121,35 +123,6 @@ $(A64_SD_DISK) : $(A64_ROOT_IMAGE) $(A64_BOOT_STAGE_INPUTS) $(MKFAT32) \
 		Makefile 64bit/mk/aarch64.mk
 	@$(MKDIR) $(dir $@)
 	$(PYTHON) $(MKFAT32) --aarch64 $@ $< $(A64_BOOT_STAGE_SPECS)
-
-.PHONY : test-a64-qemu-input
-test-a64-qemu-input : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)
-	$(PYTHON) -B $(TOOL64PATH)/aarch64_input64.py --qemu $(A64_QEMU) \
-		--image $(A64_QEMU_IMAGE) --disk $(A64_QEMU_DISK) \
-		--log $(A64_QEMU_BUILD_DIR)/input$(UNIX64_IMAGE_SUFFIX).log \
-		$(if $(filter 0,$(UNIX64_NANO)),--no-nano)
-
-A64_SESSION_PROBE = $(A64_QEMU_BUILD_DIR)/session.elf
-$(A64_SESSION_PROBE) : 64bit/tests/aarch64_session64.c $(UNIX64_DIR)/bin/lib.c \
-		$(UNIX64_DIR)/bin/lib.h $(UNIX64_aarch64_LIB)/crt1.o \
-		$(UNIX64_aarch64_LIB)/syscall64.o $(UNIX64_aarch64_LIB)/unix64.ld Makefile
-	@$(MKDIR) $(dir $@)
-	$(A64_CC) $(UNIX64_BIN_FLAGS) -mgeneral-regs-only -I$(UNIX64_aarch64_INCLUDE) \
-		-I$(UNIX64_DIR)/bin -nostdlib -static -Wl,-z,noexecstack \
-		-Wl,-T,$(UNIX64_aarch64_LIB)/unix64.ld -o $@ $(UNIX64_aarch64_LIB)/crt1.o \
-		$< $(UNIX64_DIR)/bin/lib.c $(UNIX64_aarch64_LIB)/syscall64.o
-
-.PHONY : test-a64-qemu-process
-test-a64-qemu-process : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK) $(A64_SESSION_PROBE)
-	$(PYTHON) -B $(TOOL64PATH)/aarch64_process64.py --qemu $(A64_QEMU) \
-		--image $(A64_QEMU_IMAGE) --disk $(A64_QEMU_DISK) --probe $(A64_SESSION_PROBE) \
-		--log $(A64_QEMU_BUILD_DIR)/process$(UNIX64_IMAGE_SUFFIX).log
-
-.PHONY : test-a64-qemu-shutdown
-test-a64-qemu-shutdown : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)
-	$(PYTHON) -B $(TOOL64PATH)/aarch64_shutdown64.py --qemu $(A64_QEMU) \
-		--image $(A64_QEMU_IMAGE) --disk $(A64_QEMU_DISK) \
-		--log $(A64_QEMU_BUILD_DIR)/shutdown$(UNIX64_IMAGE_SUFFIX)
 
 test64-qemu : $(TEST_IMG64_FILE)
 	$(PYTHON) $(TOOL64PATH)/app_regression64.py --image $(TEST_IMG64_FILE)

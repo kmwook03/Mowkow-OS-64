@@ -22,6 +22,7 @@ import argparse
 import errno
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -99,7 +100,7 @@ class Console:
         command = ["qemu-system-x86_64", *disk, *self.network, "-boot", "c", "-m", "512M"]
         self._start(command, log_path)
 
-    def _start(self, command: list[str], log_path: str | None) -> None:
+    def _start(self, command: list[str], log_path: str | None, *, trace: bool = False) -> None:
         """Attach the private QMP socket and serial log to a board command."""
         self.log_path = log_path
         self.proc = None
@@ -116,11 +117,11 @@ class Console:
             Path(self.log_path).write_bytes(b"")
             self.stderr = open(self.log_path + ".qemu.log", "wb")
             endpoint = str(Path(self.temporary.name) / "qmp.sock")
-            self.proc = subprocess.Popen(
-                [*command, "-display", "none", "-serial", f"file:{self.log_path}",
-                 "-qmp", f"unix:{endpoint},server,nowait"],
-                stdout=subprocess.DEVNULL, stderr=self.stderr,
-            )
+            argv = [*command, "-display", "none", "-serial", f"file:{self.log_path}",
+                    "-qmp", f"unix:{endpoint},server,nowait"]
+            if trace:
+                print(shlex.join(argv), flush=True)
+            self.proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=self.stderr)
             self._connect(endpoint)
             greeting = self._receive(time.monotonic() + QMP_TIMEOUT)
             if not isinstance(greeting.get("QMP"), dict):

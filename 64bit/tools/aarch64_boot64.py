@@ -147,7 +147,7 @@ def boot(qemu: str, image: Path, memory: int, serial: Path,
                         log.endswith(b"\n") and any(marker in log for marker in markers)):
                     break
                 if time.monotonic() >= deadline:
-                    raise TimeoutError(f"PL011 timeout after {TIMEOUT}s: {log!r}")
+                    raise TimeoutError(f"PL011 timeout after {TIMEOUT}s")
                 time.sleep(0.02)
             else:
                 raise RuntimeError(f"QEMU exited early ({guest.returncode})")
@@ -161,8 +161,11 @@ def boot(qemu: str, image: Path, memory: int, serial: Path,
         finally:
             if guest.poll() is None:
                 guest.kill()
+                guest.wait(timeout=TIMEOUT)
+            # These logs live in temporary directories. Preserve the last
+            # complete exception frame even on timeout or early guest exit.
+            print(serial.read_text(encoding="utf-8", errors="replace").rstrip(), flush=True)
     output = serial.read_text(encoding="utf-8")
-    print(output.rstrip())
     if guest.returncode:
         raise RuntimeError(f"QEMU exited with {guest.returncode}")
     if screen and {"id": 2, "return": {}} not in map(json.loads, qmp.splitlines()):

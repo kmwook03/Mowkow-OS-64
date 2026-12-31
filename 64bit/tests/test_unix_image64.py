@@ -49,6 +49,22 @@ class UnixImage64Test(unittest.TestCase):
             self.assertIn("/aarch64/kernel_2712.img ", disk)
             self.assertNotIn("aarch64-qemu", disk)
 
+    def test_virt_regression_orders_private_stages_for_each_shell(self) -> None:
+        stages = ["boot", "storage", "login", "input", "process", "shutdown"]
+        for flags, suffix in (([], "-nano-busybox"), (["UNIX64_NANO=0", "UNIX64_BUSYBOX=0"], "")):
+            plan = self.plan("test-a64-qemu", "BOOT_TEST64=1", "A64_QEMU_WORK_DISK=keep", *flags)
+            commands = plan.split("run_stage ")[1:]
+            self.assertEqual([command.split()[0] for command in commands], stages)
+            for stage, command in zip(stages, commands):
+                self.assertIn(f"/aarch64_{stage}64.py ", command)
+                self.assertNotIn("keep", command)
+                self.assertEqual("--destructive" in command, stage == "storage")
+                self.assertEqual("--no-nano" in command, stage == "input" and not suffix)
+                self.assertEqual(f"/aarch64-qemu{suffix}.img" in command, stage != "boot")
+        boot = self.plan("test-a64-qemu-boot")
+        self.assertNotIn("--disk", boot)
+        self.assertNotIn("unix_deps64.py", boot)
+
     def test_virt_work_disk_and_destructive_boot(self) -> None:
         for flags, suffix in (([], "-nano-busybox"), (["UNIX64_NANO=0", "UNIX64_BUSYBOX=0"], "")):
             plan = self.plan("run-a64-qemu", *flags)

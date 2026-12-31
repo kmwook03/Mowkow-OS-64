@@ -153,10 +153,6 @@ aarch64 : aarch64-stage
 
 aarch64-qemu : aarch64-mpy-foundation $(A64_QEMU_IMAGE)
 
-.PHONY : test-a64-qemu-boot
-test-a64-qemu-boot : $(A64_QEMU_IMAGE)
-	$(PYTHON) $(TOOL64PATH)/aarch64_boot64.py --qemu $(A64_QEMU) --image $<
-
 clean-a64 :
 	$(DEL) $(A64_BUILD_DIR) $(A64_QEMU_BUILD_DIR) $(A64_APP_BUILD_DIR) $(A64_BOOT_TEST_STAMP) \
 		$(A64_BOOT_DIR) \

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -22,8 +21,7 @@ class VirtConsole(ShellConsole, ShutdownConsole):
 
     def __init__(self, qemu: str, image: Path, disk: Path, log: Path) -> None:
         command = virt_command(qemu, image, 1024, drive(disk))
-        print(shlex.join(command), flush=True)
-        self._start(command, str(log))
+        self._start(command, str(log), trace=True)
 
     def _ready_input(self) -> None:
         # No sacrificial Enter. The first syllable must reach the login shell.
