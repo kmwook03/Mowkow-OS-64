@@ -9,12 +9,12 @@
 
 int main(void)
 {
-	static _Alignas(8) uint8_t input[64], output[64];
+	static _Alignas(8) uint8_t input[128], output[128];
 
 	for (unsigned int i = 0; i < sizeof(input); i++) { input[i] = (uint8_t) (i + 100); }
 	for (unsigned int to = 0; to < 9; to++) {
 		for (unsigned int from = 0; from < 9; from++) {
-			for (unsigned int size = 0; size <= 40; size++) {
+			for (unsigned int size = 0; size <= sizeof(output) - 8; size++) {
 				int copied, filled;
 
 				for (unsigned int i = 0; i < sizeof(output); i++) { output[i] = 1; }
