@@ -29,6 +29,7 @@ SECTIONS
 	} :text
 
 	.vectors ALIGN(2048) : AT(ADDR(.vectors) - KERNEL_VA_BASE) {
+		*(.vectors.boot)
 		/* arch64_cpu_init references the table once the board uses VBAR. */
 		*(.vectors)
 	} :text
@@ -61,6 +62,8 @@ SECTIONS
 
 	__image_end = .;
 	__image_phys_end = __image_end - KERNEL_VA_BASE;
+	__image_offset = KERNEL_PHYS_BASE - KERNEL_RAM_BASE;
+	__image_size = __image_end - __image_start;
 
 	/DISCARD/ : {
 		*(.comment)
@@ -75,8 +78,10 @@ ASSERT(__image_phys_end < KERNEL_RAM_BASE + 0x800000,
 	"AArch64 image overlaps the early allocator area")
 ASSERT(__image_start - KERNEL_VA_BASE == KERNEL_PHYS_BASE,
 	"AArch64 image must start at the board load address")
-ASSERT(KERNEL_RAM_BASE != 0 || SIZEOF(.vectors) >= 2048,
-	"Pi 5 requires the EL1 vector table")
+ASSERT(_start == __image_start && __image_offset == 0x80000,
+	"AArch64 entry must be the first instruction at RAM + 512 KiB")
+ASSERT(SIZEOF(.vectors) >= 2048 && (SIZEOF(.vectors) & 2047) == 0,
+	"AArch64 requires complete EL1 vector tables")
 ASSERT((ADDR(.vectors) & 2047) == 0,
 	"AArch64 exception vectors must be 2 KiB aligned")
 ASSERT((__stack_bottom & 15) == 0 && (__stack_top & 15) == 0,

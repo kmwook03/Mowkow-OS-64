@@ -5,6 +5,7 @@ A64_CC ?= aarch64-none-elf-gcc
 A64_LD ?= aarch64-none-elf-ld
 A64_OBJCOPY ?= aarch64-none-elf-objcopy
 A64_NM ?= aarch64-none-elf-nm
+A64_QEMU ?= qemu-system-aarch64
 
 A64_ARCH_DIR = $(SRC64_DIR)/arch/aarch64
 A64_BUILD_DIR = $(BUILD64_DIR)/aarch64
@@ -48,11 +49,11 @@ A64_LDFLAGS = -nostdlib --gc-sections -T $(A64_ARCH_DIR)/kernel64.ld
 # is compiled separately so board-specific dependencies cannot leak across builds.
 A64_CPU_OBJS = boot64.o vectors64.o user64.o fptest64.o font64.o \
 	address_space64.o user_signal64.o exception64.o gtimer64.o sched64.o \
-	platform64.o poll64.o keyboard64.o boot_runtime64.o boot_smoke64.o
-A64_PI5_OBJS = board64.o gioaon64.o mmu64.o mailbox64.o fb64.o gic64.o \
+	platform64.o poll64.o mmu64.o keyboard64.o boot_runtime64.o boot_smoke64.o
+A64_PI5_OBJS = board64.o gioaon64.o mailbox64.o fb64.o gic64.o \
 	sdhci64.o pcie64.o rp164.o xhci64.o usb_xhci64.o usbhid64.o usb_smoke64.o \
 	pi5_power64.o
-A64_VIRT_OBJS = virt/board64.o
+A64_VIRT_OBJS = virt/board64.o virt/pl011_64.o virt/dtb64.o
 A64_COMMON_OBJS = $(A64_CPU_OBJS) $(COMMON64_C_SRCS:$(SRC64_DIR)/%.c=%.o) \
 	$(LWIP_NAMES:%=lwip/%.o)
 A64_OBJS = $(addprefix $(A64_BUILD_DIR)/,$(A64_COMMON_OBJS) $(A64_PI5_OBJS))
@@ -69,6 +70,8 @@ $(A64_BOOT_TEST_STAMP) : aarch64-boot-tests-force
 	@if test ! -f $@ || test "$$(cat $@)" != "$(BOOT_TEST64)"; then \
 		echo "$(BOOT_TEST64)" > $@; \
 	fi
+
+$(A64_QEMU_BUILD_DIR)/boot64.o : private A64_CFLAGS += -DAARCH64_VIRT_IMAGE
 
 # $(1) build directory, $(2) object list, $(3) guest RAM base
 define A64_KERNEL_RULES
@@ -146,6 +149,10 @@ aarch64-stage : aarch64-mpy-foundation $(A64_BOOT_STAGE_INPUTS) $(A64_BOOT_STAGE
 aarch64 : aarch64-stage
 
 aarch64-qemu : aarch64-mpy-foundation $(A64_QEMU_IMAGE)
+
+.PHONY : test-a64-qemu-boot
+test-a64-qemu-boot : $(A64_QEMU_IMAGE)
+	$(PYTHON) $(TOOL64PATH)/aarch64_boot64.py --qemu $(A64_QEMU) --image $<
 
 clean-a64 :
 	$(DEL) $(A64_BUILD_DIR) $(A64_QEMU_BUILD_DIR) $(A64_APP_BUILD_DIR) $(A64_BOOT_TEST_STAMP) \

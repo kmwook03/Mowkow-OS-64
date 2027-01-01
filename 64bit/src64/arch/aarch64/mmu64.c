@@ -1,7 +1,8 @@
-/* BCM2712 4 KiB translation tables and bounded EL0 mappings. */
+/* AArch64 4 KiB translation tables and bounded EL0 mappings. */
 #include <arch/arch64.h>
 #include <arch/aarch64_cache64.h>
 #include <arch/aarch64_memory64.h>
+#include <arch/aarch64_virt64.h>
 #include <stdint.h>
 
 #define TABLE_ENTRIES 512U
@@ -218,28 +219,35 @@ static int map_device_window64(uint64_t address, unsigned int table_index)
 	return 0;
 }
 
-void arch64_mmu_init(void)
+/* Both boards own one aligned GiB. The high alias adds the actual PA,
+ * including the board RAM base, to ARCH64_KERNEL_VA_BASE.
+ */
+static void map_ram64(uint64_t base)
 {
-#ifndef AARCH64_MMU_HOST_TEST
-	uint64_t tcr;
-	uint64_t sctlr;
-#endif
-	uint64_t outbound;
 	unsigned int l2_index;
 	unsigned int page;
+	unsigned int slot = (unsigned int) (base / L1_SPAN);
 
-	/* The first GiB contains the flat kernel, stacks, allocator and the
-	   firmware framebuffer. Use genuine level-3 page descriptors throughout. */
 	for (l2_index = 0; l2_index < TABLE_ENTRIES; l2_index++) {
 		low_l2[l2_index] = table_descriptor64(low_l3[l2_index]);
 		for (page = 0; page < TABLE_ENTRIES; page++) {
-			uint64_t physical = (uint64_t) l2_index * L2_SPAN +
+			uint64_t physical = base + (uint64_t) l2_index * L2_SPAN +
 				(uint64_t) page * PAGE_SIZE;
 
 			low_l3[l2_index][page] = normal_page_descriptor64(physical);
 		}
 	}
+	bootstrap_l1[slot] = table_descriptor64(low_l2);
+	ttbr1_l1[slot] = table_descriptor64(low_l2);
+}
 
+static void enable_mmu64(void);
+
+void arch64_mmu_init(void)
+{
+	uint64_t outbound;
+
+	map_ram64(0);
 	/* SDHCI is in L1 slot 0x40; the other BCM2712 devices are in 0x41.
 	   Their L2 indices do not overlap, so both slots can share this L2 table. */
 	if (map_device_window64(MAILBOX_BASE, 0) != 0 ||
@@ -254,10 +262,8 @@ void arch64_mmu_init(void)
 	/* TTBR0 retains the low bootstrap map while TTBR1 supplies the canonical
 	   high-half kernel alias. A later user-mode step can replace TTBR0 without
 	   rebuilding or disturbing the kernel half. */
-	bootstrap_l1[0] = table_descriptor64(low_l2);
 	bootstrap_l1[(MAILBOX_BASE >> 30) & 0x1ffULL] = table_descriptor64(mmio_l2);
 	bootstrap_l1[(SDHCI_BASE >> 30) & 0x1ffULL] = table_descriptor64(mmio_l2);
-	ttbr1_l1[0] = table_descriptor64(low_l2);
 	ttbr1_l1[(MAILBOX_BASE >> 30) & 0x1ffULL] = table_descriptor64(mmio_l2);
 	ttbr1_l1[(SDHCI_BASE >> 30) & 0x1ffULL] = table_descriptor64(mmio_l2);
 
@@ -273,8 +279,15 @@ void arch64_mmu_init(void)
 		bootstrap_l1[index] = descriptor;
 		ttbr1_l1[index] = descriptor;
 	}
+	enable_mmu64();
+}
 
+static void enable_mmu64(void)
+{
 #ifndef AARCH64_MMU_HOST_TEST
+	uint64_t tcr;
+	uint64_t sctlr;
+
 	__asm__ volatile (
 		"dsb sy\n\t"
 		"tlbi vmalle1\n\t"
@@ -303,6 +316,24 @@ void arch64_mmu_init(void)
 	sctlr |= (1ULL << 0) | (1ULL << 2) | (1ULL << 12);
 	__asm__ volatile ("msr sctlr_el1, %0\n\tisb" :: "r" (sctlr) : "memory");
 #endif
+}
+
+void virt_mmu_init64(void)
+{
+	const unsigned int window = VIRT_PL011_BASE64 / L2_SPAN;
+	const unsigned int page = (VIRT_PL011_BASE64 % L2_SPAN) / PAGE_SIZE;
+
+	_Static_assert(VIRT_RAM_BASE64 == L1_SPAN && AARCH64_RAM_BYTES64 == L1_SPAN,
+		"virt RAM must occupy L1 slot 1");
+	_Static_assert(VIRT_PL011_BASE64 < L1_SPAN && VIRT_PL011_BASE64 % PAGE_SIZE == 0,
+		"PL011 must start on a page in L1 slot 0");
+	map_ram64(VIRT_RAM_BASE64);
+	/* Only the UART is live. Keep its device page privileged and XN. */
+	mmio_l3[0][page] = device_page_descriptor64(VIRT_PL011_BASE64);
+	mmio_l2[window] = table_descriptor64(mmio_l3[0]);
+	bootstrap_l1[0] = table_descriptor64(mmio_l2);
+	ttbr1_l1[0] = table_descriptor64(mmio_l2);
+	enable_mmu64();
 }
 
 void arch64_mmu_finish_high(void)
