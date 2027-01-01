@@ -215,6 +215,10 @@ class Console:
             return response
 
     def _send(self, keys: list[str]) -> None:
+        self._send_event(keys)
+        time.sleep(0.03)
+
+    def _send_event(self, keys: list[str]) -> None:
         # Explicit releases avoid send-key's delayed virtual-timer key-up
         # overlapping the next host-paced stroke (especially Shift+Space).
         events = [{"type": "key", "data": {"down": down,
@@ -222,7 +226,6 @@ class Console:
                   for down, group in ((True, keys), (False, reversed(keys)))
                   for key in group]
         self._qmp({"execute": "input-send-event", "arguments": {"events": events}})
-        time.sleep(0.03)
 
     def text(self) -> str:
         with open(self.log_path, encoding="utf-8", errors="replace") as log:

@@ -736,7 +736,7 @@ static void run_desktop64(uintptr_t rp1_base, uint32_t controller,
 		/* 닫기 요청을 처리하고 잠든 console task와 window를 회수한다. */
 		console64_cursor_update(arch64_timer_ticks());
 		console64_reap_closed();
-		gui64_present();
+		if (!gui64_present()) { aarch64_desktop_yield64(); }
 		/* Do not stall USB polling while preserving the 500 ms heartbeat. */
 		if (poll_deadline_expired64(&heartbeat_deadline, aarch64_boot_counter64())) {
 			arch64_scheduler_main_beat();
@@ -746,6 +746,10 @@ static void run_desktop64(uintptr_t rp1_base, uint32_t controller,
 					arch64_dbg_puts("\nM9b: FP/SIMD context self-test failed\n");
 					arch64_panic_blink(43);
 				} else if (status > 0) {
+					if (aarch64_scheduler_finish_probe64()) {
+						arch64_dbg_puts("\nM9b: scheduler worker cleanup failed\n");
+						arch64_panic_blink(43);
+					}
 					fp_test_reported = 1;
 				}
 			}

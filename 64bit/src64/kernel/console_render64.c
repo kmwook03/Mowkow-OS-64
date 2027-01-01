@@ -2,6 +2,7 @@
 #include "console_internal64.h"
 #include <asmfunc64.h>
 #include <arch/platform64.h>
+#include <kstring64.h>
 #ifdef __aarch64__
 #include <arch/arch64.h>
 #endif
@@ -289,7 +290,6 @@ static void draw_ascii64(struct CONSOLE64 *con, uint16_t x, uint16_t y, char c)
 static void scroll_if_needed64(struct CONSOLE64 *con)
 {
 	uint32_t row;
-	uint32_t col;
 	struct SURFACE64 surface = console_surface64(con);
 
 	if (!surface64_valid(&surface) || con->height < CONSOLE64_FONT_H) {
@@ -299,16 +299,15 @@ static void scroll_if_needed64(struct CONSOLE64 *con)
 	if (con->cursor_y + CONSOLE64_FONT_H <= con->height) {
 		return;
 	}
+	/* Each row pair is disjoint. Copy top down, leaving window borders
+	 * and padding between rows untouched.
+	 */
 	for (row = CONSOLE64_FONT_H; row < con->height; row++) {
-		for (col = 0; col < con->width; col++) {
-			con->vram[(size_t) (row - CONSOLE64_FONT_H) * con->stride + col] =
-				con->vram[(size_t) row * con->stride + col];
-		}
+		memcpy(con->vram + (size_t) (row - CONSOLE64_FONT_H) * con->stride,
+			con->vram + (size_t) row * con->stride, con->width);
 	}
 	for (row = con->height - CONSOLE64_FONT_H; row < con->height; row++) {
-		for (col = 0; col < con->width; col++) {
-			con->vram[(size_t) row * con->stride + col] = con->color_bg;
-		}
+		memset(con->vram + (size_t) row * con->stride, con->color_bg, con->width);
 	}
 	con->cursor_y = con->height - CONSOLE64_FONT_H;
 	console_flush64(con, 0, 0, con->width, con->height);

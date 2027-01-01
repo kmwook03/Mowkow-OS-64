@@ -18,6 +18,8 @@ int aarch64_boot_mount64(int require_unix, const uint8_t **font);
 void aarch64_boot_console64(const struct BOOTINFO64 *bootinfo, int windowed);
 /* Task-context input poller only, after console startup. */
 void aarch64_dispatch_key64(uint16_t key);
+/* After polling and presentation. Returns nonzero if a peer was ready. */
+int aarch64_desktop_yield64(void);
 
 #define AARCH64_TIMER_PPI64 30U
 #define AARCH64_TIMER_HZ64 100U
@@ -28,6 +30,8 @@ struct AARCH64_SCHED_SAMPLE64 {
 };
 
 void aarch64_scheduler_sample64(struct AARCH64_SCHED_SAMPLE64 *sample);
+/* Main task only, once the last sleep/wake sample has been collected. */
+int aarch64_scheduler_finish_probe64(void);
 uint32_t aarch64_timer_interval64(void);
 uint32_t aarch64_timer_control64(void);
 int aarch64_boot_smoke_scheduler64(void);

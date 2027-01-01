@@ -72,10 +72,10 @@ int platform_task_sleep_current64(struct TASK64 *task)
 	if (task == NULL) {
 		return 0;
 	}
-	while (task->flags == TASK64_FLAGS_SLEEP_PENDING) {
-		platform_halt_with_irq64();
-	}
-	platform_irq_disable64();
+	/* Commit the pending sleep before unmasking IRQs. The scheduler
+	 * removes this task and returns here only after it is runnable.
+	 */
+	arch64_schedule64();
 	return 1;
 }
 
@@ -88,7 +88,7 @@ void platform_process_stack64(uintptr_t top)
 void platform_task_switch64(struct CONTEXT64 *old_context,
 	struct CONTEXT64 *new_context)
 {
-	/* AArch64 switches frames while returning from the timer exception. */
+	/* AArch64 switches frames at exception return. */
 	(void) old_context;
 	(void) new_context;
 }

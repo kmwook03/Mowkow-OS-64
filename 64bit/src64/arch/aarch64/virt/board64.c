@@ -126,7 +126,7 @@ void aarch64_high_main(void)
 	address64(arch64_virt_to_phys(memman64.pool_end));
 	arch64_dbg_puts(")\n");
 	arch64_irq_enable();
-	if (aarch64_boot_smoke_scheduler64()) {
+	if (aarch64_boot_smoke_scheduler64() || aarch64_scheduler_finish_probe64()) {
 		arch64_irq_disable();
 		stop64("timer or scheduler self-test");
 	}
@@ -144,10 +144,11 @@ void aarch64_high_main(void)
 	for (;;) {
 		int busy = virtio_input_poll64();
 
-		arch64_scheduler_main_beat();
 		console64_cursor_update(arch64_timer_ticks());
 		console64_reap_closed();
-		if (!gui64_present() && !busy) { arch64_halt(); }
+		if (!gui64_present() && !busy && !aarch64_desktop_yield64()) {
+			arch64_halt();
+		}
 	}
 }
 

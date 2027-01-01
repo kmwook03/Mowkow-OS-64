@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import statistics
 import subprocess
 import tempfile
 import time
@@ -60,6 +61,47 @@ class VirtConsole(ShellConsole, ShutdownConsole):
         self.expect("머꼬 /boot/hello.mk | 읽기 > 인사", "")
         self.expect("읽기 인사", "(안녕, 머꼬?)\n")
         print("Pipes, redirection, MicroPython and Mowkow: PASS", flush=True)
+
+    def disk_reads(self) -> int:
+        device, = self._qmp({"execute": "query-blockstats"})["return"]
+        return device["stats"]["rd_operations"]
+
+    def timed_listing(self, command: str) -> tuple[str, float]:
+        before = len(self.text())
+        self.type(command)
+        # Exclude typing and the harness's normal post-key delay.
+        start = time.monotonic()
+        self._send_event(["ret"])
+        reply = self.ready(before, command, interval=0.001)
+        elapsed = (time.monotonic() - start) * 1000
+        echo, newline, output = reply.partition("\n")
+        if not newline or echo != command:
+            raise AssertionError(f"{command}: unexpected echo {reply!r}")
+        return output, elapsed
+
+    def listings(self) -> None:
+        # The small shell may install separate copies of the two tools.
+        # Warm both before checking device traffic, independent of TCG speed.
+        output, first = self.timed_listing("ls /bin")
+        names = output.split()
+        if not {"ls", "목록", "init", "login", "sh"}.issubset(names):
+            raise AssertionError(f"incomplete /bin listing: {output!r}")
+        korean, _ = self.timed_listing("목록 /bin")
+        if korean != output:
+            raise AssertionError(f"목록 /bin: {korean!r}, want {output!r}")
+        before = self.disk_reads()
+        samples = []
+        for _ in range(5):
+            listing, elapsed = self.timed_listing("ls /bin")
+            if listing != output:
+                raise AssertionError(f"ls /bin: {listing!r}, want {output!r}")
+            samples.append(elapsed)
+        reads = self.disk_reads() - before
+        if reads:
+            raise AssertionError(f"warm ls /bin issued {reads} disk reads")
+        print(f"ls /bin Enter to prompt: first {first:.1f} ms, "
+              f"warm median ({len(samples)}) {statistics.median(samples):.1f} ms", flush=True)
+        print("ls and 목록 agree, warm /bin listing without disk reads: PASS", flush=True)
 
     def window(self, path: Path, fullscreen: bool) -> None:
         deadline = time.monotonic() + 5
@@ -128,6 +170,7 @@ def main() -> None:
         shutil.copyfile(args.disk, disk)
         with VirtConsole(args.qemu, args.image, disk, args.log) as console:
             console.keys()
+            console.listings()
             console.interpreters()
             console.desktop(directory)
             if not args.no_nano:

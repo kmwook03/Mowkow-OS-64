@@ -33,7 +33,7 @@ class ShellConsole(ProcessConsole):
         self.cwd = "~"
         # The terminal keeps the console's language.
 
-    def ready(self, before: int, what: str) -> str:
+    def ready(self, before: int, what: str, *, interval: float = 0.05) -> str:
         """Wait for the prompt after all other output."""
         prompt = f"{self.cwd} $ "
         deadline = time.monotonic() + 20
@@ -44,7 +44,7 @@ class ShellConsole(ProcessConsole):
                 if "EXCEPTION" in text:
                     raise AssertionError(f"{what}: {text!r}")
                 return text[:-len(prompt)]
-            time.sleep(0.05)
+            time.sleep(interval)
         raise TimeoutError(f"{what}: {self.text()[before:]!r}; see {self.log_path}")
 
     def begin(self, command: str) -> int:

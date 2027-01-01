@@ -386,13 +386,23 @@ static void caret_ime64(void)
 	console_clear_screen64(con);
 	console64_move(last_row / 16U, 0);
 	console64_write("A", 1);
+	/* Give every scanline a distinct last pixel and retain the window border. */
+	for (size_t row = 0; row < con->height; row++) {
+		con->vram[row * con->stride + con->width - 1] = (uint8_t) row;
+	}
+	memcpy(original, con->vram, con->vram_size);
 	console_cursor_wait64(con, 1);
 	console_newline64(con); /* scroll must move body, never the saved underline */
 	assert(con->caret_drawn);
 	console_cursor_wait64(con, 0);
-	for (uint32_t x = 0; x < con->width; x++) {
-		assert(con->vram[last_row * con->stride + x] == 0);
-		assert(con->vram[(last_row + 15U) * con->stride + x] == 0);
+	for (size_t i = 0; i < con->vram_size; i++) {
+		size_t row = i / con->stride;
+		uint8_t expected = original[i];
+
+		if (row < con->height && i % con->stride < con->width) {
+			expected = row + 16 < con->height ? original[i + 16 * con->stride] : 0;
+		}
+		assert(con->vram[i] == expected);
 	}
 	con->input_len = 0;
 	console_prompt64(con);

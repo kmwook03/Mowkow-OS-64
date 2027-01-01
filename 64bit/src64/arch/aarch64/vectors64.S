@@ -73,10 +73,24 @@ arch64_fatal_common:
 	wfe
 	b	1b
 
+/* SVC #1 from EL1h only. EL0 SVCs use the separate syscall vector. */
+	.equ	SCHED_SVC64, 1
+	.global	arch64_schedule64
+	.type	arch64_schedule64, %function
+arch64_schedule64:
+	svc	#SCHED_SVC64
+	ret
+	.size	arch64_schedule64, . - arch64_schedule64
+
 arch64_kernel_sync_common:
 	SAVE_EXCEPTION_FRAME
 	mov	x0, sp
 	mrs	x1, esr_el1
+	/* EC=SVC64, IL=1, ISS=immediate. Keep all other EL1 faults fatal. */
+	mov	w3, #0x56000000
+	add	w3, w3, #SCHED_SVC64
+	cmp	w1, w3
+	b.eq	.Lschedule
 	mrs	x2, far_el1
 	bl	arch64_kernel_sync_handler
 1:
@@ -110,14 +124,21 @@ arch64_sync_common:
 	mov	x0, x19
 	b	arch64_leave_user_mode
 
-/* The frame layout is shared with sched64.c. ELR/SPSR make it possible for
-   the timer to return through a different task's exception frame. */
+/* A voluntary switch shares the IRQ return path but neither acknowledges
+   a GIC interrupt nor advances the timer. */
+.Lschedule:
+	msr	fpcr, xzr
+	msr	fpsr, xzr
+	bl	arch64_scheduler_tick
+	b	.Lresume
+
 arch64_irq_common:
 	SAVE_EXCEPTION_FRAME
 	mov	x0, sp
 	msr	fpcr, xzr
 	msr	fpsr, xzr
 	bl	arch64_irq_dispatch
+.Lresume:
 	mov	sp, x0
 	/* Inspect the selected frame after scheduling, with IRQs masked. */
 	mov	x0, sp

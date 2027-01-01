@@ -17,7 +17,24 @@ void *memcpy(void *dst, const void *src, size_t n)
 	uint8_t *d = (uint8_t *) dst;
 	const uint8_t *s = (const uint8_t *) src;
 
-	if ((((uintptr_t) d | (uintptr_t) s) & 7) == 0) {
+	/* Rows a glyph height apart have the same alignment even with
+	 * an odd surface stride. Peel the prefix before using word loads.
+	 */
+	if (n >= 8 && (((uintptr_t) d ^ (uintptr_t) s) & 7) == 0) {
+		while ((uintptr_t) d & 7) {
+			*d++ = *s++;
+			n--;
+		}
+		for (; n >= 32; n -= 32, d += 32, s += 32) {
+			word_t64 *out = (void *) d;
+			const word_t64 *in = (const void *) s;
+			word_t64 w0 = in[0], w1 = in[1], w2 = in[2], w3 = in[3];
+
+			out[0] = w0;
+			out[1] = w1;
+			out[2] = w2;
+			out[3] = w3;
+		}
 		for (; n >= 8; n -= 8, d += 8, s += 8) {
 			*(word_t64 *) (void *) d = *(const word_t64 *) (const void *) s;
 		}
@@ -32,9 +49,20 @@ void *memset(void *dst, int c, size_t n)
 {
 	uint8_t *d = (uint8_t *) dst;
 
-	if (((uintptr_t) d & 7) == 0) {
+	if (n >= 8) {
+		word_t64 fill = (uint8_t) c * 0x0101010101010101ULL;
+
+		while ((uintptr_t) d & 7) {
+			*d++ = (uint8_t) c;
+			n--;
+		}
+		for (; n >= 32; n -= 32, d += 32) {
+			word_t64 *out = (void *) d;
+
+			out[0] = out[1] = out[2] = out[3] = fill;
+		}
 		for (; n >= 8; n -= 8, d += 8) {
-			*(word_t64 *) (void *) d = (uint8_t) c * 0x0101010101010101ULL;
+			*(word_t64 *) (void *) d = fill;
 		}
 	}
 	while (n-- > 0) {
