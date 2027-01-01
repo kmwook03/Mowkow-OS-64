@@ -18,6 +18,7 @@
 #include <block64.h>
 #include <fd64.h>
 #include <kstring64.h>
+#include <memory64.h>
 #include <mutex64.h>
 #include <process_file64.h>
 #include <unix_wait64.h>
@@ -56,6 +57,7 @@ struct EXT2_INODE64 {
 struct EXT2_NODE64 {
 	struct VFS_NODE64 node;
 	uint32_t ino;
+	int executing;
 };
 
 /* A directory record: its inode (0 when absent), block, offset, and the
@@ -212,11 +214,68 @@ static int read_block64(uint32_t block, uint8_t *buffer)
 		EXT2_SECTORS64, buffer) != 0 ? -5 : 0;
 }
 
+/* Under ext2_mutex64, keep clean metadata across readdir, stat and exec.
+ * Block zero holds the superblock and never enters this cache. Keep file
+ * contents on the direct path so sequential reads cannot evict metadata.
+ */
+#define EXT2_METADATA_SLOTS64 16U
+static uint32_t metadata_tags64[EXT2_METADATA_SLOTS64];
+static uint8_t metadata_blocks64[EXT2_METADATA_SLOTS64][EXT2_BLOCK64];
+static unsigned int metadata_next64;
+
+static int read_metadata64(uint32_t block, uint8_t *buffer)
+{
+	unsigned int slot = metadata_next64;
+
+	if (!block) { return -5; }
+	for (unsigned int i = 0; i < EXT2_METADATA_SLOTS64; i++) {
+		if (metadata_tags64[i] == block) {
+			memcpy(buffer, metadata_blocks64[i], EXT2_BLOCK64);
+			return 0;
+		}
+	}
+	if (read_block64(block, buffer) != 0) { return -5; }
+	memcpy(metadata_blocks64[slot], buffer, EXT2_BLOCK64);
+	metadata_tags64[slot] = block;
+	metadata_next64 = (slot + 1) % EXT2_METADATA_SLOTS64;
+	return 0;
+}
+
+/* Hard-linked applets share physical blocks. Cache only exec reads, with
+ * one slot per block modulo the capacity. The sole mount owns this optional
+ * MiB for its lifetime. Ordinary reads still go through the device.
+ */
+#define EXT2_EXEC_SLOTS64 256U
+static uint32_t exec_tags64[EXT2_EXEC_SLOTS64];
+static uint8_t (*exec_blocks64)[EXT2_BLOCK64];
+
+static int read_exec64(uint32_t block, uint8_t *buffer)
+{
+	unsigned int slot = block % EXT2_EXEC_SLOTS64;
+
+	if (exec_blocks64 == NULL) { return read_block64(block, buffer); }
+	if (exec_tags64[slot] == block) {
+		memcpy(buffer, exec_blocks64[slot], EXT2_BLOCK64);
+		return 0;
+	}
+	if (read_block64(block, buffer) != 0) { return -5; }
+	memcpy(exec_blocks64[slot], buffer, EXT2_BLOCK64);
+	exec_tags64[slot] = block;
+	return 0;
+}
+
 static int write_block64(uint32_t block, const uint8_t *buffer)
 {
 	int status = writable_status64();
 
 	if (status != 0) { return status; }
+	/* Invalidate before I/O, including partial failures and block reuse. */
+	for (unsigned int i = 0; i < EXT2_METADATA_SLOTS64; i++) {
+		if (metadata_tags64[i] == block) { metadata_tags64[i] = 0; }
+	}
+	if (exec_tags64[block % EXT2_EXEC_SLOTS64] == block) {
+		exec_tags64[block % EXT2_EXEC_SLOTS64] = 0;
+	}
 	return block64_slice_write(&ext2_slice64, (uint64_t) block * EXT2_SECTORS64,
 		EXT2_SECTORS64, buffer) == 0 ? 0 : fail64();
 }
@@ -236,7 +295,7 @@ static int group64(uint32_t group, uint8_t **out)
 	uint8_t *descriptor;
 	uint32_t table;
 	/* Descriptors follow the superblock block; 128 of 32 bytes per block. */
-	int status = read_block64(1 + group / 128, ext2_meta64);
+	int status = read_metadata64(1 + group / 128, ext2_meta64);
 
 	if (status != 0) { return status; }
 	descriptor = ext2_meta64 + (group % 128) * 32;
@@ -360,7 +419,7 @@ static int inode_raw64(uint32_t ino, uint8_t **raw, uint32_t *block)
 	if (status != 0) { return status; }
 	*block = le32(descriptor + 8) + index / EXT2_INODES_PER_BLOCK64;
 	*raw = ext2_meta64 + (index % EXT2_INODES_PER_BLOCK64) * EXT2_INODE_SIZE64;
-	return read_block64(*block, ext2_meta64);
+	return read_metadata64(*block, ext2_meta64);
 }
 
 /* Caller holds the mutex. */
@@ -477,7 +536,7 @@ static int resolve64(struct EXT2_INODE64 *inode, uint32_t index, int create, uin
 
 		index = (index - EXT2_POINTERS64) % EXT2_POINTERS64;
 		status = ensure64(inode, &inode->block[13], create);
-		if (status == 0) { status = read_block64(inode->block[13], ext2_tree64[1]); }
+		if (status == 0) { status = read_metadata64(inode->block[13], ext2_tree64[1]); }
 		if (status != 0) { return status; }
 		child = le32(entry);
 		status = ensure64(inode, &child, create);
@@ -489,7 +548,7 @@ static int resolve64(struct EXT2_INODE64 *inode, uint32_t index, int create, uin
 	}
 	if (status != 0) { return status; }
 	*slot = index * 4;
-	return read_block64(*parent, ext2_tree64[0]);
+	return read_metadata64(*parent, ext2_tree64[0]);
 }
 
 static uint32_t slot_get64(const struct EXT2_INODE64 *inode, uint32_t parent, uint32_t slot)
@@ -529,7 +588,7 @@ static int map_block64(struct EXT2_INODE64 *inode, uint32_t index, uint32_t *blo
  * Caller holds the mutex.
  */
 static int64_t read_data64(struct EXT2_INODE64 *inode, uint8_t *out, size_t size,
-	uint64_t offset)
+	uint64_t offset, int executing)
 {
 	size_t done = 0;
 
@@ -543,7 +602,10 @@ static int64_t read_data64(struct EXT2_INODE64 *inode, uint8_t *out, size_t size
 		uint32_t block;
 		int status = map_block64(inode, (uint32_t) (position / EXT2_BLOCK64), &block);
 
-		if (status == 0 && block != 0) { status = read_block64(block, ext2_data64); }
+		if (status == 0 && block != 0) {
+			status = executing ? read_exec64(block, ext2_data64) :
+				read_block64(block, ext2_data64);
+		}
 		if (status != 0) { return status; }
 		if (block == 0) { memset(out + done, 0, chunk); }
 		else { memcpy(out + done, ext2_data64 + within, chunk); }
@@ -675,7 +737,7 @@ static int truncate_locked64(struct EXT2_INODE64 *inode, uint64_t size)
 		uint32_t child = index / EXT2_POINTERS64;
 
 		status = pointer_valid64(inode->block[13]) ?
-			read_block64(inode->block[13], ext2_tree64[1]) : -5;
+			read_metadata64(inode->block[13], ext2_tree64[1]) : -5;
 		if (status == 0 && index % EXT2_POINTERS64 != 0 && le32(ext2_tree64[1] + child * 4)) {
 			status = trim64(le32(ext2_tree64[1] + child * 4), 1, index % EXT2_POINTERS64,
 				&freed);
@@ -738,7 +800,7 @@ static int find_after64(uint32_t dir, const char *name, struct EXT2_PLACE64 *pla
 
 		status = map_block64(&inode, index, &block);
 		/* A directory has no holes. */
-		if (status == 0) { status = block == 0 ? -5 : read_block64(block, ext2_data64); }
+		if (status == 0) { status = block == 0 ? -5 : read_metadata64(block, ext2_data64); }
 		if (status != 0) { return status; }
 		for (uint32_t offset = 0; offset < EXT2_BLOCK64; offset += le16(ext2_data64 + offset + 4)) {
 			const uint8_t *record = ext2_data64 + offset;
@@ -812,7 +874,7 @@ static int add_entry64(uint32_t dir, const char *name, uint32_t ino, uint8_t typ
 
 	for (uint32_t index = 0; status == 0 && index < inode.size / EXT2_BLOCK64; index++) {
 		status = map_block64(&inode, index, &block);
-		if (status == 0) { status = block == 0 ? -5 : read_block64(block, ext2_data64); }
+		if (status == 0) { status = block == 0 ? -5 : read_metadata64(block, ext2_data64); }
 		for (uint32_t offset = 0; status == 0 && offset < EXT2_BLOCK64;
 			offset += le16(ext2_data64 + offset + 4)) {
 			uint8_t *record = ext2_data64 + offset, *entry;
@@ -1147,6 +1209,8 @@ static int ext2_open64(struct VFS_NODE64 *dir, const char *name, unsigned int fl
 	}
 	(void) mutex64_unlock(&ext2_mutex64);
 	if (status != 0) { return status; }
+	/* Each open owns a distinct node, even for the same inode. */
+	node->executing = flags & FD64_OPEN_EXEC64;
 	file->node = &node->node;
 	file->ops = &ext2_file_ops64;
 	file->offset = 0;
@@ -1405,12 +1469,15 @@ static int ext2_rename64(struct VFS_NODE64 *dir, const char *name, struct VFS_NO
 static int64_t read_file64(struct UNIX_FILE64 *file, void *buffer, size_t size,
 	int64_t offset)
 {
+	struct EXT2_NODE64 *node = (struct EXT2_NODE64 *) file->node;
 	struct EXT2_INODE64 inode;
 	int64_t result;
 
 	if (lock64() != 0) { return -5; }
-	result = read_inode64(((struct EXT2_NODE64 *) file->node)->ino, &inode);
-	if (result == 0) { result = read_data64(&inode, buffer, size, (uint64_t) offset); }
+	result = read_inode64(node->ino, &inode);
+	if (result == 0) {
+		result = read_data64(&inode, buffer, size, (uint64_t) offset, node->executing);
+	}
 	(void) mutex64_unlock(&ext2_mutex64);
 	return result;
 }
@@ -1577,6 +1644,9 @@ int vfs_ext2_mount64(const char *path)
 	}
 	if (index == BLOCK64_SLICES) { return -19; }
 	if (mutex64_lock(&ext2_mutex64) != 0) { return -5; }
+	/* A previous mount attempt may have read a different slice. */
+	memset(metadata_tags64, 0, sizeof(metadata_tags64));
+	metadata_next64 = 0;
 	status = load_super64(&slice);
 	if (status == 0) { status = read_inode64(EXT2_ROOT_INO64, &inode); }
 	if (status == 0 && (inode.attr.mode & EXT2_TYPE_MASK64) != EXT2_DIRECTORY64) { status = -5; }
@@ -1589,6 +1659,7 @@ int vfs_ext2_mount64(const char *path)
 	 * not cleanly unmounted stays read-only until host fsck.
 	 */
 	if (mutex64_lock(&ext2_mutex64) != 0) { return 0; }
+	exec_blocks64 = (void *) memman64_alloc_4k(&memman64, EXT2_EXEC_SLOTS64 * EXT2_BLOCK64);
 	if (le16(ext2_super64 + 58) == EXT2_STATE_CLEAN64) {
 		put16(ext2_super64 + 58, 0);
 		ext2_writable64 = write_super64() == 0 && block64_flush() == 0;
