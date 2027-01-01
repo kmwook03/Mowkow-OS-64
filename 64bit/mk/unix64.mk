@@ -178,4 +178,18 @@ $(A64_ROOT_IMAGE) : $(MKFAT32)
 	@$(MKDIR) $(dir $@)
 	$(PYTHON) $(MKFAT32) --ext2-only $(A64_ROOTFS64) $@
 
-aarch64-stage aarch64-qemu : $(A64_ROOT_IMAGE)
+A64_QEMU_DISK = $(IMG64_DIR)/aarch64-qemu$(UNIX64_IMAGE_SUFFIX).img
+$(A64_QEMU_DISK) : $(A64_ROOT_IMAGE) $(FONT_DIR)/H04.FNT $(PY64_FILES) $(MKFAT32) \
+		64bit/mk/unix64.mk 64bit/mk/common64.mk
+	@$(MKDIR) $(dir $@)
+	$(PYTHON) $(MKFAT32) --virt $@ $< $(FONT_DIR)/H04.FNT \
+		$(foreach f,$(PY64_FILES),$(notdir $(f))=$(f))
+
+aarch64-stage : $(A64_ROOT_IMAGE)
+aarch64-qemu : $(A64_QEMU_DISK)
+
+.PHONY : test-a64-qemu-storage
+test-a64-qemu-storage : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)
+	$(PYTHON) -B $(TOOL64PATH)/aarch64_storage64.py --qemu $(A64_QEMU) \
+		--image $(A64_QEMU_IMAGE) --disk $(A64_QEMU_DISK) --root $(A64_ROOT_IMAGE) \
+		--font $(FONT_DIR)/H04.FNT $(if $(filter 1,$(BOOT_TEST64)),--destructive)

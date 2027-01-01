@@ -30,6 +30,13 @@ static int reject_port64(uintptr_t rp1_base, uint32_t controller, uint32_t port)
 	return status;
 }
 
+int aarch64_block_probe64(const struct BLOCK64_OPS **out)
+{
+	if (sdhci64_probe()) { return -5; }
+	*out = &sdhci64_ops;
+	return 0;
+}
+
 void arch64_irqctl_init(void)
 {
 	aarch64_gic_init64(arch64_phys_to_virt(0x107fff9000ULL),
@@ -59,6 +66,7 @@ void aarch64_high_main(void)
 {
 	struct PI5_HID64 keyboard = { 0 }, mouse = { 0 };
 	struct BOOTINFO64 bootinfo;
+	const uint8_t *font;
 	uint32_t rp1_bar0;
 	uint32_t rp1_bar1;
 	uint32_t rp1_chip_id;
@@ -127,7 +135,8 @@ void aarch64_high_main(void)
 		arch64_dbg_puts("\n");
 		arch64_panic_blink(6);
 	}
-	aarch64_boot_mount64();
+	if (aarch64_boot_mount64(0, &font)) { arch64_panic_blink(7); }
+	arch64_fb_set_hangul_font(font);
 	arch64_dbg_puts("M4: SDHCI + FAT32 + Hangul font OK\n");
 	rp1_vendor_device = 0;
 	rp1_class_revision = 0;

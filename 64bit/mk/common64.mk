@@ -11,6 +11,13 @@ UNIX64_NANO ?= 1
 UNIX64_BUSYBOX ?= 1
 UNIX64_IMAGE_SUFFIX = $(if $(filter 1,$(UNIX64_NANO)),-nano)$(if $(filter 1,$(UNIX64_BUSYBOX)),-busybox)
 
+# -- 이미지에 넣을 파이썬 소스 (py64/ 바로 아래, 이름이 곧 파일 이름) --
+# 머꼬 모듈은 py64/머꼬/ 아래 있고 이미지에서는 루트에 평평하게 놓인다.
+PY64_FILES = $(wildcard $(PY64_DIR)/*.PY) $(wildcard $(PY64_DIR)/*.SCM) \
+	$(wildcard $(PY64_DIR)/*.py) $(wildcard $(PY64_DIR)/*.scm) \
+	$(wildcard $(PY64_DIR)/머꼬/*.py) $(wildcard $(PY64_DIR)/머꼬/*.scm) \
+	$(wildcard $(PY64_DIR)/머꼬/*.mk) 64bit/unix64/python/mowio.py
+
 COMMON64_C_SRCS = \
 	$(SRC64_DIR)/kernel/address_space64.c \
 	$(SRC64_DIR)/drivers/block64.c \

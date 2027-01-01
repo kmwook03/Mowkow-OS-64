@@ -22,7 +22,8 @@ sectors, 1 sector per cluster):
     LBA 3026         data area, cluster 2 = root directory
 
 Stage 2 and the kernel sit in the reserved region, so growing the kernel never
-shifts cluster numbering.
+shifts cluster numbering. For virt, --virt leaves those sectors and MBR
+code empty and copies an existing AArch64 root partition byte for byte.
 """
 import errno
 import os
@@ -470,8 +471,8 @@ def mtools_image(image: str | Path) -> str:
     return f"{image}@@{PARTITION_LBA * SECTOR_SIZE}"
 
 
-def mbr_sector(code: bytes) -> bytes:
-    """MBR code with one active LBA partition covering the FAT32 volume.
+def mbr_sector(code: bytes, *, active: bool = True) -> bytes:
+    """MBR code with a FAT32 partition, active only for BIOS boot.
 
     The kernel takes a FAT boot sector at LBA 0 for a superfloppy, so the MBR
     must not carry a FAT type string where a BPB would.
@@ -484,7 +485,7 @@ def mbr_sector(code: bytes) -> bytes:
     sector = bytearray(code)
     # CHS fields hold the "use LBA" maximum; the boot code reads by LBA.
     sector[446:478] = (
-        struct.pack("<B3sB3sII", 0x80, b"\xfe\xff\xff", MBR_PARTITION_TYPE,
+        struct.pack("<B3sB3sII", 0x80 if active else 0, b"\xfe\xff\xff", MBR_PARTITION_TYPE,
                     b"\xfe\xff\xff", PARTITION_LBA, TOTAL_SECTORS) +
         struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", EXT2_PARTITION_TYPE,
                     b"\xfe\xff\xff", EXT2_PARTITION_LBA, EXT2_SECTORS))
@@ -588,16 +589,57 @@ def build(image_path: str | Path, mbr: bytes, boot: bytes, loader: bytes, kernel
         "한글 콘솔에서 읽는 UTF-8 파일입니다.\r\n"
     ).encode("utf-8")
     files.append(("README.TXT", readme))
+    files.extend(read_specs(app_specs))
+    assemble(Path(image_path), mbr, boot, loader, kernel, files, ext2_root=ext2_root)
+
+
+def read_specs(app_specs: list[str]) -> list[tuple[str, bytes]]:
+    files = []
     for spec in app_specs:
         name, sep, path = spec.partition("=")
         if not sep:
             raise SystemExit(f"bad app spec: {spec}")
         with open(path, "rb") as f:
             files.append((name, f.read()))
+    return files
+
+
+def data_bpb() -> bytes:
+    """FAT32 BPB for a data volume. No loader follows the BPB."""
+    sector = bytearray(SECTOR_SIZE)
+    sector[:11] = b"\xeb\x58\x90MOWKOW64"
+    struct.pack_into("<HBHBHHBHHHIII", sector, 11, SECTOR_SIZE, SECTORS_PER_CLUSTER,
+                     RESERVED_SECTORS, FAT_COUNT, 0, 0, 0xf8, 0, 63, 255,
+                     PARTITION_LBA, TOTAL_SECTORS, SECTORS_PER_FAT)
+    struct.pack_into("<IHH", sector, 44, ROOT_CLUSTER, FSINFO_LBA, BACKUP_BOOT_LBA)
+    struct.pack_into("<BBBI11s8s", sector, 64, 0x80, 0, 0x29, VOLUME_ID,
+                     VOLUME_LABEL, b"FAT32   ")
+    sector[510:] = b"\x55\xaa"
+    return bytes(sector)
+
+
+def build_virt(output: Path, partition: Path, font: Path, specs: list[str]) -> None:
+    inputs = [partition, font, *(Path(spec.partition("=")[2]) for spec in specs)]
+    if output.exists() and any(output.samefile(path) for path in inputs):
+        raise ValueError("디스크 출력 경로가 입력 파일과 같습니다")
+    if partition.stat().st_size != EXT2_SECTORS * SECTOR_SIZE:
+        raise ValueError("ext2 파티션 크기가 디스크 배치와 맞지 않습니다")
+    root = partition.read_bytes()
+    if len(root) != EXT2_SECTORS * SECTOR_SIZE or root[1080:1082] != b"\x53\xef":
+        raise ValueError("잘못된 ext2 파티션입니다")
+    mbr = mbr_sector(bytes(510) + b"\x55\xaa", active=False)
+    files = [("H04.FNT", font.read_bytes()), *read_specs(specs)]
+    assemble(output, mbr, data_bpb(), b"", b"", files, ext2=root)
+
+
+def assemble(image_path: Path, mbr: bytes, boot: bytes, loader: bytes, kernel: bytes,
+             files: list[tuple[str, bytes]], *, ext2_root: Path | None = None,
+             ext2: bytes | None = None) -> None:
     # A directory costs what an empty file does (one entry, one cluster), and
     # its name collides like one.
     root_clusters = validate_files(files + [(name, b"") for name in MOUNT_DIRECTORIES])
-    ext2 = ext2_partition(ext2_root)
+    if ext2 is None:
+        ext2 = ext2_partition(ext2_root)
 
     # No image allocation or mutation until names and total capacity pass.
     vol = Volume()
@@ -629,6 +671,9 @@ def build(image_path: str | Path, mbr: bytes, boot: bytes, loader: bytes, kernel
 
 
 def main() -> int:
+    if len(sys.argv) >= 5 and sys.argv[1] == "--virt":
+        build_virt(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), sys.argv[5:])
+        return 0
     if len(sys.argv) == 4 and sys.argv[1] == "--ext2-only":
         root = Path(sys.argv[2])
         publish_image(Path(sys.argv[3]), bytearray(ext2_partition(root)), ext2_only=True)

@@ -6,6 +6,9 @@
  * BLOCK64_OPS만 채우면 되고 위쪽은 그대로 둔다.
  */
 #include <block64.h>
+#ifdef __aarch64__
+#include <arch/aarch64_boot64.h>
+#endif
 #include <mutex64.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -119,10 +122,7 @@ int block64_init(void)
 		return 0;
 	}
 #ifdef __aarch64__
-	if (sdhci64_probe() != 0) {
-		return -1;
-	}
-	ops = &sdhci64_ops;
+	if (aarch64_block_probe64(&ops)) { return -1; }
 #else
 	ops = ahci64_probe() == 0 ? &ahci64_ops : &ata64_ops;
 #endif

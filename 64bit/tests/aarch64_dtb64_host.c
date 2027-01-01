@@ -152,6 +152,7 @@ int main(void)
 
 		snprintf(name, sizeof(name), "virtio_mmio@%x", address);
 		begin64(name);
+		prop64("dma-coherent", 0);
 		text64("compatible", "virtio,mmio");
 		prop64("reg", 16);
 		slot = reg64(address, 512);
@@ -204,6 +205,7 @@ int main(void)
 	corrupt64(slot + 4, 0xa000001);
 	corrupt64(slot + 4, 0x9000000);
 	corrupt64(slot, 1);
+	corrupt64(slot - 40, 0); /* missing DMA coherence */
 	corrupt64(slot - 24, 0x61626364); /* missing slot */
 	corrupt64(end, 4);
 

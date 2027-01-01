@@ -35,7 +35,6 @@ static int load_hangul_font64(void)
 		}
 		loaded += n;
 	}
-	arch64_fb_set_hangul_font(disk_hangul_font);
 	return 0;
 }
 
@@ -108,7 +107,7 @@ void aarch64_boot_scheduler64(void)
 	arch64_dbg_puts("M3: exceptions + scheduler + high-half paging OK\n");
 }
 
-void aarch64_boot_mount64(void)
+int aarch64_boot_mount64(int require_unix, const uint8_t **font)
 {
 	int status, ext2;
 
@@ -117,10 +116,15 @@ void aarch64_boot_mount64(void)
 		arch64_dbg_puts("M4a: FAT32 mount failed, status=");
 		aarch64_boot_log_hex64((uint32_t) status);
 		arch64_dbg_puts("\n");
+		if (require_unix) { return status; }
 		arch64_panic_blink(7);
 	}
 	ext2 = vfs_ext2_mount64("/");
 	if (ext2 != 0) {
+		if (require_unix) {
+			arch64_dbg_puts("virt: ext2 root mount failed\n");
+			return ext2;
+		}
 		/* A card without a usable 0x83 slice keeps FAT as "/". */
 		arch64_dbg_puts("M4a: ext2 not mounted, FAT is /, status=");
 		aarch64_boot_log_hex64((uint32_t) ext2);
@@ -131,6 +135,7 @@ void aarch64_boot_mount64(void)
 		arch64_dbg_puts("M4a: FAT VFS mount failed, status=");
 		aarch64_boot_log_hex64((uint32_t) status);
 		arch64_dbg_puts("\n");
+		if (require_unix) { return status; }
 		if (ext2 != 0) { arch64_panic_blink(7); }
 	}
 	status = vfs_tmpfs_mount64();
@@ -139,12 +144,14 @@ void aarch64_boot_mount64(void)
 		arch64_dbg_puts("M4a: tmpfs not mounted on /tmp, status=");
 		aarch64_boot_log_hex64((uint32_t) status);
 		arch64_dbg_puts("\n");
+		if (require_unix) { return status; }
 	}
 	status = vfs_devfs_mount64();
 	if (status != 0) {
 		arch64_dbg_puts("M4a: devices not mounted on /dev, status=");
 		aarch64_boot_log_hex64((uint32_t) status);
 		arch64_dbg_puts("\n");
+		if (require_unix) { return status; }
 	}
 	/* No driver for this board's Ethernet yet: only loopback. */
 	status = net64_init(NULL);
@@ -158,16 +165,21 @@ void aarch64_boot_mount64(void)
 	status = aarch64_boot_smoke_storage64();
 	if (status == -2) {
 		arch64_dbg_puts("M4b: existing write smoke is corrupt\n");
+		if (require_unix) { return -5; }
 		arch64_panic_blink(9);
 	} else if (status != 0 && status != 1) {
 		arch64_dbg_puts("M4b: write smoke failed\n");
+		if (require_unix) { return -5; }
 		arch64_panic_blink(8);
 	}
 #endif
 	if (load_hangul_font64() != 0) {
 		arch64_dbg_puts("M4c: H04.FNT load failed\n");
+		if (require_unix) { return -5; }
 		arch64_panic_blink(10);
 	}
+	*font = disk_hangul_font;
+	return 0;
 }
 
 void aarch64_boot_console64(const struct BOOTINFO64 *bootinfo)

@@ -53,7 +53,7 @@ A64_CPU_OBJS = boot64.o vectors64.o user64.o fptest64.o font64.o \
 A64_PI5_OBJS = board64.o gioaon64.o mailbox64.o fb64.o \
 	sdhci64.o pcie64.o rp164.o xhci64.o usb_xhci64.o usbhid64.o usb_smoke64.o \
 	pi5_power64.o
-A64_VIRT_OBJS = virt/board64.o virt/pl011_64.o virt/dtb64.o
+A64_VIRT_OBJS = virt/board64.o virt/pl011_64.o virt/dtb64.o virt/virtio64.o virt/virtio_blk64.o
 A64_COMMON_OBJS = $(A64_CPU_OBJS) $(COMMON64_C_SRCS:$(SRC64_DIR)/%.c=%.o) \
 	$(LWIP_NAMES:%=lwip/%.o)
 A64_OBJS = $(addprefix $(A64_BUILD_DIR)/,$(A64_COMMON_OBJS) $(A64_PI5_OBJS))
@@ -159,6 +159,8 @@ clean-a64 :
 		$(A64_BOOT_DIR) \
 		$(A64_BOOT_DIR).tmp $(BUILD64_DIR)/aarch64-rootfs \
 		$(BUILD64_DIR)/aarch64-rootfs-nano $(BUILD64_DIR)/aarch64-rootfs-busybox \
-		$(BUILD64_DIR)/aarch64-rootfs-nano-busybox
+		$(BUILD64_DIR)/aarch64-rootfs-nano-busybox \
+		$(IMG64_DIR)/aarch64-qemu.img $(IMG64_DIR)/aarch64-qemu-nano.img \
+		$(IMG64_DIR)/aarch64-qemu-busybox.img $(IMG64_DIR)/aarch64-qemu-nano-busybox.img
 
 -include $(A64_OBJS:.o=.d) $(A64_QEMU_OBJS:.o=.d)
