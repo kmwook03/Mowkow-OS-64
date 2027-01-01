@@ -43,12 +43,12 @@ SELinux, PAM, utmp, lastlog, Linux reflink는 사용하지 않는다.
 ```bash
 make run64       # IDE
 make run64-ahci  # AHCI
-make aarch64     # Pi 5
+make aarch64-sd  # Pi 5
 ```
 
 QEMU는 `img64/mowkow64-nano-busybox.img`를 사용한다.
 [Pi 5 설치 절차](../../../docs/platforms/raspberry-pi-5.md#sd-카드-준비와-부팅)에 따라
-`build64/aarch64-boot/`와 `build64/aarch64/root-nano-busybox.ext2`를 사용한다.
+Raspberry Pi Imager로 `img64/pi5-nano-busybox.img`를 microSD 카드에 기록하고 검증한다.
 
 - ELF만 만들려면 `make unix64-busybox-x86_64` 또는 `make unix64-busybox-aarch64`를 실행한다.
 - `UNIX64_BUSYBOX=0`은 기존 셸과 도구를 사용한다. `UNIX64_NANO=0`은 나노를 뺀다.
