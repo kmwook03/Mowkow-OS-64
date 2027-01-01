@@ -10,7 +10,7 @@
 static jmp_buf stopped64;
 static uint64_t irq64;
 static int sync_status64, sync_calls64, reenter64, power_calls64;
-static int ext2_status64, ext2_calls64;
+static int map_status64, map_calls64, ext2_status64, ext2_calls64;
 static int power_succeeds64, halt_calls64;
 static uint32_t pci_id64, pci_base64, pci_enable64, pci_bdf64;
 static uint16_t power_port64, power_value64;
@@ -34,10 +34,16 @@ void platform_halt64(void)
 	longjmp(stopped64, 1);
 }
 
-void file_map_flush64(void) { assert(irq64 == 0 && ext2_calls64 == 0); }
+int file_map_flush64(void)
+{
+	assert(irq64 == 0 && ext2_calls64 == 0);
+	map_calls64++;
+	return map_status64;
+}
 int vfs_ext2_shutdown64(void)
 {
 	assert(irq64 == 0 && power_calls64 == 0 && sync_calls64 == 0);
+	assert(map_calls64 == 1 && map_status64 == 0);
 	ext2_calls64++;
 	return ext2_status64;
 }
@@ -100,7 +106,7 @@ static void reset64(void)
 	shutdown_busy64 = 0;
 	irq64 = 0;
 	sync_status64 = sync_calls64 = reenter64 = power_calls64 = halt_calls64 = 0;
-	ext2_status64 = ext2_calls64 = 0;
+	map_status64 = map_calls64 = ext2_status64 = ext2_calls64 = 0;
 	pci_id64 = 0x71138086U;
 	pci_base64 = 0x1801;
 	pci_enable64 = 1;
@@ -130,6 +136,11 @@ int main(void)
 	assert(irq64 == 0 && shutdown_busy64 == 0 && message_count64 == 3);
 	assert(messages64[1] == MESSAGE_SHUTDOWN_BUSY64);
 	assert(messages64[2] == MESSAGE_SHUTDOWN_FAILED64);
+	reset64();
+	map_status64 = -5;
+	shutdown64(NULL);
+	assert(map_calls64 == 1 && !ext2_calls64 && !sync_calls64 && !power_calls64);
+	assert(!irq64 && !shutdown_busy64 && messages64[1] == MESSAGE_SHUTDOWN_FAILED64);
 	/* A failed ext2 seal stops before FAT and power, like a FAT failure. */
 	reset64();
 	ext2_status64 = -5;
@@ -137,7 +148,7 @@ int main(void)
 	assert(ext2_calls64 == 1 && sync_calls64 == 0 && power_calls64 == 0);
 	assert(shutdown_busy64 == 0 && messages64[1] == MESSAGE_SHUTDOWN_FAILED64);
 	/* A failed shutdown releases the request claim and permits a later retry. */
-	ext2_status64 = ext2_calls64 = 0;
+	map_status64 = map_calls64 = ext2_status64 = ext2_calls64 = 0;
 	sync_calls64 = 0;
 	sync_status64 = 0;
 	message_count64 = 0;

@@ -38,6 +38,14 @@ class UnixImage64Test(unittest.TestCase):
                     self.assertIn(f"rootfs-nano-busybox/bin/{name}\n", plan)
                 self.assertNotIn("/bin/sh.elf ", plan)
 
+    def test_virt_work_disk_and_destructive_boot(self) -> None:
+        for flags, suffix in (([], "-nano-busybox"), (["UNIX64_NANO=0", "UNIX64_BUSYBOX=0"], "")):
+            plan = self.plan("run-a64-qemu", *flags)
+            self.assertIn(f'--work-disk "out/aarch64-qemu/work{suffix}.img"', plan)
+        plan = self.plan("run-a64-qemu", "BOOT_TEST64=1", "A64_QEMU_WORK_DISK=keep.img")
+        self.assertIn("--disposable", plan)
+        self.assertNotIn("keep.img", plan)
+
     def test_minimal_and_regression_disks(self) -> None:
         for goals in (("run64", "UNIX64_NANO=0", "UNIX64_BUSYBOX=0"), ("test64-shell",)):
             with self.subTest(goals=goals):

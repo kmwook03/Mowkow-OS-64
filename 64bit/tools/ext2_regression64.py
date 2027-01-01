@@ -165,7 +165,9 @@ def run(ahci: bool, log: str) -> None:
             console.probe("write")
             console.heal()
             console.probe("stopped")
-            console.shutdown("shutdown")
+            if SHUTDOWN_REFUSED not in console.run("shutdown"):
+                raise AssertionError(f"shutdown ignored a failed write: {console.log_path}")
+            console.probe("stopped")
         check_disk(image, "not clean with errors")
         print("read fault recovered, write fault stops writes: PASS", flush=True)
         with FaultConsole(str(image), ahci, log + "-readonly.log") as console:

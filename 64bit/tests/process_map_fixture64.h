@@ -226,7 +226,11 @@ static void map_failures64(struct PROCESS64 *process)
 	other = (uint64_t) map64(process, 4096, RW64, SHARED64, 5, 0);
 	assert(file_maps_used64 == 2 && peek64(other) == 0);
 	assert(unix_munmap64(process, at, 4096) == 0 && file_maps_used64 == 2);
+	/* A later clean mapping cannot hide the retained backing's failure. */
+	assert(file_map_flush64() == -5 && !file_maps_mutex64.locked);
+	assert(file_maps_used64 == 2 && disk64[0].data[0] == 'a');
 	disk_error64 = 0;
+	assert(file_map_flush64() == 0 && disk64[0].data[0] == 'K');
 	assert(unix_munmap64(process, other, 4096) == 0);
 	assert(file_maps_used64 == 0 && disk64[0].data[0] == 'K');
 	alloc_fail64 = (int) alloc_calls64;
@@ -236,7 +240,7 @@ static void map_failures64(struct PROCESS64 *process)
 	/* The last user is the image: exec and exit write back too. */
 	at = (uint64_t) map64(process, 4096, RW64, SHARED64, 4, 0);
 	poke64(at + 3, 'Q');
-	file_map_flush64();
+	assert(file_map_flush64() == 0);
 	assert(disk64[0].data[3] == 'Q');
 	poke64(at + 4, 'R');
 	unix_fixture64(); assert(exec_fixture64(process) == 0);

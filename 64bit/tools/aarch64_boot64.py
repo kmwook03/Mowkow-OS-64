@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import tempfile
 import time
+from collections.abc import Iterable
 from pathlib import Path
 
 
@@ -94,6 +95,18 @@ def check_cpu(qmp: bytes, image: Path, memory: int, shell: bool) -> None:
     if offset < 4 or image.read_bytes()[offset - 4:offset] != b"\x7f\x20\x03\xd5":
         raise RuntimeError(f"unexpected halt PC {pc:#x}")
     print(f"EL1h WFI pc={pc:#018x}")
+
+
+def guest_poweroff(lines: Iterable[bytes]) -> bool:
+    """Require exactly one guest shutdown. Reject quit, host signals and EOF alone."""
+    found = False
+    for item in map(json.loads, lines):
+        if item.get("event") == "SHUTDOWN":
+            data = item.get("data", {})
+            if found or data.get("guest") is not True or data.get("reason") != "guest-shutdown":
+                return False
+            found = True
+    return found
 
 
 def virt_command(qemu: str, image: Path, memory: int, drive: tuple[str, ...]) -> list[str]:

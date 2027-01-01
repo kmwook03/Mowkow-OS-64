@@ -188,10 +188,14 @@ $(A64_QEMU_DISK) : $(A64_ROOT_IMAGE) $(FONT_DIR)/H04.FNT $(PY64_FILES) $(MKFAT32
 aarch64-stage : $(A64_ROOT_IMAGE)
 aarch64-qemu : $(A64_QEMU_DISK)
 
+# User data outlives both clean-a64 and clean64. Never give a destructive
+# boot probe the persistent copy, even with a custom work disk.
+A64_QEMU_WORK_DISK ?= out/aarch64-qemu/work$(UNIX64_IMAGE_SUFFIX).img
 .PHONY : run-a64-qemu
 run-a64-qemu : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)
 	$(PYTHON) -B $(TOOL64PATH)/aarch64_run64.py --qemu $(A64_QEMU) \
-		--image $(A64_QEMU_IMAGE) --disk $(A64_QEMU_DISK)
+		--image $(A64_QEMU_IMAGE) --disk $(A64_QEMU_DISK) \
+		$(if $(filter 1,$(BOOT_TEST64)),--disposable,--work-disk "$(A64_QEMU_WORK_DISK)")
 
 .PHONY : test-a64-qemu-storage
 test-a64-qemu-storage : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)

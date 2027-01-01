@@ -25,8 +25,8 @@ void shutdown64(struct CONSOLE64 *con)
 	/* Do not disable scheduling while another task may own a storage mutex.
 	 * ext2 is marked clean before FAT seals; both share the device flush.
 	 */
-	file_map_flush64();
-	status = vfs_ext2_shutdown64();
+	status = file_map_flush64();
+	if (status == 0) { status = vfs_ext2_shutdown64(); }
 	if (status == 0) {
 		status = fd64_shutdown();
 	}

@@ -44,12 +44,13 @@ def check_disk(disk: Path, root: Path, font: Path) -> None:
 
 
 def drive(path: Path, fault: str = "") -> tuple[str, ...]:
-    media = {"driver": "file", "filename": str(path)}
+    # Match the disk and media nodes used by FaultConsole for live blkdebug.
+    media = {"driver": "file", "node-name": "media", "filename": str(path)}
     if fault:
         rule = {"event": "none", "iotype": fault, "errno": 5, "once": False}
         media = {"driver": "blkdebug", "image": media, "inject-error": [rule]}
-    disk = {"driver": "raw", "node-name": "os", "file": media}
-    return "-blockdev", json.dumps(disk), "-device", "virtio-blk-device,drive=os"
+    disk = {"driver": "raw", "node-name": "disk", "file": media}
+    return "-blockdev", json.dumps(disk), "-device", "virtio-blk-device,drive=disk"
 
 
 def check_guest(qemu: str, image: Path, disk: Path, folder: Path, destructive: bool) -> None:
