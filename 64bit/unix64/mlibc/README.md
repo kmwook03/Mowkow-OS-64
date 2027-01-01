@@ -4,7 +4,7 @@
 
 ## 기본 빌드
 
-`make run64`, `make x86_64`, `make aarch64`는 대상 아키텍처의 mlibc를 준비해
+`make run64`, `make x86_64`, `make aarch64-sd`는 대상 아키텍처의 mlibc를 준비해
 GNU nano와 BusyBox에 정적으로 링크한다. `make check64`는 두 아키텍처를 모두 빌드한다.
 `UNIX64_NANO=0 UNIX64_BUSYBOX=0`을 함께 주면 두 앱과 mlibc를 생략한다.
 
@@ -79,11 +79,13 @@ export UNIX64_A64_LIBC_SYSROOT=/tmp/mowkow-mlibc-a64/sysroot
 ## 나노 설치와 검사
 
 ```bash
-make run64      # x86_64, img64/mowkow64-nano-busybox.img
-make aarch64    # Pi 5, build64/aarch64/root-nano-busybox.ext2
+make run64        # x86_64, img64/mowkow64-nano-busybox.img
+make aarch64-sd   # Pi 5, img64/pi5-nano-busybox.img
 ```
 
-두 이미지에 `/bin/nano`와 `/bin/나노`를 설치한다. ELF만 만들려면
+두 이미지에 `/bin/nano`와 `/bin/나노`를 설치한다. Pi 5용 이미지는
+[Raspberry Pi Imager](../../../docs/platforms/raspberry-pi-5.md#sd-카드-준비와-부팅)로
+microSD 카드에 기록하고 검증한다. ELF만 만들려면
 `make unix64-nano-x86_64` 또는 `make unix64-nano-aarch64`를 실행한다.
 
 ```bash

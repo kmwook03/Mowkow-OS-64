@@ -2,10 +2,8 @@
 
 [프로젝트 소개](../../README.md) · [공통 시스템 구조](../architecture.md) · [x86_64](x86_64.md)
 
-**새 카드에는 `make aarch64-sd`로 만든 전체 이미지를 사용하세요.**
-펌웨어는 FAT32의 커널을 물리 주소 `0x80000`에 적재하고, 커널은 ext2에서
-로그인을 시작합니다. `build64/aarch64-boot/`만 복사하면 부팅 화면까지는
-나올 수 있지만 UNIX 프로그램과 계정 파일이 빠집니다.
+**`make aarch64-sd`로 만든 전체 이미지를 Raspberry Pi Imager로 microSD 카드에 기록하세요.**
+기본 이미지 `img64/pi5-nano-busybox.img`에 부팅과 UNIX 로그인에 필요한 파일이 모두 들어 있습니다.
 
 셸 명령은 저장소 루트에서 실행합니다. 커널 소스의 짧은 경로는
 `64bit/src64/` 기준이며, 빌드·앱·도구 경로는 저장소 루트 기준입니다.
@@ -20,11 +18,14 @@
 ## 준비물
 
 * Raspberry Pi 5, microSD 카드, HDMI 디스플레이
+* microSD 카드 리더가 있는 PC와 [Raspberry Pi Imager](https://www.raspberrypi.com/software/)
 * 부팅 전에 연결한 USB 키보드, 마우스
 * `aarch64-none-elf-gcc`, `aarch64-none-elf-g++`, `aarch64-none-elf-ld`,
   `aarch64-none-elf-objcopy`, `aarch64-none-elf-nm`
 * GNU Make 4.3 이상, Python 3.12 이상, 호스트 C 컴파일러, curl, patch,
   Meson, Ninja, e2fsprogs(`mke2fs`, `debugfs`, `e2fsck`)
+* 전체 카드 이미지 빌드에는 `sfdisk`, dosfstools(`mkfs.fat`, `fsck.fat`)와
+  mtools(`mcopy`, `mmd`, `mtype`)도 필요합니다.
 * `third_party/micropython`과 `third_party/lwip` 서브모듈
 
 처음 clone한 저장소라면 서브모듈부터 준비합니다.
@@ -35,54 +36,31 @@ git submodule update --init --recursive
 
 ## 빌드
 
-### 새 카드용 전체 이미지
+저장소 루트에서 실행합니다. 첫 빌드에서는 [mlibc](../../64bit/unix64/mlibc/README.md)와
+[BusyBox](../../64bit/unix64/busybox/README.md)를 자동으로 준비합니다.
 
 ```bash
 make aarch64-sd
 ```
 
-기본 산출물 `img64/pi5-nano-busybox.img`는 MBR과 두 파티션을 포함한 97 MiB
-디스크 이미지입니다. 첫 파티션은 부트 파일을 담은 64 MiB FAT32이고, 두 번째는
-32 MiB ext2입니다. 나노와 BusyBox를 모두 끄면 `img64/pi5.img`가 됩니다.
-`img64/aarch64-qemu*.img`에는 Pi 펌웨어가 읽을 커널이 없습니다.
+Imager에서 선택할 파일은 빌드 옵션에 따라 달라집니다.
 
-### 부트 파일과 루트 파티션을 따로 빌드하기
+| 빌드 옵션 | 전체 이미지 |
+| --- | --- |
+| 기본값 | `img64/pi5-nano-busybox.img` |
+| `UNIX64_NANO=0` | `img64/pi5-busybox.img` |
+| `UNIX64_BUSYBOX=0` | `img64/pi5-nano.img` |
+| `UNIX64_NANO=0 UNIX64_BUSYBOX=0` | `img64/pi5.img` |
 
-기존 카드의 커널만 교체하거나 파티션을 직접 구성할 때 아래 명령을 실행합니다.
-
-```bash
-make aarch64
-```
-
-빌드가 끝나면 다음 세 산출물이 생깁니다.
-
-* `build64/aarch64/kernel_2712.img`: Raspberry Pi 펌웨어가 적재하는 커널 이미지
-* `build64/aarch64-boot/`: SD 카드 부트 파티션에 복사할 완성 파일 묶음
-* `build64/aarch64/root-nano-busybox.ext2`에 담긴 32 MiB UNIX 루트 파티션
-
-부트 파일에는 `config.txt`, 커널, 한글 글꼴과 예제 스크립트가 포함됩니다.
-ext2에는 `/bin/init`, `/bin/login`, `/bin/sh`, 나노, BusyBox ash, 파이썬, 머꼬와 계정 설정이 있습니다.
-`make aarch64-stage`는 부트 파일을 다시 모으고 필요하면 루트 이미지도 갱신합니다.
-`make clean-a64`는 부트 파일과 루트 이미지를 포함한 AArch64 산출물을 지웁니다.
-
-[mlibc](../../64bit/unix64/mlibc/README.md)와 [BusyBox](../../64bit/unix64/busybox/README.md)는
-첫 빌드에서 자동으로 준비합니다. `UNIX64_NANO=0`이면 `root-busybox.ext2`,
-`UNIX64_BUSYBOX=0`이면 `root-nano.ext2`, 둘 다 0이면 `root.ext2`를 만듭니다.
-SD 카드의 두 번째 파티션에 설치할 때도 선택한 이름을 사용합니다. 부트 파일 경로는 같습니다.
-
-staging은 같은 파일시스템의 임시 디렉터리에 복사하고 파일 목록과 SHA-256을
-검증한 뒤 공개합니다. 기존 staging을 갱신할 때는 Linux libc의 `renameat2`
-및 파일시스템의 `RENAME_EXCHANGE` 지원이 필요합니다. 지원하지 않거나 교체가
-실패하면 기존 디렉터리를 보존하고 오류로 종료합니다. 기존 staging을 먼저
-삭제하는 대체 경로는 사용하지 않습니다. 이는 로컬 빌드 산출물의 경로 교체이며,
-SD 카드 복사나 전원 차단 시의 저장장치 내구성을 보장하지는 않습니다.
-교체 후 이전 임시 디렉터리 정리가 실패하면 새 결과는 유지하고 남은 경로를
-stderr에 알립니다.
+97 MiB 이미지에는 MBR과 두 파티션이 들어 있습니다. 첫 번째는 커널, `config.txt`,
+한글 글꼴과 예제를 담은 64 MiB FAT32(`BOOTFS`)입니다. 두 번째는 `/bin/init`,
+`/bin/login`, `/bin/sh`와 계정 설정을 담은 32 MiB ext2입니다. 생성기는 임시 파일에서
+파티션 표와 FAT를 검사하고 부트 파일을 다시 읽어 원본과 대조한 뒤 이미지를 교체합니다.
 
 기본 경로에서 크로스 툴체인을 찾지 못하면 도구 경로를 지정할 수 있습니다.
 
 ```bash
-make aarch64 \
+make aarch64-sd \
   A64_CC=/path/to/aarch64-none-elf-gcc \
   A64_LD=/path/to/aarch64-none-elf-ld \
   A64_OBJCOPY=/path/to/aarch64-none-elf-objcopy \
@@ -91,54 +69,38 @@ make aarch64 \
 
 ## SD 카드 준비와 부팅
 
-### 전체 이미지로 새 카드 만들기
+### Raspberry Pi Imager로 기록하기
 
-**전체 이미지를 기록하면 대상 카드의 기존 파티션과 파일이 사라집니다.**
-계정과 홈 디렉터리를 보존하려면 아래 개별 설치 절차로 부트 파일만 갱신하세요.
+**기록하면 선택한 카드의 모든 파티션과 파일이 지워집니다.** 기존 계정과 홈 디렉터리를
+포함해 필요한 데이터를 먼저 백업하세요. 기존 카드를 보존하려면 별도 카드를 사용하세요.
 
-1. `lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,MODEL`로 전용 카드의 장치와
-   용량을 확인하고 마운트된 파티션을 모두 해제합니다.
-2. 디스크 이미지 기록 도구에서 `img64/pi5-nano-busybox.img`를 열어 카드
-   **전체 장치**에 기록하고 검증합니다. `kernel_2712.img`와 `root*.ext2`는
-   각각 커널과 파티션 파일이므로 전체 장치에 쓰면 안 됩니다.
-3. 안전하게 꺼내 아래 4단계부터 진행합니다.
+1. PC에서 Raspberry Pi Imager를 열고 기기 선택 화면에서 **Raspberry Pi 5**를 선택합니다.
+2. 운영체제 목록 맨 아래의 **사용자 지정 이미지 사용(Use custom)**을 누르고
+   [빌드한 전체 이미지](#빌드)를 엽니다. 기본값은 `img64/pi5-nano-busybox.img`입니다.
+   `kernel_2712.img`, `root*.ext2`, `aarch64-qemu*.img`는 Pi 5용 전체 이미지가 아닙니다.
+3. microSD 카드를 PC에 연결합니다. 저장장치 목록에서 시스템 드라이브 제외 설정을
+   유지하고 카드의 이름과 용량을 확인한 뒤 선택합니다.
+4. OS 사용자 설정 화면이 나타나면 **설정 건너뛰기(Skip customisation)**를 선택합니다.
+5. 요약 화면에서 이미지 파일명과 대상 카드를 다시 확인합니다. **쓰기(Write)**를
+   누르고 데이터 삭제 경고를 확인한 뒤 기록을 시작합니다.
+6. **쓰기와 검증이 모두 끝날 때까지** 기다립니다. 완료 화면에서 **마침(Finish)**을 누릅니다. 카드가
+   자동으로 분리되지 않았다면 PC에서 안전하게 꺼냅니다. 운영체제가 두 번째
+   파티션을 포맷하라고 제안하면 취소하세요.
 
-### 파티션별로 설치하기
+화면 구성은 [Raspberry Pi Imager 공식 안내](https://www.raspberrypi.com/documentation/computers/imager.html#write-an-image-file-from-your-computer)를 참고하세요.
 
-먼저 호스트에서 루트 이미지와 부트 파일을 확인합니다. 아래 예시는 기본 빌드입니다.
-`debugfs`의 각 결과에서 실행 파일의 유형과 권한을 확인합니다.
+### Pi 5에서 부팅하기
 
-```bash
-ls build64/aarch64-boot/
-e2fsck -fn build64/aarch64/root-nano-busybox.ext2
-for program in init login sh ash nano 나노 python mowkow; do
-    debugfs -R "stat /bin/$program" build64/aarch64/root-nano-busybox.ext2
-done
-lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,MODEL
-```
-
-1. 전용 SD 카드를 준비하고 장치 이름과 용량을 확인합니다. 파티션을 새로 만들거나
-   이미지를 기록하면 기존 데이터가 지워지므로 필요한 파일은 먼저 백업합니다.
-   MBR의 첫 파티션은 FAT32 LBA(`0x0c`), 두 번째는 32 MiB Linux(`0x83`)로 만듭니다.
-2. 첫 파티션을 마운트합니다. 새로 만든 빈 파티션이라면 먼저 FAT32로 포맷합니다.
-   마운트 경로를 실제 경로로 바꿔 부트 파일을 파티션 루트에 복사합니다.
-
-   ```bash
-   cp -R build64/aarch64-boot/. /path/to/mounted-boot-partition/
-   sync
-   ```
-
-3. 파티션 마운트를 해제합니다. **두 번째 파티션에만** 선택한 `root*.ext2`를
-   디스크 이미지 기록 도구로 씁니다. 이 파일에 이미 파일시스템이 들어 있습니다.
-   커널만 갱신할 때는 이 단계를 건너뛰면 계정과 홈 디렉터리를 보존할 수 있습니다.
-4. 쓰기가 완료되면 SD 카드를 안전하게 꺼내 Pi 5에 넣습니다. HDMI와 USB 키보드,
-   마우스를 먼저 연결한 뒤 전원을 켭니다.
-5. `M6 keyboard test: press and release one letter key`가 보이면
+1. 전원이 꺼진 Pi 5 **본체의 microSD 슬롯**에 카드를 넣습니다. HDMI 디스플레이와
+   USB 키보드, 마우스를 먼저 연결한 뒤 전원을 켭니다.
+2. `M6 keyboard test: press and release one letter key`가 보이면
    영문자 키 하나를 눌렀다 놓습니다. 누르기와 떼기를 각각 최대 30초 기다립니다.
    이 키 입력은 부팅 검사에서 소비합니다. 시간 초과로 키보드가 제외되면
    연결을 확인하고 재부팅합니다.
 
-Pi 5의 부트 펌웨어는 EEPROM에 있으므로 `bootcode.bin`, `start.elf`, UEFI 파일은 필요하지 않습니다. 저장소의 `config.txt`는 `kernel_2712.img`를 `0x80000`에 적재하고, RP1 USB를 위해 PCIe 링크를 유지하도록 설정되어 있습니다.
+Pi 5의 부트 펌웨어는 EEPROM에 있으므로 `bootcode.bin`, `start.elf`, UEFI 파일은
+필요하지 않습니다. 저장소의 `config.txt`는 `kernel_2712.img`를 `0x80000`에 적재하고
+RP1 USB를 위해 PCIe 링크를 유지하도록 설정되어 있습니다.
 
 정상 부팅하면 녹색 ACT LED가 0.5초 간격으로 점멸하고 콘솔에 로그인 화면이나
 새 이미지의 `~ $` 프롬프트가 표시됩니다. [계정과 명령어](../../README.md#명령어)에 따라
@@ -146,9 +108,8 @@ Pi 5의 부트 펌웨어는 EEPROM에 있으므로 `bootcode.bin`, `start.elf`, 
 
 화면이 나오지 않으면 먼저 다음을 확인합니다.
 
-* `config.txt`와 `kernel_2712.img`가 하위 디렉터리가 아닌 FAT32 루트에 있는지
-* staging의 `H04.FNT`와 스크립트를 복사했는지
-* 두 번째 파티션의 ext2 루트에 AArch64용 `/bin/init`, `/bin/login`, `/bin/sh`가 있는지
+* Imager에서 Pi 5용 전체 이미지를 선택했고 검증까지 통과했는지
+* `BOOTFS` 최상위에 `config.txt`, `kernel_2712.img`, `H04.FNT`가 있는지
 * USB 키보드를 전원을 넣기 전에 연결했는지
 * ACT LED가 일정한 heartbeat 대신 반복적인 panic 점멸 패턴을 보이는지
 
@@ -340,13 +301,13 @@ SD → USB 저장장치 → 반복입니다. SD 모드 표시는 카드 인식 �
 | 확인 항목 | 판단과 다음 단계 |
 | --- | --- |
 | `SD` | 카드가 감지되지 않으면 장착 상태와 다른 정상 카드의 인식 여부를 확인합니다. |
-| `part` | 전체 이미지의 첫 두 항목은 유형과 시작 LBA를 16진수로 표기하면 `0x0c:00000800`, `0x83:00020800`입니다. 직접 파티션을 만든 카드의 LBA는 다를 수 있습니다. |
+| `part` | 전체 이미지의 첫 두 항목은 유형과 시작 LBA를 16진수로 표기하면 `0x0c:00000800`, `0x83:00020800`입니다. |
 | `Trying partition: 1` | 바로 뒤의 첫 오류를 기록합니다. 두 번째 파티션은 ext2이고 나머지는 비어 있으므로 뒤쪽 파티션 탐색 실패만으로 원인을 알 수 없습니다. |
 
 카드를 PC에서 열어 첫 파티션 최상위의 `config.txt`, `kernel_2712.img`, `H04.FNT`를
-확인합니다. 기존 전체 이미지의 볼륨 이름은 `MOWKOW64`입니다. 운영체제가 두 번째
-파티션의 포맷을 제안하면 취소합니다. 재기록이 필요하면 새 카드에 전체 이미지를
-선택하고 [Imager 검증](https://www.raspberrypi.com/documentation/computers/imager.html)까지 마칩니다.
+확인합니다. 볼륨 이름은 `BOOTFS`입니다. 운영체제가 두 번째
+파티션의 포맷을 제안하면 취소합니다. 다시 기록해야 한다면 별도 카드에
+[Imager로 기록하고 검증](#raspberry-pi-imager로-기록하기)하세요.
 
 ### 커널 진입 후 진단
 
@@ -356,13 +317,13 @@ SD → USB 저장장치 → 반복입니다. SD 모드 표시는 카드 인식 �
   `/bin/init`을 확인합니다. 콘솔에 `리눅스 파티션(0x83)이 없습니다`가
   표시되면 MBR 파티션 유형과 범위를 확인합니다. `ext2 루트를 열 수 없습니다`가
   표시되면 두 번째 파티션을 마운트 해제하고 `e2fsck -fn`으로 검사합니다.
-  FAT에 ext2 파일을 복사하는 것만으로는 마운트되지 않습니다. 카드 구성을 바꾼 뒤에는
-  다시 부팅하세요. 키를 눌러 로그인만 재시도해도 파티션을 다시 읽지는 않습니다.
+  Imager로 전체 이미지를 다시 기록했다면 Pi 5를 재부팅하세요.
+  로그인만 재시도하면 파티션을 다시 읽지 않습니다.
 - 파일 보존 확인에는 root 셸에서 `출력 한글 > ~/확인`을 실행하고 `시스템종료`한 뒤
   재부팅해 `읽기 ~/확인`을 사용합니다. 비정상 종료 후 읽기 전용으로 열렸다면
   호스트에서 마운트를 해제한 두 번째 파티션을 검사합니다.
 - [보드 bring-up·panic code·실기 검증 기록](../../64bit/board/pi5/README.md)은
-  당시 단계별 동작을 기록한 자료입니다. 현재 빌드·복사 절차는 이 문서를 따릅니다.
+  당시 단계별 동작을 기록한 자료입니다. 현재 빌드와 카드 기록 절차는 이 문서를 따릅니다.
 - 하드웨어 결과는 날짜, 소스 commit, 보드·주변기기 구성, pass/fail 항목을 함께 기록합니다.
 
 `config.txt`에서 `armstub=`을 지정하지 않으면 펌웨어 내장 stub을 사용합니다.
@@ -432,12 +393,12 @@ framebuffer_type 상위 비트로 BGR을 전달합니다.
 커밋, SD 카드의 파티션 구성, 주변기기와 정확한 오류 문구는 확인되지 않았습니다.
 부트 파일만 설치해도 같은 증상이 생길 수 있습니다. 실제 카드의 원인은 미확정입니다.
 
-| 항목 | 기존 로그인 실패 보고 | Imager 사용 후 보고 |
-| --- | --- | --- |
-| 부팅 | 성공 보고 | 펌웨어 단계에서 실패 |
-| 로그인 | 실패 보고 | 미진입 |
-| 화면·타이머·USB 키보드와 마우스 | 상세 미확인 | 커널 미진입 |
-| 셸·SD 저장·종료·재부팅 후 읽기 | 미확인 | 미진입 |
+| 항목 | 기존 로그인 실패 보고 | Imager 사용 후 보고 | 비교용 이미지 |
+| --- | --- | --- | --- |
+| 부팅 | 성공 | 펌웨어 단계에서 실패 | 성공 |
+| 로그인과 셸 | 로그인 실패 | 미진입 | 성공, `목록` 첫 출력 지연 |
+| 화면과 키보드 | 상세 미확인 | 커널 미진입 | 명령 입력과 출력 확인 |
+| 타이머·마우스·SD 저장·종료·재부팅 후 읽기 | 상세 미확인 | 미진입 | 항목별 미확인 |
 
 `7ad3585`에서 파티션 누락과 ext2 마운트 실패를 구분하는 콘솔 안내를,
 `d53f172`에서 전체 카드 이미지 빌드를 추가했습니다. `3989225` 기준 호스트에서
@@ -451,6 +412,15 @@ FAT의 19개 파일과 부트 파일 원본, 두 번째 파티션과 루트 이�
 `SD (01) order f4`와 `USB-MSD (04) order f`가 모두 보였습니다.
 기록한 파일명, SD 감지 상태, SD 시도 당시의 MBR 및 첫 오류는 미확인입니다.
 
+이후 사용자에게서 비교용 `img64/pi5-mkfs-nano-busybox.img`로 부팅과 로그인이
+성공하고 셸에서 명령을 실행했다는 보고를 받았습니다. 비교용 이미지의 SHA-256은
+`5621f9f4b199a7603bed042c1fe99aba2d54f0916ec65876c6d09ab327013eeb`입니다.
+`make aarch64-sd`에 같은 활성 FAT 파티션과 32개 예약 섹터의 FAT32 구성을
+적용했습니다. 어느 변경이 부팅 성공에 결정적이었는지는 분리 검증하지 못했습니다.
+
+비교용 이미지에는 이후의 ext2 캐시와 스케줄러 수정이 없습니다.
+새 커널을 시험할 때는 최신 전체 이미지를 [Imager로 별도 카드에 기록](#raspberry-pi-imager로-기록하기)하세요.
+
 새 커널의 스케줄링과 스크롤 변경을 확인하려면 로그인 직후 `목록 /bin`을 실행한 뒤
 같은 명령을 반복하세요. Enter부터 첫 출력과 프롬프트 복귀까지 걸리는 시간을
 각각 기록하고 [virt 측정 결과](aarch64-qemu.md#ls-응답-시간)와 Pi 5 측정값을 구분하세요.
@@ -462,13 +432,14 @@ ACT 점멸, `~ $` 표시와 `위치` 결과를 확인하세요. 마우스로 창
 
 ### 쓰기 시험용 빌드
 
-기본 부팅에서는 FAT32 쓰기 시험을 하지 않습니다. 폐기 가능한 SD 카드에서만
-아래 별도 빌드 경로의 부트 파일과 루트 이미지를 사용합니다.
+기본 부팅에서는 FAT32 쓰기 시험을 하지 않습니다. 시험 커널은 부팅 중 파일을
+만들거나 갱신하므로 **폐기 가능한 전용 카드**만 사용하세요. 일반 이미지와
+섞이지 않도록 빌드 경로와 이미지 경로를 모두 분리합니다.
 
 ```bash
-make aarch64 BOOT_TEST64=1 BUILD64_DIR=build64/boot-test
+make aarch64-sd BOOT_TEST64=1 BUILD64_DIR=build64/boot-test IMG64_DIR=img64/boot-test
 ```
 
-이 구성은 `build64/boot-test/aarch64-boot/`와 `build64/boot-test/aarch64/root-nano-busybox.ext2`를
-만듭니다. 시험 커널은 부팅 중 파일을 만들거나 갱신합니다. 일반 부팅으로 돌아가려면
-기본 빌드의 부트 파일을 다시 설치하세요.
+[Imager 기록 절차](#raspberry-pi-imager로-기록하기)에서
+`img64/boot-test/pi5-nano-busybox.img`를 선택합니다.
+시험을 마치면 전원을 끄고 일반 이미지를 기록한 카드로 교체하세요.

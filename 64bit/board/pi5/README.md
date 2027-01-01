@@ -5,20 +5,20 @@
 [공통 시스템 구조](../../../docs/architecture.md)와
 [프로젝트 소개](../../../README.md)에서 다른 문서로 이동할 수 있습니다.
 
-현재 `make aarch64`는 `build64/aarch64-boot/`와 `build64/aarch64/root-nano-busybox.ext2`를
-만듭니다. FAT32에는 부트 파일을 복사하고 두 번째 `0x83` 파티션에는 ext2 이미지를
-기록합니다. 창마다 ext2의 `/bin/init`이 로그인을 시작하며 F12로 창 모드를 전환합니다.
+`make aarch64-sd`로 빌드한 `img64/pi5-nano-busybox.img`를
+[Raspberry Pi Imager](../../../docs/platforms/raspberry-pi-5.md#sd-카드-준비와-부팅)로
+microSD 카드에 기록하고 검증합니다. 창마다 ext2의 `/bin/init`이 로그인을 시작하며
+F12로 창 모드를 전환합니다.
 [UNIX 전환 검증 기록](../../../docs/unix/b3.md#b-최종-회귀)은 AArch64 교차 빌드와
 이미지 검사를 다룹니다. 현재 UNIX 이미지의 Pi 5 실기 검증은 남아 있습니다.
 
 아래 내용은 M1~M8 bring-up 당시의 구현과 검증 결과를 보존한 기록입니다.
-단계별 출력과 과거의 수동 파일 복사·쓰기 시험 절차는 현재 기본 빌드와 다를 수 있습니다.
+단계별 출력과 당시의 파일 구성은 현재 기본 빌드와 다를 수 있습니다.
 현재 파괴적 부트 쓰기 시험은 `BOOT_TEST64=1` 빌드에서만 실행합니다.
 
 ## 과거 부트 파일과 초기 bring-up
 
-아직 전용 SD 카드 이미지를 만들지 않는다. FAT32 부트 파티션에 다음 파일을
-복사한다.
+전용 SD 카드 이미지 도입 전에는 단계별로 다음 파일을 FAT32 부트 파티션에 두었다.
 
 - `config.txt`: 이 디렉터리의 파일
 - `kernel_2712.img`: `make aarch64`가 만든
@@ -1237,9 +1237,7 @@ EL0 전용 identity mapping에, 커널은 기존 TTBR1 high-half mapping에 둔�
 syscall ABI는 번호를 `x8`, 인수를 `x0`–`x5`, 반환값을 `x0`에 두고 `svc #0`을
 사용한다. 첫 검증은 `SYS_WRITE`와 `SYS_EXIT`만 사용하는 `hello.elf`다.
 
-`make aarch64` 뒤 `build64/aarch64-app/hello.elf`를 FAT32 부트 파티션에
-`HELLO.ELF`라는 이름으로 복사한다. 새 kernel image로 부팅해 영어 입력 모드에서
-다음을 실행한다.
+당시 영어 입력 모드에서 사용한 실행 명령은 다음과 같다.
 
 ```text
 run HELLO.ELF
@@ -1288,9 +1286,7 @@ M7l은 M7k의 기본 앱 실행 경로를 `SYS_OPEN`, `SYS_READ`, `SYS_CLOSE`까
 공용 `cat` 앱을 AArch64 ELF로 함께 빌드하며, 인수 전달과 앱 스택의 읽기 버퍼도
 EL0 mapping 및 syscall 사용자 범위 검사를 통과해야 한다.
 
-`make aarch64` 뒤 `build64/aarch64-app/cat.elf`를 FAT32 부트 파티션에
-`CAT.ELF`라는 이름으로 복사한다. 같은 파티션에 읽을 파일이 있는지 `ls`로 확인한
-뒤 다음과 같이 실행한다.
+당시 `ls`로 파일을 확인한 뒤 다음 명령으로 내용을 읽었다.
 
 ```text
 run CAT.ELF README.TXT
@@ -1309,9 +1305,6 @@ M7m은 공용 `ktest` 앱을 AArch64 ELF로 빌드해 `SYS_TTY` 전체 경로를
 앱은 raw mode로 전환한 뒤 화면 크기 조회, 셀 지우기, 커서 이동, 전경·배경색 변경,
 키/PREEDIT 이벤트 대기 및 dirty 영역 flush를 사용한다. 특히 `tty_clear()`는 x0부터
 x4까지 사용하는 5인자 syscall이므로 AArch64 SVC 인수 전달도 함께 확인한다.
-
-`build64/aarch64-app/ktest.elf`를 FAT32 부트 파티션에 `KTEST.ELF`로 복사한 뒤
-다음을 실행한다.
 
 ```text
 run KTEST.ELF
@@ -1349,9 +1342,6 @@ heap mapping과 `SYS_ALLOC`으로 4 KiB chunk를 받고, 앱 내부 free-list가
 메모리를 재사용하는지 검사한다. 기본 할당, 4 MiB churn, 인접 블록 병합, 큰 블록
 분할 및 교차 할당 뒤 데이터 보존을 순서대로 수행한다.
 
-`build64/aarch64-app/mtest.elf`를 FAT32 부트 파티션에 `MTEST.ELF`로 복사하고
-직접 실행한다.
-
 ```text
 mtest
 ```
@@ -1374,9 +1364,6 @@ M7o는 공용 `wtest`를 AArch64 ELF로 빌드해 앱 syscall을 통한 FAT32 �
 사용하며 작은 파일과 1,500바이트 다중 클러스터 파일을 생성하고 즉시 다시 읽어
 내용을 비교한다. `fd64_write()`가 데이터, FAT, 디렉터리 순으로 `fd64_sync()`까지
 수행하므로 재부팅 뒤에도 파일이 남아야 한다.
-
-`build64/aarch64-app/wtest.elf`를 FAT32 부트 파티션에 `WTEST.ELF`로 복사하고
-다음처럼 실행한다.
 
 ```text
 wtest
@@ -1408,8 +1395,7 @@ EL0 heap allocator, raw TTY 화면, 이동 키, 한글 CHAR/PREEDIT, 파일 trun
 종료 시 console 복구까지 지금까지 연결한 M7 기능을 실제 응용 프로그램에서 함께
 검증한다.
 
-`build64/aarch64-app/나노.elf`를 FAT32 부트 파티션에 `나노.ELF`로 복사하고,
-보존해도 되는 시험 파일을 연다.
+시험 파일을 여는 명령은 다음과 같다.
 
 ```text
 나노 NANO64.TXT

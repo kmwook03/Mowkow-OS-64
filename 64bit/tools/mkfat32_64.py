@@ -22,8 +22,9 @@ sectors, 1 sector per cluster):
     LBA 3026         data area, cluster 2 = root directory
 
 Stage 2 and the kernel sit in the reserved region, so growing the kernel never
-shifts cluster numbering. For Pi 5 and virt, the builder leaves those sectors and MBR
-code empty and copies an existing AArch64 root partition byte for byte.
+shifts cluster numbering. Virt leaves those sectors and MBR code empty.
+Pi 5 instead uses a firmware boot volume formatted with mkfs.fat. Both
+AArch64 targets copy an existing root partition byte for byte.
 """
 import errno
 import os
@@ -472,7 +473,7 @@ def mtools_image(image: str | Path) -> str:
 
 
 def mbr_sector(code: bytes, *, active: bool = True) -> bytes:
-    """MBR code with a FAT32 partition, active only for BIOS boot.
+    """MBR code with a FAT32 partition, optionally marked active.
 
     The kernel takes a FAT boot sector at LBA 0 for a superfloppy, so the MBR
     must not carry a FAT type string where a BPB would.
@@ -618,11 +619,7 @@ def data_bpb() -> bytes:
     return bytes(sector)
 
 
-def build_virt(output: Path, partition: Path, font: Path, specs: list[str]) -> None:
-    build_aarch64(output, partition, [f"H04.FNT={font}", *specs])
-
-
-def build_aarch64(output: Path, partition: Path, specs: list[str]) -> None:
+def aarch64_root(output: Path, partition: Path, specs: list[str]) -> bytes:
     inputs = [partition, *(Path(spec.partition("=")[2]) for spec in specs)]
     if output.exists() and any(output.samefile(path) for path in inputs):
         raise ValueError("디스크 출력 경로가 입력 파일과 같습니다")
@@ -631,8 +628,56 @@ def build_aarch64(output: Path, partition: Path, specs: list[str]) -> None:
     root = partition.read_bytes()
     if len(root) != EXT2_SECTORS * SECTOR_SIZE or root[1080:1082] != b"\x53\xef":
         raise ValueError("잘못된 ext2 파티션입니다")
+    return root
+
+
+def build_virt(output: Path, partition: Path, font: Path, specs: list[str]) -> None:
+    specs = [f"H04.FNT={font}", *specs]
+    root = aarch64_root(output, partition, specs)
     mbr = mbr_sector(bytes(510) + b"\x55\xaa", active=False)
     assemble(output, mbr, data_bpb(), b"", b"", read_specs(specs), ext2=root)
+
+
+def build_aarch64(output: Path, partition: Path, specs: list[str]) -> None:
+    """Reproduce the Pi 5 card layout without touching a live block device."""
+    root = aarch64_root(output, partition, specs)
+    files = read_specs(specs)
+    validate_files(files + [(name, b"") for name in MOUNT_DIRECTORIES])
+    layout = (f"label: dos\nlabel-id: 0x50493501\nunit: sectors\n\n"
+              f"start={PARTITION_LBA}, size={TOTAL_SECTORS}, "
+              f"type={MBR_PARTITION_TYPE:x}, bootable\n"
+              f"start={EXT2_PARTITION_LBA}, size={EXT2_SECTORS}, "
+              f"type={EXT2_PARTITION_TYPE:x}\n")
+
+    def run(*args: str | Path, data: bytes | None = None) -> bytes:
+        return subprocess.run(args, input=data, check=True, stdout=subprocess.PIPE,
+                              timeout=30).stdout
+
+    with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
+        folder = Path(temporary).resolve()
+        disk, fat, boot = folder / "disk", folder / "boot.fat", folder / "files"
+        boot.mkdir()
+        with disk.open("xb") as stream:
+            stream.truncate(DISK_SECTORS * SECTOR_SIZE)
+        run("sfdisk", "--no-reread", "--no-tell-kernel", disk, data=layout.encode())
+        run("sfdisk", "--verify", disk)
+        run("mkfs.fat", "--invariant", "-F", "32", "-R", "32", "-h", str(PARTITION_LBA),
+            "-n", "BOOTFS", "-C", fat, str(TOTAL_SECTORS * SECTOR_SIZE // 1024))
+        for name, content in files:
+            (boot / name).write_bytes(content)
+        run("mcopy", "-i", fat, *(boot / name for name, _ in files), "::")
+        run("mmd", "-i", fat, *("::" + name for name in MOUNT_DIRECTORIES))
+        run("fsck.fat", "-n", fat)
+        for name, content in files:
+            if run("mtype", "-i", fat, "::" + name) != content:
+                raise ValueError(f"부트 파일 검증 실패: {name}")
+        if fat.stat().st_size != TOTAL_SECTORS * SECTOR_SIZE:
+            raise ValueError("부트 파티션 크기가 디스크 배치와 맞지 않습니다")
+        with disk.open("rb") as stream:
+            image = bytearray(stream.read(PARTITION_LBA * SECTOR_SIZE))
+        image.extend(fat.read_bytes())
+        image.extend(root)
+    publish_image(output, image)
 
 
 def assemble(image_path: Path, mbr: bytes, boot: bytes, loader: bytes, kernel: bytes,

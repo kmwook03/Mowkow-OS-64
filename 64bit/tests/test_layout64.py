@@ -5,6 +5,7 @@ import errno
 import importlib.util
 import io
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -258,6 +259,39 @@ class Fat32LayoutTest(unittest.TestCase):
             with self.subTest(code=code[:90]), self.assertRaises(SystemExit):
                 BUILDER.mbr_sector(code)
         self.assertEqual(BUILDER.mtools_image("disk.img"), "disk.img@@1048576")
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in
+                             ("sfdisk", "mkfs.fat", "fsck.fat", "mcopy", "mmd", "mtype")),
+                         "needs Pi SD tools")
+    def test_pi_boot_volume_and_matching_root(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            disk, source = base / "pi.img", base / "root.ext2"
+            kernel = base / "payload"
+            kernel.write_bytes(b"test kernel")
+            root = BUILDER.ext2_partition(None)
+            source.write_bytes(root)
+            specs = [f"config.txt={ROOT}/64bit/board/pi5/config.txt",
+                     f"kernel_2712.img={kernel}", f"H04.FNT={ROOT}/common/font/H04.FNT"]
+            BUILDER.build_aarch64(disk, source, specs)
+            with disk.open("rb") as stream:
+                mbr = stream.read(512)
+                self.assertEqual(mbr[510:], b"\x55\xaa")
+                self.assertEqual(struct.unpack_from("<B3xB3xII", mbr, 446),
+                                 (128, 12, 2048, 131072))
+                self.assertEqual(struct.unpack_from("<B3xB3xII", mbr, 462),
+                                 (0, 131, 133120, 65536))
+                stream.seek(2048 * 512)
+                boot = stream.read(512)
+                self.assertEqual(boot[71:90], b"BOOTFS     FAT32   ")
+                self.assertEqual(struct.unpack_from("<H", boot, 14), (32,))
+                self.assertEqual(struct.unpack_from("<II", boot, 28), (2048, 131072))
+                stream.seek(133120 * 512)
+                self.assertEqual(stream.read(), root)
+            for spec in specs:
+                name, path = spec.split("=", 1)
+                actual = subprocess.check_output(["mtype", "-i", f"{disk}@@1048576", "::" + name])
+                self.assertEqual(actual, Path(path).read_bytes())
 
     def test_virt_disk_preserves_ext2_and_omits_bios_stages(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
