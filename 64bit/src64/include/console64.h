@@ -23,6 +23,8 @@ void console64_attach_sheet(struct CONSOLE64 *con, struct SHEET64 *sht,
 void console64_init(const struct BOOTINFO64 *boot_info);
 void console64_init_on_sheet(const struct BOOTINFO64 *boot_info,
 	struct SHEET64 *sheet);
+/* Boot task only. Attach the primary GUI sheet and decorate before notices. */
+int console64_init_window64(const struct BOOTINFO64 *boot_info, struct SHEET64 *sheet);
 void console64_puts(const char *s);
 /* Task context; snapshot the destination console's mode before any output. */
 void console64_message_con(struct CONSOLE64 *con, enum MESSAGE_ID64 id);

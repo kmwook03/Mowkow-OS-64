@@ -2,6 +2,9 @@
 #include "console_internal64.h"
 #include <asmfunc64.h>
 #include <arch/platform64.h>
+#ifdef __aarch64__
+#include <arch/arch64.h>
+#endif
 #include <sheet64.h>
 #include <mtask64.h>
 #include <syscall64.h>
@@ -81,7 +84,7 @@ static void console_flush_dirty64(struct CONSOLE64 *con)
 void console_serial64(char c)
 {
 #ifdef __aarch64__
-	(void) c;
+	arch64_console_putc(c);
 #else
 	if (c == '\n') {
 		console_serial64('\r');

@@ -589,6 +589,27 @@ static void status_indicator64(void)
 	puts("GUI input mode: golden glyphs, cooked/raw, owners, footer/mouse/F11: PASS");
 }
 
+static void windowed_boot64(void)
+{
+	struct BOOTINFO64 info = info64();
+	struct SHEET64 *sheet = gui64_init(&info);
+	struct CONSOLE64 *con = console64_active();
+
+	assert(sheet && console64_init_window64(&info, NULL) == -22);
+	fail_alloc64 = alloc_calls64 + 1;
+	assert(console64_init_window64(&info, sheet) == -12);
+	assert(!con->task && gui_context64.mode == GUI64_MODE_FULL);
+	assert(con->slot_state == CONSOLE64_FREE && !gui64_focused_console());
+	no_failures64();
+	assert(console64_init_window64(&info, sheet) == 0);
+	assert(gui64_focused_console() == con && con->sheet == sheet);
+	assert(con->width == 160 && con->height == 100 && con->cursor_y > 0);
+	assert(gui_context64.wins[0].decorated && !con->task);
+	assert(console64_start_task(con) == 0);
+	verify64();
+	cleanup64();
+}
+
 static void small_status64(void)
 {
 	struct BOOTINFO64 info = info64();
@@ -889,6 +910,7 @@ int main(void)
 	status_indicator64();
 	close_input64();
 	focus_close64();
+	windowed_boot64();
 	small_status64();
 	command_close64();
 	return 0;

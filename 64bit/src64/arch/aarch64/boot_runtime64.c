@@ -53,13 +53,19 @@ static int init_gui64(const struct BOOTINFO64 *bootinfo)
 	return aarch64_boot_smoke_gui64(bootinfo, console_sheet);
 }
 
-static int init_console64(const struct BOOTINFO64 *bootinfo)
+static int init_console64(const struct BOOTINFO64 *bootinfo, int windowed)
 {
 	if (boot_console_sheet64 == NULL) {
 		return -1;
 	}
 	console64_set_hangul_font(disk_hangul_font);
-	console64_init_on_sheet(bootinfo, boot_console_sheet64);
+	if (windowed) {
+		int error = console64_init_window64(bootinfo, boot_console_sheet64);
+
+		if (error) { return error; }
+	} else {
+		console64_init_on_sheet(bootinfo, boot_console_sheet64);
+	}
 	if (console64_start_task(console64_active()) != 0) {
 		return -2;
 	}
@@ -182,7 +188,7 @@ int aarch64_boot_mount64(int require_unix, const uint8_t **font)
 	return 0;
 }
 
-void aarch64_boot_console64(const struct BOOTINFO64 *bootinfo)
+void aarch64_boot_console64(const struct BOOTINFO64 *bootinfo, int windowed)
 {
 	int status;
 
@@ -215,7 +221,7 @@ void aarch64_boot_console64(const struct BOOTINFO64 *bootinfo)
 		arch64_panic_blink(35);
 	}
 	arch64_timer_set_debug_output(0);
-	status = init_console64(bootinfo);
+	status = init_console64(bootinfo, windowed);
 	if (status != 0) {
 		arch64_dbg_puts("M7f/j: console64 init failed, status=");
 		aarch64_boot_log_hex64((uint32_t) status);

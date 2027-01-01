@@ -323,8 +323,14 @@ static int unix_metadata64(const uint8_t *bytes, size_t file_size, struct PROCES
 			tls->p_vaddr < load->p_vaddr || tls->p_offset < load->p_offset) { continue; }
 		uint64_t offset = tls->p_vaddr - load->p_vaddr;
 
-		if (offset != tls->p_offset - load->p_offset || offset > load->p_filesz ||
-			tls->p_filesz > load->p_filesz - offset) { continue; }
+		/* With only .tbss the linker may align the TLS start past the
+		 * last file byte. Only initialized bytes require file backing.
+		 */
+		if (offset != tls->p_offset - load->p_offset || offset > load->p_memsz) {
+			continue;
+		}
+		if (tls->p_filesz && (offset > load->p_filesz ||
+			tls->p_filesz > load->p_filesz - offset)) { continue; }
 		image->tls_address = tls->p_vaddr;
 		image->tls_filesz = tls->p_filesz;
 		image->tls_memsz = tls->p_memsz;

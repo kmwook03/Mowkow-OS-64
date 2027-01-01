@@ -138,6 +138,12 @@ size_t fd64_read(struct FDHANDLE64 *file, void *data, size_t bytes)
 void window64_set_hangul_font(const uint8_t *font) { assert(font != NULL); }
 void console64_set_hangul_font(const uint8_t *font) { assert(font != NULL); }
 struct CONSOLE64 *console64_active(void) { return console64_token(); }
+int console64_init_window64(const struct BOOTINFO64 *info, struct SHEET64 *sheet)
+{
+	(void) info; (void) sheet;
+	assert(0 && "Pi starts fullscreen");
+	return -22;
+}
 void console64_init_on_sheet(const struct BOOTINFO64 *info, struct SHEET64 *sheet)
 {
 	assert(info->bpp == 32 && sheet == &sheet64);

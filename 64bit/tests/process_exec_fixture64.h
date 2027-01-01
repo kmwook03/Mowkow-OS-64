@@ -81,7 +81,7 @@ static void exec_transaction64(void)
 	free_persistent64 = 0; alloc_fail64 = free_fail64 = -1;
 	assert(process64_release_image(&owner->images[1]) == 0);
 	assert(user_backing_free64(&owner->exec_storage) == 0 && live_pages64 == baseline);
-	for (unsigned int defect = 0; defect < 10; defect++) {
+	for (unsigned int defect = 0; defect < 12; defect++) {
 		struct ELF64_PHDR *segments = (void *) (elf_bytes64 + 64);
 
 		unix_fixture64();
@@ -96,6 +96,11 @@ static void exec_transaction64(void)
 		case 7: segments[6].p_type = 3; break;
 		case 8: segments[1].p_flags = 7; break;
 		case 9: elf_bytes64[0] = 0; break;
+		case 10: segments[2].p_filesz = 0xf8; break;
+		case 11:
+			segments[2].p_filesz = segments[2].p_memsz = 0xf8;
+			segments[4].p_filesz = 0;
+			break;
 		}
 		assert(exec_fixture64(owner) == -8 && owner->memory == old);
 		assert(live_pages64 == baseline);
@@ -214,6 +219,15 @@ static void exec_transaction64(void)
 	assert(copy_string_from_user64(text, sizeof(text), (void *) stack[35]) == 7);
 	assert(strcmp(text, "fixture") == 0);
 	assert(stack[30] == 25 && copy_from_user64(text, (void *) stack[31], 16) == 0);
+	/* AArch64 ash has no .tdata and eight bytes of padding before .tbss. */
+	struct ELF64_PHDR *segments = (void *) (elf_bytes64 + 64);
+
+	unix_fixture64();
+	segments[2].p_filesz = 0xf8;
+	segments[4].p_filesz = 0;
+	assert(exec_fixture64(owner) == 0);
+	assert(owner->memory->tls_address == 0x402100 && owner->memory->tls_filesz == 0);
+	assert(owner->memory->tls_memsz == 32 && owner->memory->tls_align == 16);
 	/* Repeat with both banks alternating; no PID/slot/entry-stack churn. */
 	baseline = live_pages64;
 	for (unsigned int i = 0; i < 8; i++) {

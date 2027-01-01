@@ -234,6 +234,12 @@ void arch64_fb_set_hangul_font(const uint8_t *font)
 	}
 }
 
+/* Pi debug text shares the display with the GUI. Do not draw over it. */
+void arch64_console_putc(char c)
+{
+	(void) c;
+}
+
 void arch64_dbg_puts(const char *s)
 {
 	if (framebuffer_ready == 0 || s == NULL ||

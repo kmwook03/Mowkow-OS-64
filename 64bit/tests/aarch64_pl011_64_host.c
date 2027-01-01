@@ -9,7 +9,7 @@ uintptr_t test_pc64;
 static uint64_t ticks64, frequency64 = 10;
 static unsigned int busy64, reads64, writes64;
 static uintptr_t expected64 = 0x09000000;
-static char output64[8];
+static char output64[13];
 
 uint64_t arch64_irq_save(void) { return 0; }
 void arch64_irq_restore(uint64_t state) { assert(state == 0); }
@@ -41,22 +41,25 @@ int main(void)
 	expected64 = 0xffffff8009000000ULL;
 	arch64_dbg_puts(" high");
 	assert(writes64 == 8 && memcmp(output64, "EL1 high", 8) == 0);
+	for (const char *s = "한\n"; *s; s++) { arch64_console_putc(*s); }
+	assert(writes64 == 13 && !memcmp(output64 + 8, "한\r\n", 5));
 	assert(!aarch64_poll_snapshot64(&record, 1, NULL));
 
 	ticks64 = UINT64_MAX - 4;
 	busy64 = 100;
 	arch64_dbg_puts("timeout");
-	assert(ticks64 == 5 && reads64 == 21 && writes64 == 8);
+	assert(ticks64 == 5 && reads64 == 26 && writes64 == 13);
 	assert(aarch64_poll_snapshot64(&record, 1, NULL) == 1);
 	assert(record.error == -110 && record.value == 0x20);
 	assert(record.address == expected64 + 0x18 && !strcmp(record.device, "pl011"));
 	assert(!strcmp(record.stage, "tx") && !strcmp(record.register_name, "UARTFR"));
 	arch64_dbg_puts("disabled");
-	assert(reads64 == 21);
+	arch64_console_putc('x');
+	assert(reads64 == 26);
 
 	failed64 = 0;
 	frequency64 = 0;
 	arch64_dbg_puts("no counter");
-	assert(failed64 && ticks64 == 5 && reads64 == 22);
+	assert(failed64 && ticks64 == 5 && reads64 == 27);
 	return 0;
 }

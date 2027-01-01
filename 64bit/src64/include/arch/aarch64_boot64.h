@@ -15,7 +15,7 @@ void aarch64_boot_scheduler64(void);
 int aarch64_block_probe64(const struct BLOCK64_OPS **out);
 /* Strict boots require ext2, /boot, /tmp and /dev. Pi cards may fall back to FAT. */
 int aarch64_boot_mount64(int require_unix, const uint8_t **font);
-void aarch64_boot_console64(const struct BOOTINFO64 *bootinfo);
+void aarch64_boot_console64(const struct BOOTINFO64 *bootinfo, int windowed);
 /* Task-context input poller only, after console startup. */
 void aarch64_dispatch_key64(uint16_t key);
 

@@ -14,6 +14,8 @@ from pathlib import Path
 HIGH = 0xffffff8000000000
 LOAD = 0x40080000
 TIMEOUT = 10
+PROMPT = "~ $ "
+LOGIN_FAILED = "로그인 시작 실패. 키를 눌러 다시 시도하세요."
 MMU_OK = "virt: RAM and MMIO high, low aliases absent, EL0 denied"
 
 
@@ -70,10 +72,14 @@ def check_scheduler(lines: list[str]) -> None:
         raise RuntimeError("FP/SIMD context test did not complete")
 
 
-def check_cpu(qmp: bytes, image: Path, memory: int) -> None:
+def check_cpu(qmp: bytes, image: Path, memory: int, shell: bool) -> None:
     replies = [json.loads(line) for line in qmp.splitlines()]
     registers = next((item.get("return", "") for item in replies if item.get("id") == 1), "")
     match = re.search(r"PC=([0-9a-fA-F]+)", registers)
+    # A live shell can return from write before QMP samples the CPU.
+    if shell and match and "EL0t" in registers and 0x400000 <= int(match[1], 16) < 0x800000:
+        print(f"EL0t user pc={int(match[1], 16):#018x}")
+        return
     if not match or "EL1h" not in registers:
         raise RuntimeError(f"expected EL1h registers, got {replies!r}")
     pc = int(match[1], 16)
@@ -91,7 +97,7 @@ def check_cpu(qmp: bytes, image: Path, memory: int) -> None:
 
 
 def boot(qemu: str, image: Path, memory: int, serial: Path,
-         drive: tuple[str, ...] = ()) -> list[str]:
+         drive: tuple[str, ...] = (), *, screen: Path | None = None) -> list[str]:
     command = [
         qemu, "-accel", "tcg", "-cpu", "cortex-a76", "-smp", "1", "-m", f"{memory}M",
         "-machine", "virt-8.2,gic-version=2,secure=off,virtualization=off",
@@ -101,34 +107,49 @@ def boot(qemu: str, image: Path, memory: int, serial: Path,
         "-device", "virtio-keyboard-device", "-device", "virtio-mouse-device",
     ]
     print(shlex.join(command), flush=True)
-    markers = (b"virt: rejected ", b"virt: /bin/init ELF64 AArch64 OK", b"virt: panic ")
-    commands = (
-        b'{"execute":"qmp_capabilities"}\n'
-        b'{"execute":"human-monitor-command","arguments":{"command-line":"info registers"},'
-        b'"id":1}\n{"execute":"quit"}\n'
-    )
+    markers = (b"virt: rejected ", b"virt: panic ", LOGIN_FAILED.encode())
+    commands = [{"execute": "qmp_capabilities"},
+                {"execute": "human-monitor-command", "id": 1,
+                 "arguments": {"command-line": "info registers"}}]
+    if screen:
+        commands.append({"execute": "screendump", "id": 2,
+                         "arguments": {"filename": str(screen)}})
+    commands.append({"execute": "quit"})
+    requests = b"".join(json.dumps(command).encode() + b"\n" for command in commands)
+    # QEMU opens its chardev after Popen returns. Never match the prompt
+    # from a previous boot while waiting for that truncation.
+    serial.write_bytes(b"")
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guest:
         try:
             deadline = time.monotonic() + TIMEOUT
             while guest.poll() is None:
-                log = serial.read_bytes() if serial.exists() else b""
-                if log.endswith(b"\n") and any(marker in log for marker in markers):
+                log = serial.read_bytes()
+                if log.endswith(PROMPT.encode()) or (
+                        log.endswith(b"\n") and any(marker in log for marker in markers)):
                     break
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"PL011 timeout after {TIMEOUT}s: {log!r}")
                 time.sleep(0.02)
             else:
                 raise RuntimeError(f"QEMU exited early ({guest.returncode})")
-            qmp, _ = guest.communicate(commands, timeout=TIMEOUT)
+            if screen:
+                # Observe the idle terminal for a second. This also lets the
+                # compositor finish tiles queued after the last serial byte.
+                time.sleep(1)
+                if guest.poll() is not None or serial.read_bytes() != log:
+                    raise RuntimeError(f"unstable login: {serial.read_bytes()!r}")
+            qmp, _ = guest.communicate(requests, timeout=TIMEOUT)
         finally:
             if guest.poll() is None:
                 guest.kill()
-    output = serial.read_text(encoding="ascii")
-    print(output, end="")
+    output = serial.read_text(encoding="utf-8")
+    print(output.rstrip())
     if guest.returncode:
         raise RuntimeError(f"QEMU exited with {guest.returncode}")
+    if screen and {"id": 2, "return": {}} not in map(json.loads, qmp.splitlines()):
+        raise RuntimeError(f"QMP screendump failed: {qmp!r}")
     check_serial(output, memory)
-    check_cpu(qmp, image, memory)
+    check_cpu(qmp, image, memory, output.endswith(PROMPT))
     storage = output.splitlines()[12:]
     if memory == 1024 and not drive and storage != ["virt: rejected virtio-blk unavailable"]:
         raise RuntimeError("diskless boot must reject missing storage")

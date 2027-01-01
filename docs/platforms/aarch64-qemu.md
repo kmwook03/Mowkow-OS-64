@@ -5,8 +5,11 @@
 태스크를 교대하고 FP/SIMD 문맥 보존을 검사한 뒤 디스크 누락을 보고해야 합니다.
 
 `make test-a64-qemu-storage`는 VirtIO 블록 장치로 UNIX 디스크를 연결합니다.
-커널은 한글 글꼴과 `/bin/init`을 읽고 ELF 기계 종류를 확인한 뒤 대기합니다.
-GUI, 로그인, 사용자 프로그램 실행과 게스트 종료는 아직 지원하지 않습니다.
+정상 디스크에서는 네 파일시스템을 마운트하고 한글 글꼴을 읽은 뒤 UNIX 셸을 시작합니다.
+
+`make test-a64-qemu-login`은 같은 GUI 경로에서 셸과 로그인 실패 화면을 검사합니다.
+그래픽 창을 열지 않고도 QMP로 ramfb 화면을 캡처합니다. 아직 키보드나 마우스로
+조작할 수 없으며, 모든 자동 검사는 호스트에서 QEMU를 종료합니다.
 
 ## 실행
 
@@ -27,6 +30,8 @@ make test-a64-qemu-boot
 git submodule update --init --recursive
 make test-a64-qemu-storage
 make test-a64-qemu-storage UNIX64_NANO=0 UNIX64_BUSYBOX=0
+make test-a64-qemu-login
+make test-a64-qemu-login UNIX64_NANO=0 UNIX64_BUSYBOX=0
 ```
 
 `make aarch64-qemu`는 QEMU 실행 없이 커널과 디스크를 만듭니다. Pi 5 부트
@@ -48,10 +53,57 @@ make test-a64-qemu-storage UNIX64_NANO=0 UNIX64_BUSYBOX=0
 [검사 도구](../../64bit/tools/aarch64_boot64.py)는 QEMU 버전과 실제 실행 인자를
 출력합니다. TCG에서 Cortex-A76 한 코어와 GICv2를 사용하고 ramfb, VirtIO
 키보드와 마우스를 연결합니다. 각 부팅에서 PL011 출력을 최대 10초 기다립니다.
-QMP로 EL1h의 PC를 읽어 정상 부팅에서는 상위 커널 주소를, 지원하지 않는 RAM
-구성에서는 물리 주소의 WFI 명령을 확인합니다. 검사 후 호스트가 QEMU를 종료합니다.
+QMP로 PC를 읽어 EL1h의 상위 커널 주소를 확인합니다. 셸 실행 후에는 EL0t의
+사용자 이미지 주소도 허용합니다. 지원하지 않는 RAM 구성에서는 물리 주소의
+WFI 명령을 확인합니다.
 
 ## 실행 기록
+
+### Q4 화면과 첫 UNIX 셸
+
+2026-12-31, `1db6623`, QEMU 8.2.2의 virt-8.2에서 확인했습니다.
+[로그인 검사](../../64bit/tools/aarch64_login64.py)는 매번 원본 디스크를 복사합니다.
+기본 이미지의 BusyBox ash와 nano·BusyBox를 뺀 이미지의 자체 셸에서 다음과 같은
+직렬 출력을 확인했습니다.
+
+```text
+virt: virtio-blk ready
+virt: ext2 / FAT32 /boot tmpfs /tmp devfs /dev OK
+virt: /boot/H04.FNT OK
+virt: ramfb ready
+머꼬 OS AArch64 콘솔
+한글 입력이 기본입니다. Shift+Space로 영어 입력으로 전환합니다.
+~ $
+```
+
+![기본 이미지에서 자동 로그인한 터미널](aarch64-qemu-login.png)
+
+- [fw_cfg](https://www.qemu.org/docs/master/specs/fw_cfg.html)의
+  [etc/ramfb](https://github.com/qemu/qemu/blob/v8.2.2/hw/display/ramfb.c)에
+  XRGB8888, 1024×768, 행당 4096바이트를 설정했습니다. 물리 주소 범위는
+  `[0x60000000, 0x60300000)`입니다. `-device ramfb`가 없으면 커널이
+  `virt: rejected fw_cfg etc/ramfb`를 출력하고 멈춥니다.
+- QMP의 `screendump`에서 바탕화면, 제목 표시줄, 창 테두리와 본문 색을 검사합니다.
+  제목의 ‘터’, 첫 줄의 ‘머’와 세 번째 줄의 프롬프트를 픽셀 단위로 대조합니다.
+  직렬 포트에서는 안내 두 줄 다음에 공백까지 포함한 `~ $ `가 와야 합니다.
+- 별도 부팅에서 `-d in_asm -dfilter 0x400000..0x7fffff -D /tmp/virt.trace`로
+  사용자 이미지 구간을 추적했습니다. 기본 디스크의 `/bin/init`과 `/bin/login`은
+  모두 `0x401000`에서 시작합니다. 각 ELF 진입부의 첫 24바이트를 대조해 두 프로그램과
+  이어지는 `/bin/sh`(`0x40c000`)의 실행 순서를 확인했습니다.
+
+다른 복사본에서는 `debugfs`로 `/bin/init`만 지우고 `e2fsck -fn`을 통과한 뒤 부팅합니다.
+직렬 출력에는 ‘로그인 시작 실패. 키를 눌러 다시 시도하세요.’가 한 번만 나타났습니다.
+1초간 추가 출력이 없었고 화면에는 프롬프트 자리에 실패 안내가 표시됐습니다.
+별도 명령 추적에서도 사용자 이미지 구간의 실행 기록이 없었습니다.
+`ca46306`에서 두 부팅에 같은 로그 경로를 쓰고, QEMU를 시작하기 전에 이전 출력을
+지우도록 했습니다. 두 구성에서 모두 다시 통과했습니다.
+
+![init이 빠진 디스크에서 재시도를 기다리는 터미널](aarch64-qemu-missing-init.png)
+
+기존 외부 mlibc sysroot를 지정했다면 AArch64용 라이브러리를 다시 빌드하세요.
+`sys_tcb_set() failed`가 보이면 [mlibc 준비 절차](../../64bit/unix64/mlibc/README.md)에
+따라 초기 TCB 정렬 패치와 스레드 포인터 변환이 적용됐는지 확인하세요.
+기본 캐시는 소스가 바뀌면 자동으로 갱신됩니다.
 
 ### Q3 VirtIO 블록 장치와 UNIX 디스크
 

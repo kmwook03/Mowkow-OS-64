@@ -83,6 +83,8 @@ int arch64_enter_user(uintptr_t entry, uintptr_t stack, uint64_t argc,
 	uintptr_t argv, uintptr_t *saved_kernel_sp);
 void arch64_leave_user(uintptr_t kernel_sp, int status);
 
+/* Console text only, task context. Never feed this back into the framebuffer. */
+void arch64_console_putc(char c);
 void arch64_dbg_puts(const char *s);
 void arch64_panic_blink(int code);
 void arch64_enter_high(void) __attribute__((noreturn));

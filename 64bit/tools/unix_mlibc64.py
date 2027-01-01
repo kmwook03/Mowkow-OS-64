@@ -68,7 +68,7 @@ def build(archives: Path, work: Path, architecture: str, jobs: int, sdk: Path) -
                   "0007-shared-memory.patch",
                   "0008-users.patch", "0009-stream-list.patch",
                   "0010-accounts.patch", "0011-sockets.patch", "0012-directories.patch",
-                  "0013-korean-diagnostics.patch"):
+                  "0013-korean-diagnostics.patch", "0014-aarch64-early-tcb.patch"):
         run(["patch", "--batch", "--fuzz=0", "-p1", "-d", str(source), "-i",
              str(PORT / patch)], work, env)
     output = work / "build"

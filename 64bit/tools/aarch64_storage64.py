@@ -10,13 +10,14 @@ import tempfile
 from pathlib import Path
 
 import mkfat32_64 as layout
-from aarch64_boot64 import boot
+from aarch64_boot64 import PROMPT, boot
 
 EXT2 = layout.EXT2_PARTITION_LBA * layout.SECTOR_SIZE
 READY = "virt: virtio-blk ready"
 MOUNTS = "virt: ext2 / FAT32 /boot tmpfs /tmp devfs /dev OK"
 FONT = "virt: /boot/H04.FNT OK"
-INIT = "virt: /bin/init ELF64 AArch64 OK"
+CONSOLE = ["virt: ramfb ready", "머꼬 OS AArch64 콘솔",
+           "한글 입력이 기본입니다. Shift+Space로 영어 입력으로 전환합니다."]
 REJECTED = "virt: rejected UNIX mounts or font"
 
 
@@ -55,7 +56,7 @@ def check_guest(qemu: str, image: Path, disk: Path, folder: Path, destructive: b
     copy = folder / "guest.img"
     shutil.copyfile(disk, copy)
     lines = boot(qemu, image, 1024, folder / "disk.log", drive(copy))
-    expected = [READY, MOUNTS, FONT, INIT]
+    expected = [READY, MOUNTS, FONT, *CONSOLE, PROMPT]
     if destructive:
         expected.insert(1, "destructive boot tests=enabled")
         payload = subprocess.run(["mtype", "-i", layout.mtools_image(copy), "::M4TEST.TXT"],
@@ -79,7 +80,7 @@ def check_guest(qemu: str, image: Path, disk: Path, folder: Path, destructive: b
         shutil.copyfile(disk, copy)
         lines = boot(qemu, image, 1024, folder / f"{fault}.log", drive(copy, fault))
         diagnostic = f"[poll] virtio-blk {fault} request status@"
-        if (not any(line.startswith(diagnostic) for line in lines) or INIT in lines or
+        if (not any(line.startswith(diagnostic) for line in lines) or PROMPT in lines or
                 lines[-1] not in (REJECTED, "virt: rejected virtio-blk I/O")):
             raise AssertionError(f"unexpected {fault} failure: {lines!r}")
     print("QEMU virt mounts, missing disk, FAT-only and read/write/flush errors: PASS")
