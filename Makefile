@@ -21,6 +21,7 @@ include 64bit/mk/x86_64.mk
 include 64bit/mk/aarch64.mk
 include 64bit/mk/nano64.mk
 include 64bit/mk/unix64.mk
+include 64bit/mk/aarch64_tests.mk
 
 # 32비트 이미지가 기본. include 순서와 상관없이 이것이 기본 목표가 되도록
 # .DEFAULT_GOAL로 못 박는다.
@@ -58,13 +59,16 @@ help :
 	@echo ""
 	@echo "  AArch64 (Raspberry Pi 5, QEMU virt)"
 	@echo "    make aarch64    Pi 5 커널·부트 파일·나노와 BusyBox가 담긴 ext2 빌드"
+	@echo "    make aarch64-sd  새 SD 카드용 Pi 5 전체 이미지 빌드 (FAT32와 ext2)"
 	@echo "    make aarch64-stage  build64/aarch64-boot/ 동기화"
 	@echo "    make aarch64-qemu  QEMU virt 커널과 FAT32·ext2 디스크 빌드"
 	@echo "    make run-a64-qemu  작업 디스크로 virt 데스크톱 실행 (시스템종료로 저장)"
+	@echo "    make test-a64-qemu  virt 부팅부터 종료·재부팅까지 전체 회귀 검사"
 	@echo "    make test-a64-qemu-boot  디스크 없이 virt 부팅·메모리·타이머 선점 검사"
 	@echo "    make test-a64-qemu-storage  virt 마운트·파일 읽기·디스크 오류 검사"
 	@echo "    make test-a64-qemu-login  virt 화면·한글 글꼴·UNIX 셸과 init 누락 검사"
 	@echo "    make test-a64-qemu-input  virt 한글 입력·창 전환·나노 저장 검사"
+	@echo "    make test-a64-qemu-process  virt 두 창에서 프로세스·TLS·부동소수점·예외 격리 검사"
 	@echo "    make test-a64-qemu-shutdown  virt 종료 권한·재부팅·한글 파일 보존 검사"
 	@echo "    make clean-a64  AArch64 빌드 산출물 지우기"
 	@echo ""
@@ -108,18 +112,17 @@ test64-host :
 check64 : style64 test64-host x86_64 aarch64 aarch64-qemu nano64-compat nano64-apps \
 	unix64-sdk unix64-bin $(APP64_TARGETS) $(A64_APP_TARGETS)
 
-.PHONY : test-a64-qemu-input
-test-a64-qemu-input : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)
-	$(PYTHON) -B $(TOOL64PATH)/aarch64_input64.py --qemu $(A64_QEMU) \
-		--image $(A64_QEMU_IMAGE) --disk $(A64_QEMU_DISK) \
-		--log $(A64_QEMU_BUILD_DIR)/input$(UNIX64_IMAGE_SUFFIX).log \
-		$(if $(filter 0,$(UNIX64_NANO)),--no-nano)
+# The Pi firmware loads the kernel by name from FAT. Use the same manifest
+# as staging, even if another build has since replaced the staging directory.
+A64_SD_DISK = $(IMG64_DIR)/pi5$(UNIX64_IMAGE_SUFFIX).img
+.PHONY : aarch64-sd
+aarch64-sd : $(A64_SD_DISK)
+	@echo "Pi 5 새 SD 카드용 전체 이미지: $<"
 
-.PHONY : test-a64-qemu-shutdown
-test-a64-qemu-shutdown : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)
-	$(PYTHON) -B $(TOOL64PATH)/aarch64_shutdown64.py --qemu $(A64_QEMU) \
-		--image $(A64_QEMU_IMAGE) --disk $(A64_QEMU_DISK) \
-		--log $(A64_QEMU_BUILD_DIR)/shutdown$(UNIX64_IMAGE_SUFFIX)
+$(A64_SD_DISK) : $(A64_ROOT_IMAGE) $(A64_BOOT_STAGE_INPUTS) $(MKFAT32) \
+		Makefile 64bit/mk/aarch64.mk
+	@$(MKDIR) $(dir $@)
+	$(PYTHON) $(MKFAT32) --aarch64 $@ $< $(A64_BOOT_STAGE_SPECS)
 
 test64-qemu : $(TEST_IMG64_FILE)
 	$(PYTHON) $(TOOL64PATH)/app_regression64.py --image $(TEST_IMG64_FILE)

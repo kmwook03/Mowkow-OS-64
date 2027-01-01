@@ -81,19 +81,21 @@ QEMU를 강제로 닫거나 전원을 끊으면 다음 부팅에서 ext2가 읽�
 |---|---|---|
 | [x86_64 / QEMU](docs/platforms/x86_64.md#빌드와-실행) | `make x86_64` | `img64/mowkow64-nano-busybox.img`를 `make run64`(IDE) 또는 `make run64-ahci`(q35)로 실행 |
 | [AArch64 / QEMU virt](docs/platforms/aarch64-qemu.md#실행) | `make aarch64-qemu` | `make run-a64-qemu`로 그래픽 창 실행. `out/aarch64-qemu/`의 작업 디스크 재사용 |
-| [Raspberry Pi 5 / AArch64](docs/platforms/raspberry-pi-5.md#sd-카드-준비와-부팅) | `make aarch64` | `build64/aarch64-boot/`의 파일과 `build64/aarch64/root-nano-busybox.ext2`를 SD 카드의 두 파티션에 각각 설치 |
+| [Raspberry Pi 5 / AArch64](docs/platforms/raspberry-pi-5.md#sd-카드-준비와-부팅) | `make aarch64-sd` | 새 SD 카드 전체에 `img64/pi5-nano-busybox.img` 기록. 기존 카드의 커널만 갱신할 때는 `make aarch64` |
 | 32비트 참조 구현 | `make` | `img/haribote.img` FAT12 플로피를 `make run`으로 실행 |
 
 64비트 대상은 ext2를 루트(`/`)로 사용합니다. 프로그램은 `/bin`, 계정 설정은
 `/etc`, 예제 파일은 FAT32 볼륨인 `/boot`에 있습니다. `/tmp`는 재부팅하면 비워집니다.
-Pi 5의 UNIX 로그인과 프로세스 격리는 아직 실기 검증이 필요합니다.
+Pi 5에서 `build64/aarch64-boot/`만 설치하면 로그인 프로그램이 빠집니다.
+전체 이미지를 기록하면 기존 데이터가 지워집니다. [Pi 5 로그인은 실기 재검증이 필요합니다](docs/platforms/raspberry-pi-5.md#q7-실기-기록).
 
 AArch64를 QEMU에서 실행하려면 `make run-a64-qemu`를 사용하세요. QEMU 창에서
 `Shift+Space`로 한영을 전환하고, `새창`으로 터미널을 열어 마우스로 전환할 수 있습니다.
 기본 작업 디스크는 `out/aarch64-qemu/work-nano-busybox.img`입니다.
 정상 종료한 뒤 같은 명령으로 다시 부팅하면 홈에 저장한 파일을 읽을 수 있습니다.
-`make test-a64-qemu-input`으로 [한글 입력과 나노 편집](docs/platforms/aarch64-qemu.md#q5-한글-입력과-파일-편집)을,
-`make test-a64-qemu-shutdown`으로 [종료와 파일 보존](docs/platforms/aarch64-qemu.md#q6-정상-종료와-파일-보존)을 검사합니다.
+그래픽 창 없이 [전체 회귀 검사](docs/platforms/aarch64-qemu.md#자동-검사)를 하려면
+`make test-a64-qemu`를 실행하세요. mtools, e2fsprogs와 GNU coreutils가 필요합니다.
+검사는 복사본에서 한글 입력과 저장, 두 창의 프로세스 격리, 종료와 재부팅을 확인합니다.
 
 ## 명령어
 

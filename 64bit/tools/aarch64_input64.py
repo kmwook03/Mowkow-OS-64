@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -22,8 +21,7 @@ class VirtConsole(ShellConsole, ShutdownConsole):
 
     def __init__(self, qemu: str, image: Path, disk: Path, log: Path) -> None:
         command = virt_command(qemu, image, 1024, drive(disk))
-        print(shlex.join(command), flush=True)
-        self._start(command, str(log))
+        self._start(command, str(log), trace=True)
 
     def _ready_input(self) -> None:
         # No sacrificial Enter. The first syllable must reach the login shell.
@@ -55,6 +53,13 @@ class VirtConsole(ShellConsole, ShutdownConsole):
             raise AssertionError("missing Ctrl-C echo")
         self.expect("echo $?", "130\n")
         print("First key, Hangul composition, deletion and Ctrl-C: PASS", flush=True)
+
+    def interpreters(self) -> None:
+        self.expect("출력 21 | python -c 'print(int(input())*2)' > 답", "")
+        self.expect("읽기 < 답", "42\n")
+        self.expect("머꼬 /boot/hello.mk | 읽기 > 인사", "")
+        self.expect("읽기 인사", "(안녕, 머꼬?)\n")
+        print("Pipes, redirection, MicroPython and Mowkow: PASS", flush=True)
 
     def window(self, path: Path, fullscreen: bool) -> None:
         deadline = time.monotonic() + 5
@@ -123,18 +128,22 @@ def main() -> None:
         shutil.copyfile(args.disk, disk)
         with VirtConsole(args.qemu, args.image, disk, args.log) as console:
             console.keys()
+            console.interpreters()
             console.desktop(directory)
             if not args.no_nano:
                 console.editor()
-            for marker in ("EXCEPTION", "virtio-input", "key dropped", "virt: panic"):
+            for marker in ("EXCEPTION", "EL0 FAULT", "EL1 PANIC", "virtio-input",
+                           "key dropped", "virt: panic"):
                 if marker in console.text():
                     raise AssertionError(f"{marker} on PL011")
             console.shutdown("시스템종료")
-        files = verify_ext2(disk, "clean", () if args.no_nano else ("/home/새글",))
+        expected = {"/home/답": b"42\n", "/home/인사": "(안녕, 머꼬?)\n".encode()}
         if not args.no_nano:
-            if files["/home/새글"] != "한가글끝\n".encode():
-                raise AssertionError(f"unexpected editor bytes: {files!r}")
-            print("Host ext2 readback: PASS")
+            expected["/home/새글"] = "한가글끝\n".encode()
+        files = verify_ext2(disk, "clean", tuple(expected))
+        if files != expected:
+            raise AssertionError(f"unexpected ext2 bytes: {files!r}")
+        print("Host ext2 readback: PASS")
 
 
 if __name__ == "__main__":

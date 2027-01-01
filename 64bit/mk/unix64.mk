@@ -196,14 +196,3 @@ run-a64-qemu : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)
 	$(PYTHON) -B $(TOOL64PATH)/aarch64_run64.py --qemu $(A64_QEMU) \
 		--image $(A64_QEMU_IMAGE) --disk $(A64_QEMU_DISK) \
 		$(if $(filter 1,$(BOOT_TEST64)),--disposable,--work-disk "$(A64_QEMU_WORK_DISK)")
-
-.PHONY : test-a64-qemu-storage
-test-a64-qemu-storage : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)
-	$(PYTHON) -B $(TOOL64PATH)/aarch64_storage64.py --qemu $(A64_QEMU) \
-		--image $(A64_QEMU_IMAGE) --disk $(A64_QEMU_DISK) --root $(A64_ROOT_IMAGE) \
-		--font $(FONT_DIR)/H04.FNT $(if $(filter 1,$(BOOT_TEST64)),--destructive)
-
-.PHONY : test-a64-qemu-login
-test-a64-qemu-login : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)
-	$(PYTHON) -B $(TOOL64PATH)/aarch64_login64.py --qemu $(A64_QEMU) \
-		--image $(A64_QEMU_IMAGE) --disk $(A64_QEMU_DISK)

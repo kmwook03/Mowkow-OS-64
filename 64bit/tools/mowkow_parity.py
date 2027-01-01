@@ -22,6 +22,7 @@ import argparse
 import errno
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -99,7 +100,7 @@ class Console:
         command = ["qemu-system-x86_64", *disk, *self.network, "-boot", "c", "-m", "512M"]
         self._start(command, log_path)
 
-    def _start(self, command: list[str], log_path: str | None) -> None:
+    def _start(self, command: list[str], log_path: str | None, *, trace: bool = False) -> None:
         """Attach the private QMP socket and serial log to a board command."""
         self.log_path = log_path
         self.proc = None
@@ -116,11 +117,11 @@ class Console:
             Path(self.log_path).write_bytes(b"")
             self.stderr = open(self.log_path + ".qemu.log", "wb")
             endpoint = str(Path(self.temporary.name) / "qmp.sock")
-            self.proc = subprocess.Popen(
-                [*command, "-display", "none", "-serial", f"file:{self.log_path}",
-                 "-qmp", f"unix:{endpoint},server,nowait"],
-                stdout=subprocess.DEVNULL, stderr=self.stderr,
-            )
+            argv = [*command, "-display", "none", "-serial", f"file:{self.log_path}",
+                    "-qmp", f"unix:{endpoint},server,nowait"]
+            if trace:
+                print(shlex.join(argv), flush=True)
+            self.proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=self.stderr)
             self._connect(endpoint)
             greeting = self._receive(time.monotonic() + QMP_TIMEOUT)
             if not isinstance(greeting.get("QMP"), dict):
@@ -296,7 +297,11 @@ class Console:
         if command == "머꼬" and inputs:
             self._wait_after(before, MOWKOW_PROMPT, CMD_TIMEOUT, "머꼬 시작")
         for line in inputs:
-            time.sleep(1.0)
+            if command == "머꼬 greet.mk":
+                # The echoed name can otherwise split the question on slow boots.
+                self._wait_after(before, "(이름이 뭐니?)\n", CMD_TIMEOUT, command)
+            else:
+                time.sleep(1.0)
             self.type(line)
             self._send(["ret"])
         self._wait_after(before, self.command_prompt, CMD_TIMEOUT, command)
