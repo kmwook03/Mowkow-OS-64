@@ -459,11 +459,11 @@ void init_memory64(void)
 	uintptr_t heap_start;
 
 #ifdef __aarch64__
-	heap_start = arch64_phys_to_virt(MEMMAN64_EARLY_START);
-	heap_end = arch64_phys_to_virt(MEMMAN64_EARLY_END);
+	heap_start = arch64_phys_to_virt(MEMMAN64_POOL_START);
+	heap_end = arch64_phys_to_virt(MEMMAN64_POOL_END);
 #else
-	heap_start = MEMMAN64_EARLY_START;
-	heap_end = MEMMAN64_EARLY_END;
+	heap_start = MEMMAN64_POOL_START;
+	heap_end = MEMMAN64_POOL_END;
 #endif
 	early_alloc64_init(heap_start, heap_end);
 	heap_start = early_alloc64(MEMMAN64_PAGE_SIZE, MEMMAN64_PAGE_SIZE);

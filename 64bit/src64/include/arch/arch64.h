@@ -41,6 +41,7 @@ uint64_t arch64_sync_dispatch(struct ARCH64_EXCEPTION_FRAME *frame,
 void arch64_mmu_init(void);
 void arch64_mmu_finish_high(void);
 int arch64_mmu_self_test(void);
+/* Legacy low VA window. Its pages map RAM-relative offsets, never MMIO. */
 int arch64_user_map_range(uintptr_t base, size_t size, int executable);
 void arch64_user_unmap_all(void);
 void arch64_sync_user_code(uintptr_t physical, size_t size);

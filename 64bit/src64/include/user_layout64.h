@@ -40,9 +40,10 @@ _Static_assert(((USER_IMAGE_BASE64 | USER_IMAGE_END64 | USER_HEAP_BASE64 |
 	"user page alignment");
 _Static_assert(USER_IMAGE_END64 - USER_IMAGE_BASE64 == 0x400000,
 	"four MiB image window");
-_Static_assert(USER_IMAGE_END64 <= MEMMAN64_EARLY_START &&
-	MEMMAN64_EARLY_START < MEMMAN64_EARLY_END &&
-	MEMMAN64_EARLY_END <= 0x40000000ULL, "backing in shared kernel RAM map");
+_Static_assert(USER_IMAGE_END64 <= MEMMAN64_POOL_START &&
+	MEMMAN64_POOL_START < MEMMAN64_POOL_END &&
+	MEMMAN64_POOL_END <= USER_HEAP_BASE64, "user windows separate from backing");
+_Static_assert(MEMMAN64_EARLY_END <= 0x40000000ULL, "pool within mapped GiB");
 _Static_assert(USER_IMAGE_BASE64 < USER_IMAGE_END64 &&
 	USER_IMAGE_END64 <= USER_HEAP_BASE64 && USER_HEAP_BASE64 >= (1ULL << 32),
 	"image/identity/heap separation");

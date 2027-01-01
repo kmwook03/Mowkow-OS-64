@@ -6,6 +6,11 @@
 
 #define MEMMAN64_FREES 4090
 
+/* The AArch64 build passes the same physical base to C and the linker. */
+#ifndef KERNEL_RAM_BASE64
+#define KERNEL_RAM_BASE64 0
+#endif
+
 /*
  * x86 app64.ld/elf64_loader.c reserve [4, 8) MiB for the fixed app image.
  * The kernel linker keeps static storage below 4 MiB; the memory pool starts
@@ -14,8 +19,11 @@
  */
 #define MEMMAN64_EARLY_START ((uintptr_t) 0x00800000)
 
-/* The x86 early identity map and default QEMU RAM cover this pool. */
 #define MEMMAN64_EARLY_END   ((uintptr_t) 0x20000000)
+/* EARLY bounds are offsets. Page tables and backing checks use actual PAs. */
+_Static_assert(MEMMAN64_EARLY_END <= UINTPTR_MAX - KERNEL_RAM_BASE64, "pool endpoint");
+#define MEMMAN64_POOL_START (KERNEL_RAM_BASE64 + MEMMAN64_EARLY_START)
+#define MEMMAN64_POOL_END   (KERNEL_RAM_BASE64 + MEMMAN64_EARLY_END)
 #define MEMMAN64_PAGE_SIZE   ((size_t) 0x1000)
 
 #define MEMMAN64_ERR_NOMEM    (-12)

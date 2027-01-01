@@ -30,6 +30,12 @@ static int reject_port64(uintptr_t rp1_base, uint32_t controller, uint32_t port)
 	return status;
 }
 
+void arch64_irqctl_init(void)
+{
+	aarch64_gic_init64(arch64_phys_to_virt(0x107fff9000ULL),
+		arch64_phys_to_virt(0x107fffa000ULL), GIC_GROUP1_64);
+}
+
 void aarch64_main(void)
 {
 	arch64_early_init();

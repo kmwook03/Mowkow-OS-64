@@ -1,5 +1,6 @@
 /* Pi 5 mailbox framebuffer and the early M2 text console. */
 #include <arch/arch64.h>
+#include <arch/aarch64_memory64.h>
 #include <bootinfo64.h>
 #include <framebuffer64.h>
 #include <hangul64.h>
@@ -171,9 +172,9 @@ static int framebuffer_response64(const volatile uint32_t *m,
 	if (m[15] != 0 || m[16] != 0) { return -11; }
 	if (m[29] == 0) { return -12; }
 	physical = m[28] & 0x3fffffffU;
-	/* TTBR1 maps the first GiB of RAM. Reject alias-only or out-of-map buffers. */
-	if (physical == 0 || (physical & 4095U) != 0 ||
-		m[29] > (1U << 30) - physical) { return -6; }
+	/* Reject kernel, stack and allocator overlap before the first clear. */
+	if (physical < MEMMAN64_POOL_END || (physical & 4095U) != 0 ||
+		!aarch64_ram_span64(physical, m[29])) { return -6; }
 	candidate.scrnx = (uint16_t) m[5];
 	candidate.scrny = (uint16_t) m[6];
 	candidate.bytes_per_scanline = (uint16_t) m[33];

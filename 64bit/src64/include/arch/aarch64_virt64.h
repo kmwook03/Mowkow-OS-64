@@ -23,8 +23,23 @@ struct VIRT_BOARD64 {
 	int psci_hvc;
 };
 
-/* Call once after validating the RAM and PL011 ranges, with IRQs masked. */
-void virt_mmu_init64(void);
+#define VIRT_MMIO_COUNT64 (4U + VIRT_SLOTS64)
+
+/* Internal iteration over all boot resources, in no particular device order. */
+static inline struct VIRT_RANGE64 virt_mmio_range64(const struct VIRT_BOARD64 *b, size_t i)
+{
+	switch (i) {
+	case 0: return b->uart;
+	case 1: return b->distributor;
+	case 2: return b->cpu;
+	case 3: return b->fw_cfg;
+	default: return i < VIRT_MMIO_COUNT64 ? b->slots[i - 4] : (struct VIRT_RANGE64) { 0 };
+	}
+}
+
+/* Boot only, IRQs masked. Validate the DTB before mapping, test after the jump. */
+int virt_mmu_init64(const struct VIRT_BOARD64 *board);
+int virt_mmu_self_test64(const struct VIRT_BOARD64 *board);
 
 /* Boot only. On failure leave board untouched and identify the rejected item.
  * No references to the blob survive a successful parse.

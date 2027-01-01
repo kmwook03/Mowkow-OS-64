@@ -60,8 +60,8 @@ static int page_span64(uintptr_t base, size_t size)
 
 static int pool_span64(uintptr_t physical, size_t size)
 {
-	return page_span64(physical, size) && physical >= MEMMAN64_EARLY_START &&
-		physical < MEMMAN64_EARLY_END && size <= MEMMAN64_EARLY_END - physical;
+	return page_span64(physical, size) && physical >= MEMMAN64_POOL_START &&
+		physical < MEMMAN64_POOL_END && size <= MEMMAN64_POOL_END - physical;
 }
 
 static int window_span64(uintptr_t base, size_t size)
@@ -437,7 +437,7 @@ int user_backing_alloc64(struct USER_BACKING64 *backing, size_t size)
 	uint64_t irq;
 
 	if (backing == NULL || !page_span64(0, size) ||
-		size > MEMMAN64_EARLY_END - MEMMAN64_EARLY_START) { return -22; }
+		size > MEMMAN64_POOL_END - MEMMAN64_POOL_START) { return -22; }
 	irq = platform_irq_save64();
 	if (backing->kernel_address != 0 || backing->physical != 0 ||
 		backing->size != 0 || backing->pins != 0 || backing->busy) {

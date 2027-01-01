@@ -17,6 +17,11 @@ static void *copy_with_preemption64(void *destination, const void *source, size_
 #include "../src64/arch/x86_64/address_space64.c"
 #endif
 
+#ifdef TEST_AS_VIRT
+#define TEST_RAM64 0x40000000ULL
+#else
+#define TEST_RAM64 0ULL
+#endif
 #define ARENA_PAGES64 32768U
 static unsigned char arena64[ARENA_PAGES64 * 4096U] __attribute__((aligned(4096)));
 static size_t allocations64[ARENA_PAGES64];
@@ -104,7 +109,7 @@ int memman64_free_4k(struct MEMMAN64 *man, uintptr_t alias, size_t size)
 uintptr_t as_cpu_physical64(uintptr_t alias)
 {
 	if (alias >= (uintptr_t) arena64 && alias < (uintptr_t) arena64 + sizeof(arena64)) {
-		return 0x800000 + alias - (uintptr_t) arena64;
+		return TEST_RAM64 + 0x800000 + alias - (uintptr_t) arena64;
 	}
 #ifndef TEST_AS_AARCH64
 	if (alias >= (uintptr_t) shared_pd64 &&
@@ -117,8 +122,9 @@ uintptr_t as_cpu_physical64(uintptr_t alias)
 
 uintptr_t as_cpu_alias64(uintptr_t physical)
 {
-	assert(physical >= 0x800000 && physical < 0x800000 + sizeof(arena64));
-	return (uintptr_t) arena64 + physical - 0x800000;
+	assert(physical >= TEST_RAM64 + 0x800000 &&
+		physical < TEST_RAM64 + 0x800000 + sizeof(arena64));
+	return (uintptr_t) arena64 + physical - TEST_RAM64 - 0x800000;
 }
 int as_cpu_irq_off64(void) { return irq_off64; }
 void as_cpu_root64(uintptr_t root)

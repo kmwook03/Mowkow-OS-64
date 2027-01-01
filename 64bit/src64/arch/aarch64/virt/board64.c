@@ -1,8 +1,11 @@
 #include <arch/arch64.h>
+#include <arch/platform64.h>
+#include <memory64.h>
 #include <arch/aarch64_boot64.h>
 #include <arch/aarch64_virt64.h>
 #include <arch/aarch64_memory64.h>
 
+_Static_assert(KERNEL_RAM_BASE64 == VIRT_RAM_BASE64, "virt kernel RAM base");
 static struct VIRT_BOARD64 board64;
 
 static void address64(uint64_t value)
@@ -44,6 +47,13 @@ static __attribute__((noinline)) void trace_mmu64(void)
 	arch64_dbg_puts("\n");
 }
 
+void arch64_irqctl_init(void)
+{
+	/* With secure=off the enabled GICv2 group is Group 0. */
+	aarch64_gic_init64(arch64_phys_to_virt(board64.distributor.start),
+		arch64_phys_to_virt(board64.cpu.start), GIC_GROUP0_64);
+}
+
 void aarch64_main(void)
 {
 	uint64_t el;
@@ -81,7 +91,7 @@ void aarch64_main(void)
 	}
 	arch64_dbg_puts("virt: DTB OK\n");
 	trace_mmu64();
-	virt_mmu_init64();
+	if (virt_mmu_init64(&board64)) { stop64("MMIO mapping"); }
 	arch64_enter_high();
 }
 
@@ -89,5 +99,34 @@ void aarch64_high_main(void)
 {
 	arch64_mmu_finish_high();
 	trace_mmu64();
-	for (;;) { arch64_halt(); }
+	if (virt_mmu_self_test64(&board64)) { stop64("MMU self-test"); }
+	arch64_dbg_puts("virt: RAM and MMIO high, low aliases absent, EL0 denied\n");
+	arch64_cpu_init();
+	aarch64_boot_scheduler64();
+	/* The UART has a bounded but potentially slow polling path. Never
+	 * print the timer heartbeat from IRQ context.
+	 */
+	arch64_timer_set_debug_output(0);
+	arch64_dbg_puts("virt: pool [");
+	address64(arch64_virt_to_phys(memman64.pool_start));
+	arch64_dbg_puts(", ");
+	address64(arch64_virt_to_phys(memman64.pool_end));
+	arch64_dbg_puts(")\n");
+	arch64_irq_enable();
+	if (aarch64_boot_smoke_scheduler64()) {
+		arch64_irq_disable();
+		stop64("timer or scheduler self-test");
+	}
+	for (;;) {
+		arch64_halt();
+		arch64_scheduler_main_beat();
+	}
+}
+
+/* EL0 exception dispatch links the shutdown path. Diskless boot has no
+ * storage lifecycle or guest power transition yet.
+ */
+int platform_poweroff64(void)
+{
+	return -95;
 }

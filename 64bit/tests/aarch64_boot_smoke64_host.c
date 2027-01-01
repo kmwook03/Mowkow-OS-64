@@ -95,6 +95,8 @@ static uint64_t counter64;
 static uint64_t frequency64 = 1000;
 static unsigned int polls64, arms64;
 static int mode64;
+static uint64_t tick64, main64;
+static int stalled64, frozen_worker64, fp_result64, irq_off64;
 static char log64[2048];
 static size_t log_used64;
 
@@ -111,6 +113,7 @@ void arch64_dbg_puts(const char *text)
 {
 	size_t length = strlen(text);
 
+	assert(!irq_off64);
 	assert(length < sizeof(log64) - log_used64);
 	memcpy(log64 + log_used64, text, length + 1);
 	log_used64 += length;
@@ -226,6 +229,55 @@ static void storage64(void)
 }
 #endif
 
+uint64_t arch64_irq_save(void)
+{
+	assert(!irq_off64);
+	irq_off64 = 1;
+	return 0;
+}
+void arch64_irq_restore(uint64_t state)
+{
+	assert(!state && irq_off64);
+	irq_off64 = 0;
+}
+uint32_t aarch64_timer_interval64(void) { return 10; }
+uint32_t aarch64_timer_control64(void) { return 1; }
+uint64_t arch64_timer_ticks(void) { return stalled64 ? 0 : ++tick64; }
+void arch64_scheduler_main_beat(void) { main64++; }
+int arch64_scheduler_healthy(void) { return 1; }
+int arch64_fp_context_self_test(void) { assert(irq_off64); return fp_result64; }
+int task_validate64(void) { return 0; }
+int memman64_validate(const struct MEMMAN64 *man) { assert(man == &memman64); return 0; }
+void aarch64_scheduler_sample64(struct AARCH64_SCHED_SAMPLE64 *sample)
+{
+	*sample = (struct AARCH64_SCHED_SAMPLE64) {
+		.ticks = tick64, .switches = tick64 / 10, .main = main64,
+		.worker = frozen_worker64 ? 1 : tick64 * 100, .fp_a = 32, .fp_b = 64
+	};
+}
+
+static void scheduler64(void)
+{
+	counter64 = UINT64_MAX - 50;
+	stalled64 = 1;
+	assert(aarch64_boot_smoke_scheduler64() == -110);
+	assert(!main64 && poll_failures64 == 1 && poll_last64.error == -110);
+	assert(!strcmp(poll_last64.register_name, "CNTP_CTL_EL0"));
+	stalled64 = 0;
+	fp_result64 = -1;
+	assert(aarch64_boot_smoke_scheduler64() == -5);
+	assert(!strstr(log64, " PASS"));
+	fp_result64 = 1;
+	frozen_worker64 = 1;
+	assert(aarch64_boot_smoke_scheduler64() == -110);
+	assert(main64 >= 100 && !strstr(log64, " PASS"));
+	assert(poll_failures64 == 2 && !strcmp(poll_last64.stage, "preemption"));
+	frozen_worker64 = 0;
+	tick64 = main64 = 0;
+	assert(aarch64_boot_smoke_scheduler64() == 0);
+	assert(main64 >= 100 && strstr(log64, " PASS"));
+}
+
 static void keyboard64(void)
 {
 	const struct XHCI64_HID_RESULT hid = { .endpoint_address = 0x81 };
@@ -259,6 +311,7 @@ static void keyboard64(void)
 
 int main(void)
 {
+	scheduler64();
 	gui64();
 	assert(aarch64_boot_smoke_mouse64() == 0);
 	keyboard64();

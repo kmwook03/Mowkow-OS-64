@@ -1,4 +1,4 @@
-"""Check diskless virt boot and the parked EL1 PC over PL011 and QMP."""
+"""Check diskless virt boot and preemption over PL011 and QMP."""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +14,7 @@ from pathlib import Path
 HIGH = 0xffffff8000000000
 LOAD = 0x40080000
 TIMEOUT = 10
+MMU_OK = "virt: RAM and MMIO high, low aliases absent, EL0 denied"
 
 
 def check_serial(log: str, memory: int) -> None:
@@ -31,23 +32,58 @@ def check_serial(log: str, memory: int) -> None:
         if lines[2:] != ["virt: rejected RAM size (require 1 GiB)"]:
             raise RuntimeError("unsupported RAM passed validation")
         return
-    if len(lines) != 5 or lines[2] != "virt: DTB OK":
+    if len(lines) < 6 or lines[2] != "virt: DTB OK" or lines[5] != MMU_OK:
         raise RuntimeError("missing device or MMU diagnostics")
     low = re.fullmatch(r"virt: MMU off pc=(0x[0-9a-f]{16})", lines[3])
     high = re.fullmatch(r"virt: MMU on pc=(0x[0-9a-f]{16})", lines[4])
     if not low or not high or not LOAD <= int(low[1], 16) < 0x40800000 or (
             int(high[1], 16) != HIGH + int(low[1], 16)):
         raise RuntimeError("incorrect PC across the MMU switch")
+    check_scheduler(lines[6:])
 
 
-def check_parked(qmp: bytes, image: Path, memory: int) -> None:
+def check_scheduler(lines: list[str]) -> None:
+    if len(lines) != 6 or lines[0] != "M3: exceptions + scheduler + high-half paging OK":
+        raise RuntimeError("missing scheduler diagnostics")
+    if lines[1] != "virt: pool [0x0000000040800000, 0x0000000060000000)":
+        raise RuntimeError("incorrect allocator pool")
+    number = r"(0x[0-9a-f]{8})"
+    timer = re.fullmatch(f"CNTP: PPI={number} CNTFRQ={number} TVAL={number}", lines[2])
+    if not timer:
+        raise RuntimeError("missing timer configuration")
+    irq, frequency, interval = (int(field, 16) for field in timer.groups())
+    if irq != 30 or interval == 0 or interval != frequency // 100:
+        raise RuntimeError("expected PPI 30 and 100 Hz")
+    progress = []
+    for line in lines[3:5]:
+        pattern = f"scheduler: ticks={number} switches={number} main={number} worker={number}"
+        sample = re.fullmatch(pattern, line)
+        if not sample:
+            raise RuntimeError("missing scheduler sample")
+        progress.append([int(field, 16) for field in sample.groups()])
+    first, last = progress
+    if min(first) < 1 or first[0] < 50 or last[0] - first[0] < 50 or any(
+            after <= before for before, after in zip(first, last)):
+        raise RuntimeError("insufficient IRQ or task progress")
+    fp = re.fullmatch(f"FP/SIMD: a={number} b={number} PASS", lines[5])
+    if not fp or min(int(field, 16) for field in fp.groups()) < 16:
+        raise RuntimeError("FP/SIMD context test did not complete")
+
+
+def check_cpu(qmp: bytes, image: Path, memory: int) -> None:
     replies = [json.loads(line) for line in qmp.splitlines()]
     registers = next((item.get("return", "") for item in replies if item.get("id") == 1), "")
     match = re.search(r"PC=([0-9a-fA-F]+)", registers)
     if not match or "EL1h" not in registers:
         raise RuntimeError(f"expected EL1h registers, got {replies!r}")
     pc = int(match[1], 16)
-    offset = pc - (HIGH if memory == 1024 else 0) - LOAD
+    if memory == 1024:
+        # IRQs stay enabled. QMP can sample a task or the exception handler.
+        if not HIGH + LOAD <= pc < HIGH + LOAD + image.stat().st_size:
+            raise RuntimeError(f"expected high kernel PC, got {pc:#x}")
+        print(f"EL1h high pc={pc:#018x}")
+        return
+    offset = pc - LOAD
     # QEMU advances PC past WFI. Verify the actual opcode in this build.
     if offset < 4 or image.read_bytes()[offset - 4:offset] != b"\x7f\x20\x03\xd5":
         raise RuntimeError(f"unexpected halt PC {pc:#x}")
@@ -64,7 +100,7 @@ def boot(qemu: str, image: Path, memory: int, serial: Path) -> None:
         "-device", "virtio-keyboard-device", "-device", "virtio-mouse-device",
     ]
     print(shlex.join(command), flush=True)
-    marker = b"virt: MMU on pc=" if memory == 1024 else b"virt: rejected "
+    marker = b"FP/SIMD: a=" if memory == 1024 else b"virt: rejected "
     commands = (
         b'{"execute":"qmp_capabilities"}\n'
         b'{"execute":"human-monitor-command","arguments":{"command-line":"info registers"},'
@@ -91,7 +127,7 @@ def boot(qemu: str, image: Path, memory: int, serial: Path) -> None:
     if guest.returncode:
         raise RuntimeError(f"QEMU exited with {guest.returncode}")
     check_serial(output, memory)
-    check_parked(qmp, image, memory)
+    check_cpu(qmp, image, memory)
 
 
 def main() -> None:

@@ -24,6 +24,7 @@ enum BOARD_CASE64 {
 	RETIRE_FAIL64, FALLBACK64, RECOVER64, MOUSE_RECOVER64
 };
 static enum BOARD_CASE64 mode64;
+static enum { COLD64, GIC64, MEMORY64, SCHEDULER64, TIMER64, IRQ64 } stage64;
 static uint32_t selected64, keyboard_controller64;
 static unsigned int quarantined64[2], starts64[2], polls64[2], mouse_events64;
 static uint32_t enum_port64[2];
@@ -59,12 +60,30 @@ void arch64_early_init(void) { }
 void arch64_mmu_init(void) { }
 void arch64_mmu_finish_high(void) { }
 void arch64_cpu_init(void) { }
-void arch64_irqctl_init(void) { }
+void aarch64_gic_init64(uintptr_t distributor, uintptr_t cpu, enum GIC_GROUP64 group)
+{
+	assert(distributor == 0xffffff907fff9000ULL && cpu == 0xffffff907fffa000ULL);
+	assert(group == GIC_GROUP1_64 && stage64 == COLD64);
+	stage64 = GIC64;
+}
 int arch64_mmu_self_test(void) { return 0; }
-int arch64_scheduler_init(void) { return 0; }
-void arch64_timer_init(struct FIFO64 *fifo) { (void) fifo; }
-void arch64_timer_set_debug_output(int enabled) { (void) enabled; }
-void arch64_irq_enable(void) { }
+int arch64_scheduler_init(void)
+{
+	assert(stage64 == MEMORY64);
+	stage64 = SCHEDULER64;
+	return 0;
+}
+void arch64_timer_init(struct FIFO64 *fifo)
+{
+	assert(!fifo && stage64 == SCHEDULER64);
+	stage64 = TIMER64;
+}
+void arch64_timer_set_debug_output(int enabled) { assert(!enabled && stage64 == TIMER64); }
+void arch64_irq_enable(void)
+{
+	assert(stage64 == TIMER64);
+	stage64 = IRQ64;
+}
 void arch64_scheduler_main_beat(void) { beats64++; }
 int arch64_fp_context_self_test(void) { return 1; }
 void aarch64_act_led_set64(int on) { (void) on; }
@@ -89,7 +108,12 @@ int arch64_fb_probe(struct BOOTINFO64 *info)
 }
 void arch64_fb_set_hangul_font(const uint8_t *font) { assert(font != NULL); }
 void init_palette64(void) { }
-void init_memory64(void) { }
+void init_memory64(void)
+{
+	/* Reinitializing the pool after task startup would free live stacks. */
+	assert(stage64 == GIC64);
+	stage64 = MEMORY64;
+}
 size_t memman64_total(const struct MEMMAN64 *man) { (void) man; return 0x100000; }
 int block64_init(void) { return 0; }
 int fd64_init(void) { return 0; }
@@ -361,7 +385,9 @@ int main(void)
 		presents64 = 0;
 		system_keys64 = console_keys64 = 0;
 		clock64 = serial_used64 = 0;
+		stage64 = COLD64;
 		assert(setjmp(finish64) == 0 ? (aarch64_high_main(), 0) : loops64 == 6);
+		assert(stage64 == IRQ64);
 		assert(starts64[0] == 1 && starts64[1] == 1 && beats64 >= 5 && reaps64 == 6);
 		assert(cursor_updates64 == 6);
 		assert(presents64 == 6);

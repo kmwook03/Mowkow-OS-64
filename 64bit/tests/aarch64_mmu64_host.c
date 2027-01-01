@@ -6,6 +6,34 @@
 #include <string.h>
 #include "../src64/arch/aarch64/mmu64.c"
 
+#ifdef TEST_VIRT64
+#define BASE64 0x40000000ULL
+#else
+#define BASE64 0ULL
+#endif
+
+uint64_t platform_irq_save64(void) { return 0; }
+void platform_irq_restore64(uint64_t state) { assert(!state); }
+
+static void pool64(void)
+{
+	const uintptr_t start = 0xffffff8000800000ULL + BASE64;
+	const uintptr_t end = 0xffffff8020000000ULL + BASE64;
+
+	assert(!aarch64_ram_span64(BASE64 - 1, 1));
+	assert(aarch64_ram_span64(BASE64, 1ULL << 30));
+	assert(aarch64_ram_span64(BASE64 + 0x3ffff000, 4096));
+	assert(!aarch64_ram_span64(BASE64 + 0x3ffff000, 4097));
+	assert(!aarch64_ram_span64(BASE64 + 0x40000000, 1));
+	assert(!aarch64_ram_span64(BASE64, SIZE_MAX));
+	init_memory64();
+	assert(memman64.pool_start == start && memman64.pool_end == end);
+	assert(memman64_alloc_4k(&memman64, 4096) == start);
+	assert(memman64_alloc_at_4k(&memman64, end - 4096, 4096) == end - 4096);
+	assert(!memman64_alloc_at_4k(&memman64, end, 4096));
+	assert(memman64_total(&memman64) == end - start - 8192);
+}
+
 static unsigned int tlbs64, lines64, syncs64;
 static uint64_t ctr64 = (4ULL << 16) | 3U; /* D=64, I=32 bytes. */
 static uintptr_t addresses64[32];
@@ -32,6 +60,7 @@ static void tables64(void)
 
 	arch64_user_unmap_all();
 	assert(arch64_user_map_range(4095, 2, 1) == 0);
+	assert((user_l3[0][0] & DESC_ADDRESS_MASK) == BASE64);
 	assert((user_l3[0][0] & DESC_UXN) == 0 && user_l3[0][1] != 0);
 	assert(arch64_user_map_range(0, 1, 0) == 0 && (user_l3[0][0] & DESC_UXN));
 	for (unsigned int i = 1; i < USER_L3_TABLES; i++) {
@@ -69,16 +98,17 @@ static void cache64(void)
 	assert(a64_cache_walk64(UINTPTR_MAX - 1U, 2, 0) == -22);
 	assert(a64_cache_walk64(64, 0, 0) == -22);
 	assert(a64_cache_walk64(64, 1, 4) == -22 && lines64 == 0);
-	arch64_sync_user_code(63, 2);
+	arch64_sync_user_code(BASE64 + 63, 2);
 	assert(lines64 == 4 && syncs64 == 2);
-	assert(addresses64[0] == ARCH64_KERNEL_VA_BASE &&
-		addresses64[1] == ARCH64_KERNEL_VA_BASE + 64U);
-	assert(addresses64[2] == ARCH64_KERNEL_VA_BASE + 32U &&
-		addresses64[3] == ARCH64_KERNEL_VA_BASE + 64U);
+	assert(addresses64[0] == ARCH64_KERNEL_VA_BASE + BASE64 &&
+		addresses64[1] == ARCH64_KERNEL_VA_BASE + BASE64 + 64U);
+	assert(addresses64[2] == ARCH64_KERNEL_VA_BASE + BASE64 + 32U &&
+		addresses64[3] == ARCH64_KERNEL_VA_BASE + BASE64 + 64U);
 	assert(operations64[0] == 2 && operations64[2] == 3);
 	lines64 = syncs64 = 0;
 	arch64_sync_user_code(UINTPTR_MAX, SIZE_MAX);
-	arch64_sync_user_code(LOW_RAM_SIZE - 1U, 2);
+	arch64_sync_user_code(BASE64 + LOW_RAM_SIZE - 1U, 2);
+	arch64_sync_user_code(BASE64 - 1, 1);
 	arch64_sync_user_code(0, 0);
 	assert(!lines64 && !syncs64);
 	ctr64 = (15ULL << 16) | 15U;
@@ -86,8 +116,28 @@ static void cache64(void)
 }
 int main(void)
 {
-	tables64(); cache64();
-	virt_mmu_init64();
+	struct VIRT_BOARD64 board = {
+		.ram = { 0x40000000, 0x80000000 },
+		.uart = { 0x9000000, 0x9001000 },
+		.distributor = { 0x8000000, 0x8010000 },
+		.cpu = { 0x8010000, 0x8020000 },
+		.fw_cfg = { 0x9020000, 0x9020018 }
+	};
+
+	pool64(); tables64(); cache64();
+	for (size_t i = 0; i < 32; i++) {
+		uintptr_t start = 0xa000000 + i * 512;
+
+		board.slots[i] = (struct VIRT_RANGE64) { start, start + 512 };
+	}
+	board.slots[31].end = 0x40000001;
+	assert(virt_mmu_init64(&board) == -22);
+	board.slots[31].end = 0xb000000;
+	assert(virt_mmu_init64(&board) == -12);
+	assert(!bootstrap_l1[0] && !ttbr1_l1[1] && !mmio_l2[72] && !mmio_l3[0][0]);
+	board.slots[31].end = 0xa004000;
+	assert(!virt_mmu_init64(&board));
+	assert(virt_mmu_init64(&board) == -16);
 	assert(bootstrap_l1[1] == ((uintptr_t) low_l2 | 3));
 	assert(bootstrap_l1[0] == ((uintptr_t) mmio_l2 | 3));
 	assert(!memcmp(bootstrap_l1, ttbr1_l1, sizeof(ttbr1_l1)));
@@ -95,6 +145,10 @@ int main(void)
 	assert(low_l3[511][511] == UINT64_C(0x004000007ffff703));
 	assert(mmio_l2[72] == ((uintptr_t) mmio_l3[0] | 3));
 	assert(mmio_l3[0][0] == UINT64_C(0x0060000009000407));
+	assert(mmio_l3[0][32] == UINT64_C(0x0060000009020407));
+	assert(mmio_l3[1][31] == UINT64_C(0x006000000801f407));
+	assert(mmio_l3[2][3] == UINT64_C(0x006000000a003407));
+	assert(!mmio_l3[2][4] && !mmio_l3[1][32]);
 	assert(!mmio_l3[0][1] && !mmio_l2[71] && !mmio_l2[73]);
 
 	/* Simulate a second cold boot with Pi MMIO ownership. */

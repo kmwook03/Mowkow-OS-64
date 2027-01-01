@@ -2,6 +2,7 @@
  * Do not treat a child bus address as a physical address.
  */
 #include <arch/aarch64_virt64.h>
+#include <arch/aarch64_boot64.h>
 #include <kstring64.h>
 
 #define FDT_BEGIN_NODE64 1U
@@ -167,7 +168,7 @@ static int timer64(struct VIRT_BOARD64 *board, const struct PROPERTY64 *irq)
 		/* The second GIC specifier is the non-secure physical timer. */
 		if (i == 12) { board->timer_irq = 16 + ppi; }
 	}
-	return board->timer_irq == 30 ? 0 : -22;
+	return board->timer_irq == AARCH64_TIMER_PPI64 ? 0 : -22;
 }
 
 static int device64(struct TREE64 *tree, const struct NODE64 *node, unsigned int depth)
@@ -277,9 +278,6 @@ static int walk64(struct TREE64 *tree)
 static const char *validate_devices64(const struct TREE64 *tree)
 {
 	const struct VIRT_BOARD64 *b = &tree->board;
-	struct VIRT_RANGE64 ranges[4 + VIRT_SLOTS64] = {
-		b->uart, b->distributor, b->cpu, b->fw_cfg
-	};
 
 	if (!b->ram.end) { return "missing RAM"; }
 	if (!b->uart.end) { return "missing PL011"; }
@@ -288,10 +286,13 @@ static const char *validate_devices64(const struct TREE64 *tree)
 	if (!b->timer_irq) { return "missing timer"; }
 	if (!b->psci_hvc) { return "missing PSCI"; }
 	if (tree->slots != VIRT_SLOTS64) { return "missing VirtIO MMIO"; }
-	memcpy(ranges + 4, b->slots, sizeof(b->slots));
-	for (size_t i = 0; i < 4 + VIRT_SLOTS64; i++) {
+	for (size_t i = 0; i < VIRT_MMIO_COUNT64; i++) {
+		struct VIRT_RANGE64 current = virt_mmio_range64(b, i);
+
 		for (size_t j = 0; j < i; j++) {
-			if (ranges[i].start < ranges[j].end && ranges[j].start < ranges[i].end) {
+			struct VIRT_RANGE64 prior = virt_mmio_range64(b, j);
+
+			if (current.start < prior.end && prior.start < current.end) {
 				return "overlapping MMIO";
 			}
 		}
