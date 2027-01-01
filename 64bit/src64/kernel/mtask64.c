@@ -556,7 +556,7 @@ int task_run64(struct TASK64 *task, int level, int priority)
 	if (priority > 0) {
 		task->priority = (uint32_t) priority;
 	}
-	/* A pending task is still current and queued until the timer removes it. */
+	/* A pending task is still current and queued until the scheduler removes it. */
 	if (task->flags == TASK64_FLAGS_SLEEP_PENDING) {
 		if (task != task_now_nolock() ||
 				task_queue_count_nolock(task, NULL, NULL) != 1) {

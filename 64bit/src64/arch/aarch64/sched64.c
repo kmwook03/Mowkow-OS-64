@@ -153,6 +153,19 @@ fail:
 	return status;
 }
 
+int aarch64_desktop_yield64(void)
+{
+	uint64_t irq = arch64_irq_save();
+	/* The desktop and its sessions share level zero. The idle task
+	 * lives at a lower priority and must not prevent WFI on virt.
+	 */
+	int ready = taskctl64.level[0].running > 1;
+
+	if (ready) { arch64_schedule64(); }
+	arch64_irq_restore(irq);
+	return ready;
+}
+
 uintptr_t arch64_scheduler_tick(uintptr_t frame)
 {
 	struct TASK64 *current;
@@ -163,9 +176,6 @@ uintptr_t arch64_scheduler_tick(uintptr_t frame)
 		return frame;
 	}
 	current->context.stack_pointer = frame;
-	/* The desktop polls input and remains runnable even in WFI. Rotate
-	 * every 100 Hz tick so a ready shell can use the next one.
-	 */
 	__asm__ volatile ("mrs %0, tpidr_el0" : "=r" (current->context.thread_pointer));
 	__asm__ volatile ("mrs %0, tpidrro_el0" :
 		"=r" (current->context.readonly_thread_pointer));

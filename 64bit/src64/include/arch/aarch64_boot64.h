@@ -18,6 +18,8 @@ int aarch64_boot_mount64(int require_unix, const uint8_t **font);
 void aarch64_boot_console64(const struct BOOTINFO64 *bootinfo, int windowed);
 /* Task-context input poller only, after console startup. */
 void aarch64_dispatch_key64(uint16_t key);
+/* After polling and presentation. Returns nonzero if a peer was ready. */
+int aarch64_desktop_yield64(void);
 
 #define AARCH64_TIMER_PPI64 30U
 #define AARCH64_TIMER_HZ64 100U

@@ -70,6 +70,8 @@ int rp164_uart0_loopback(uint32_t bar1, uint32_t root_memory_base,
 int rp164_bar1_base(uint32_t bar1, uint32_t root_memory_base,
 	uintptr_t *virtual_base);
 int arch64_scheduler_init(void);
+/* Task context, IRQs masked. Resume with the caller's IRQ state intact. */
+void arch64_schedule64(void);
 uintptr_t arch64_scheduler_tick(uintptr_t frame);
 void arch64_scheduler_main_beat(void);
 int arch64_scheduler_healthy(void);
