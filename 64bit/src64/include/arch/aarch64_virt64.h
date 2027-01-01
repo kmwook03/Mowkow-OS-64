@@ -42,6 +42,12 @@ static inline struct VIRT_RANGE64 virt_mmio_range64(const struct VIRT_BOARD64 *b
 /* Boot task only, once after the MMU switch. Publish after DMA completion. */
 int virt_ramfb_init64(const struct VIRT_BOARD64 *board, struct BOOTINFO64 *info);
 
+/* Desktop task only. Probe once, then service one bounded batch per device.
+ * Poll returns nonzero if another pass may be needed before idle.
+ */
+void virtio_input_init64(const struct VIRT_BOARD64 *board);
+int virtio_input_poll64(void);
+
 /* Boot task, after the scheduler starts. Publish only a flush-capable disk. */
 int virtio_blk_probe64(const struct VIRT_BOARD64 *board, const struct BLOCK64_OPS **out);
 int virtio_blk_boot_error64(void);

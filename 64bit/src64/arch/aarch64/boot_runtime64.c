@@ -233,13 +233,17 @@ void aarch64_boot_console64(const struct BOOTINFO64 *bootinfo, int windowed)
 void aarch64_dispatch_key64(uint16_t key)
 {
 	struct CONSOLE64 *console;
+	int status;
 
 	if (gui64_handle_key(key) != 0) { return; }
 	console = gui64_focused_console();
 	if (console == NULL) { return; }
-	if (console64_post_input_key(console, key) != 0) {
-		arch64_dbg_puts("M7j: console task FIFO failed\n");
-		arch64_panic_blink(38);
+	status = console64_post_input_key(console, key);
+	if (status) {
+		/* Preserve the FIFO overrun and service already queued keys. */
+		arch64_dbg_puts("AArch64: console key dropped, status=");
+		aarch64_boot_log_hex64((uint32_t) status);
+		arch64_dbg_puts("\n");
 	}
 	console64_tty_pump(console);
 }

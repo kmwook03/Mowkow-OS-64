@@ -6,6 +6,8 @@
 #include <stdint.h>
 
 #ifdef AARCH64_IO_HOST_TEST
+uint8_t a64_read8_64(uintptr_t address);
+void a64_write8_64(uintptr_t address, uint8_t value);
 uint32_t a64_read32_64(uintptr_t address);
 void a64_write32_64(uintptr_t address, uint32_t value);
 uint16_t a64_read16_64(uintptr_t address);
@@ -16,6 +18,14 @@ void a64_barrier64(void);
 void a64_relax64(void);
 uintptr_t a64_physical64(uintptr_t address);
 #else
+static inline uint8_t a64_read8_64(uintptr_t address)
+{
+	return *(volatile uint8_t *) address;
+}
+static inline void a64_write8_64(uintptr_t address, uint8_t value)
+{
+	*(volatile uint8_t *) address = value;
+}
 static inline uint32_t a64_read32_64(uintptr_t address)
 {
 	return *(volatile uint32_t *) address;

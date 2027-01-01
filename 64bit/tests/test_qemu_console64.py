@@ -67,6 +67,7 @@ class Harness:
         self.now = 0.0
         self.sockets = []
         self.processes = []
+        self.commands = []
         self.logs = []
         self.stderr_files = []
         self.endpoints = []
@@ -104,6 +105,7 @@ class Harness:
         return connection
 
     def launch(self, command, **kwargs):
+        self.commands.append(command)
         endpoint = command[command.index("-qmp") + 1]
         self.test.assertTrue(endpoint.startswith("unix:"))
         self.endpoints.append(Path(endpoint[5:].split(",")[0]))
@@ -134,6 +136,11 @@ class QemuConsoleTest(unittest.TestCase):
         with Harness(self, dropped_enters=1) as harness:
             with PARITY.Console("image-one", False) as first, \
                     PARITY.Console("image-two", True) as second:
+                ide, ahci = harness.commands
+                self.assertEqual(ide[0], "qemu-system-x86_64")
+                self.assertIn("file=image-one,format=raw,if=ide,", ide[ide.index("-drive") + 1])
+                self.assertEqual(ahci[ahci.index("-machine") + 1], "q35")
+                self.assertIn("ide-hd,drive=disk0,bus=ahci.0", ahci)
                 self.assertNotEqual(harness.endpoints[0], harness.endpoints[1])
                 self.assertNotEqual(first.log_path, second.log_path)
                 self.assertEqual([s.enters for s in harness.sockets], [2, 2])

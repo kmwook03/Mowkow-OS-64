@@ -96,16 +96,22 @@ def check_cpu(qmp: bytes, image: Path, memory: int, shell: bool) -> None:
     print(f"EL1h WFI pc={pc:#018x}")
 
 
-def boot(qemu: str, image: Path, memory: int, serial: Path,
-         drive: tuple[str, ...] = (), *, screen: Path | None = None) -> list[str]:
-    command = [
+def virt_command(qemu: str, image: Path, memory: int, drive: tuple[str, ...]) -> list[str]:
+    """Use the same machine, firmware interface and input devices for every display."""
+    return [
         qemu, "-accel", "tcg", "-cpu", "cortex-a76", "-smp", "1", "-m", f"{memory}M",
         "-machine", "virt-8.2,gic-version=2,secure=off,virtualization=off",
-        "-nodefaults", "-nic", "none", "-display", "none", "-monitor", "none",
-        "-serial", f"file:{serial}", "-qmp", "stdio", "-kernel", str(image),
+        "-nodefaults", "-nic", "none", "-monitor", "none",
+        "-kernel", str(image),
         "-global", "virtio-mmio.force-legacy=false", *drive, "-device", "ramfb",
         "-device", "virtio-keyboard-device", "-device", "virtio-mouse-device",
     ]
+
+
+def boot(qemu: str, image: Path, memory: int, serial: Path,
+         drive: tuple[str, ...] = (), *, screen: Path | None = None) -> list[str]:
+    command = virt_command(qemu, image, memory, drive)
+    command.extend(["-display", "none", "-serial", f"file:{serial}", "-qmp", "stdio"])
     print(shlex.join(command), flush=True)
     markers = (b"virt: rejected ", b"virt: panic ", LOGIN_FAILED.encode())
     commands = [{"execute": "qmp_capabilities"},

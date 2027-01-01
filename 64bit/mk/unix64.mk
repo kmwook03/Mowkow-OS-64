@@ -188,6 +188,11 @@ $(A64_QEMU_DISK) : $(A64_ROOT_IMAGE) $(FONT_DIR)/H04.FNT $(PY64_FILES) $(MKFAT32
 aarch64-stage : $(A64_ROOT_IMAGE)
 aarch64-qemu : $(A64_QEMU_DISK)
 
+.PHONY : run-a64-qemu
+run-a64-qemu : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)
+	$(PYTHON) -B $(TOOL64PATH)/aarch64_run64.py --qemu $(A64_QEMU) \
+		--image $(A64_QEMU_IMAGE) --disk $(A64_QEMU_DISK)
+
 .PHONY : test-a64-qemu-storage
 test-a64-qemu-storage : $(A64_QEMU_IMAGE) $(A64_QEMU_DISK)
 	$(PYTHON) -B $(TOOL64PATH)/aarch64_storage64.py --qemu $(A64_QEMU) \
