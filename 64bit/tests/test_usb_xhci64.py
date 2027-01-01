@@ -22,7 +22,8 @@ class UsbXhci64Test(unittest.TestCase):
 
     def test_board_device_failures_keep_other_input_and_heartbeat(self) -> None:
         self.run_native(
-            "usb_board64_host.c", ["arch/aarch64/usbhid64.c", "lib/fifo64.c"],
+            "usb_board64_host.c",
+            ["arch/aarch64/boot_runtime64.c", "arch/aarch64/usbhid64.c", "lib/fifo64.c"],
         )
 
     def test_descriptor_hid_policy_and_transport_failures(self) -> None:

@@ -7,10 +7,18 @@ struct BOOTINFO64;
 struct SHEET64;
 struct XHCI64_HID_RESULT;
 
-/* Pi 5 boot support. GPIO works both before and after the high-half switch.
- * Clock accessors use the physical counter; no scheduler or IRQ is required.
+/* Run once in the boot task. Start scheduling before probing storage, mount
+ * after block64_init(), and publish the console only with a live framebuffer.
  */
+void aarch64_boot_scheduler64(void);
+void aarch64_boot_mount64(void);
+void aarch64_boot_console64(const struct BOOTINFO64 *bootinfo);
+/* Task-context input poller only, after console startup. */
+void aarch64_dispatch_key64(uint16_t key);
+
+/* Pi 5 GPIO works before and after the high-half switch. */
 void aarch64_act_led_set64(int on);
+/* The physical counter needs neither a scheduler nor IRQs. */
 uint64_t aarch64_boot_counter64(void);
 uint64_t aarch64_boot_frequency64(void);
 void aarch64_boot_relax64(void);

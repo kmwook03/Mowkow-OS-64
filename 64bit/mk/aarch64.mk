@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# Raspberry Pi 5 AArch64 백엔드
+# AArch64 커널과 사용자 프로그램 (Raspberry Pi 5, QEMU virt)
 #
 A64_CC ?= aarch64-none-elf-gcc
 A64_LD ?= aarch64-none-elf-ld
@@ -10,6 +10,9 @@ A64_ARCH_DIR = $(SRC64_DIR)/arch/aarch64
 A64_BUILD_DIR = $(BUILD64_DIR)/aarch64
 A64_ELF = $(A64_BUILD_DIR)/kernel64.elf
 A64_IMAGE = $(A64_BUILD_DIR)/kernel_2712.img
+A64_QEMU_BUILD_DIR = $(BUILD64_DIR)/aarch64-qemu
+A64_QEMU_ELF = $(A64_QEMU_BUILD_DIR)/kernel64.elf
+A64_QEMU_IMAGE = $(A64_QEMU_BUILD_DIR)/Image
 A64_APP_BUILD_DIR = $(BUILD64_DIR)/aarch64-app
 A64_APP_TARGETS = $(foreach app,$(APP64_NAMES),$(A64_APP_BUILD_DIR)/$(app).elf)
 A64_APP_CRT_OBJS = $(A64_APP_BUILD_DIR)/crt0.o \
@@ -41,60 +44,66 @@ A64_CFLAGS = $(A64_BASE_CFLAGS) $(WARN64_CFLAGS) $(BOOT_TEST64_CFLAGS) \
 	$(TASK_STACK_DEBUG64_CFLAGS)
 A64_LDFLAGS = -nostdlib --gc-sections -T $(A64_ARCH_DIR)/kernel64.ld
 
-A64_SRCS = $(A64_ARCH_DIR)/boot64.S $(A64_ARCH_DIR)/vectors64.S \
-	$(A64_ARCH_DIR)/user64.S $(A64_ARCH_DIR)/fptest64.S \
-	$(A64_ARCH_DIR)/font64.S \
-	$(A64_ARCH_DIR)/gioaon64.c $(A64_ARCH_DIR)/board64.c \
-	$(A64_ARCH_DIR)/boot_smoke64.c $(A64_ARCH_DIR)/mmu64.c \
-	$(A64_ARCH_DIR)/address_space64.c $(A64_ARCH_DIR)/user_signal64.c \
-	$(A64_ARCH_DIR)/mailbox64.c $(A64_ARCH_DIR)/fb64.c \
-	$(A64_ARCH_DIR)/exception64.c $(A64_ARCH_DIR)/gic64.c \
-	$(A64_ARCH_DIR)/gtimer64.c $(A64_ARCH_DIR)/sched64.c \
-	$(A64_ARCH_DIR)/platform64.c $(A64_ARCH_DIR)/poll64.c \
-	$(A64_ARCH_DIR)/sdhci64.c $(A64_ARCH_DIR)/pcie64.c \
-	$(A64_ARCH_DIR)/rp164.c $(A64_ARCH_DIR)/xhci64.c \
-	$(A64_ARCH_DIR)/usb_xhci64.c \
-	$(A64_ARCH_DIR)/usbhid64.c $(A64_ARCH_DIR)/keyboard64.c \
-	$(COMMON64_C_SRCS)
-A64_OBJS = $(patsubst $(A64_ARCH_DIR)/%.S,$(A64_BUILD_DIR)/%.o,\
-	$(filter %.S,$(A64_SRCS))) \
-	$(patsubst $(A64_ARCH_DIR)/%.c,$(A64_BUILD_DIR)/%.o,\
-	$(filter $(A64_ARCH_DIR)/%.c,$(A64_SRCS))) \
-	$(patsubst $(SRC64_DIR)/lib/%.c,$(A64_BUILD_DIR)/lib/%.o,\
-	$(filter $(SRC64_DIR)/lib/%.c,$(A64_SRCS))) \
-	$(patsubst $(SRC64_DIR)/kernel/%.c,$(A64_BUILD_DIR)/kernel/%.o,\
-	$(filter $(SRC64_DIR)/kernel/%.c,$(A64_SRCS))) \
-	$(patsubst $(SRC64_DIR)/drivers/%.c,$(A64_BUILD_DIR)/drivers/%.o,\
-	$(filter $(SRC64_DIR)/drivers/%.c,$(A64_SRCS))) \
-	$(A64_LWIP_OBJS)
+# Paths here are relative to each board's object directory. Even common code
+# is compiled separately so board-specific dependencies cannot leak across builds.
+A64_CPU_OBJS = boot64.o vectors64.o user64.o fptest64.o font64.o \
+	address_space64.o user_signal64.o exception64.o gtimer64.o sched64.o \
+	platform64.o poll64.o keyboard64.o boot_runtime64.o boot_smoke64.o
+A64_PI5_OBJS = board64.o gioaon64.o mmu64.o mailbox64.o fb64.o gic64.o \
+	sdhci64.o pcie64.o rp164.o xhci64.o usb_xhci64.o usbhid64.o usb_smoke64.o \
+	pi5_power64.o
+A64_VIRT_OBJS = virt/board64.o
+A64_COMMON_OBJS = $(A64_CPU_OBJS) $(COMMON64_C_SRCS:$(SRC64_DIR)/%.c=%.o) \
+	$(LWIP_NAMES:%=lwip/%.o)
+A64_OBJS = $(addprefix $(A64_BUILD_DIR)/,$(A64_COMMON_OBJS) $(A64_PI5_OBJS))
+A64_QEMU_OBJS = $(addprefix $(A64_QEMU_BUILD_DIR)/,$(A64_COMMON_OBJS) $(A64_VIRT_OBJS))
 
-$(A64_BUILD_DIR)/%.o : $(A64_ARCH_DIR)/%.S
+# Only these boot objects compile in destructive FAT probes. A switch back
+# to the default must retire both the call site and the implementation.
+A64_BOOT_TEST_STAMP = $(BUILD64_DIR)/config/aarch64-boot-tests
+.PHONY : aarch64-boot-tests-force
+aarch64-boot-tests-force :
+
+$(A64_BOOT_TEST_STAMP) : aarch64-boot-tests-force
 	@$(MKDIR) $(dir $@)
-	$(A64_CC) $(A64_CFLAGS) -c $< -o $@
+	@if test ! -f $@ || test "$$(cat $@)" != "$(BOOT_TEST64)"; then \
+		echo "$(BOOT_TEST64)" > $@; \
+	fi
 
-$(A64_BUILD_DIR)/%.o : $(A64_ARCH_DIR)/%.c
-	@$(MKDIR) $(dir $@)
-	$(A64_CC) $(A64_CFLAGS) -c $< -o $@
+# $(1) build directory, $(2) object list, $(3) guest RAM base
+define A64_KERNEL_RULES
+$(1)/%.o : $(A64_ARCH_DIR)/%.S
+	@$$(MKDIR) $$(dir $$@)
+	$$(A64_CC) $$(A64_CFLAGS) -c $$< -o $$@
 
-$(A64_BUILD_DIR)/lib/%.o : $(SRC64_DIR)/lib/%.c
-	@$(MKDIR) $(dir $@)
-	$(A64_CC) $(A64_CFLAGS) -c $< -o $@
+$(1)/%.o : $(A64_ARCH_DIR)/%.c
+	@$$(MKDIR) $$(dir $$@)
+	$$(A64_CC) $$(A64_CFLAGS) -c $$< -o $$@
 
-$(A64_BUILD_DIR)/kernel/%.o : $(SRC64_DIR)/kernel/%.c
-	@$(MKDIR) $(dir $@)
-	$(A64_CC) $(A64_CFLAGS) -c $< -o $@
+$(1)/%.o : $(SRC64_DIR)/%.c
+	@$$(MKDIR) $$(dir $$@)
+	$$(A64_CC) $$(A64_CFLAGS) -c $$< -o $$@
 
-$(A64_BUILD_DIR)/kernel/mtask64.o : $(TASK_STACK_DEBUG64_STAMP)
+$(1)/kernel/mtask64.o : $(TASK_STACK_DEBUG64_STAMP)
+$(1)/boot_runtime64.o $(1)/boot_smoke64.o : $(A64_BOOT_TEST_STAMP)
+$(1)/font64.o : $(FONT_DIR)/hankaku.bin $(FONT_DIR)/H04.FNT
+$(1)/vectors64.o $(1)/user64.o : $(A64_ARCH_DIR)/exception_macros64.inc \
+	$(SRC64_DIR)/include/arch/exception_frame64.h
 
-$(A64_BUILD_DIR)/drivers/%.o : $(SRC64_DIR)/drivers/%.c
-	@$(MKDIR) $(dir $@)
-	$(A64_CC) $(A64_CFLAGS) -c $< -o $@
+$(1)/kernel64.elf $(1)/kernel64.map &: $(2) $(A64_ARCH_DIR)/kernel64.ld 64bit/mk/aarch64.mk
+	@$$(MKDIR) $$(dir $$@)
+	$$(A64_LD) --defsym=KERNEL_RAM_BASE=$(3) $$(A64_LDFLAGS) \
+		-Map=$(1)/kernel64.map -o $(1)/kernel64.elf $(2)
 
-$(A64_ELF) : $(A64_OBJS) $(A64_ARCH_DIR)/kernel64.ld
-	@$(MKDIR) $(dir $@)
-	$(A64_LD) $(A64_LDFLAGS) -Map=$(A64_BUILD_DIR)/kernel64.map -o $@ $(A64_OBJS)
+$(call A64_LWIP_RULES,$(1))
+endef
 
-$(A64_IMAGE) : $(A64_ELF)
+$(eval $(call A64_KERNEL_RULES,$(A64_BUILD_DIR),$(A64_OBJS),0))
+$(eval $(call A64_KERNEL_RULES,$(A64_QEMU_BUILD_DIR),$(A64_QEMU_OBJS),0x40000000))
+
+$(A64_IMAGE) : $(A64_ELF) $(A64_BUILD_DIR)/kernel64.map
+$(A64_QEMU_IMAGE) : $(A64_QEMU_ELF) $(A64_QEMU_BUILD_DIR)/kernel64.map
+$(A64_IMAGE) $(A64_QEMU_IMAGE) :
 	$(A64_OBJCOPY) -O binary $< $@
 
 A64_APP_BASE_CFLAGS = -O2 -ffreestanding -nostdlib -mgeneral-regs-only \
@@ -136,15 +145,13 @@ aarch64-stage : aarch64-mpy-foundation $(A64_BOOT_STAGE_INPUTS) $(A64_BOOT_STAGE
 
 aarch64 : aarch64-stage
 
+aarch64-qemu : aarch64-mpy-foundation $(A64_QEMU_IMAGE)
+
 clean-a64 :
-	$(DEL) $(A64_BUILD_DIR) $(A64_APP_BUILD_DIR) \
+	$(DEL) $(A64_BUILD_DIR) $(A64_QEMU_BUILD_DIR) $(A64_APP_BUILD_DIR) $(A64_BOOT_TEST_STAMP) \
 		$(A64_BOOT_DIR) \
 		$(A64_BOOT_DIR).tmp $(BUILD64_DIR)/aarch64-rootfs \
 		$(BUILD64_DIR)/aarch64-rootfs-nano $(BUILD64_DIR)/aarch64-rootfs-busybox \
 		$(BUILD64_DIR)/aarch64-rootfs-nano-busybox
 
--include $(A64_OBJS:.o=.d)
-
-# Shared exception save/restore macros also define the initial user frame.
-$(BUILD64_DIR)/aarch64/vectors64.o $(BUILD64_DIR)/aarch64/user64.o: \
-	$(A64_ARCH_DIR)/exception_macros64.inc $(SRC64_DIR)/include/arch/exception_frame64.h
+-include $(A64_OBJS:.o=.d) $(A64_QEMU_OBJS:.o=.d)

@@ -1,4 +1,4 @@
-/* Raspberry Pi 5 firmware entry: 0x80000, AArch64, normally at EL2. */
+/* AArch64 flat image entry at RAM + 0x80000, EL1 or EL2. */
 	.section .text.boot, "ax"
 	.align 4
 	.global _start
@@ -29,7 +29,7 @@ _start:
 	cmp	x1, #1
 	b.eq	.Lat_el1
 
-	/* Unexpected entry EL: blink panic code 1 from the current level. */
+	/* Unexpected entry EL: report through the board's early panic path. */
 	mov	w0, #1
 	bl	arch64_panic_blink
 	b	.Lpark
@@ -97,6 +97,7 @@ _start:
 
 	.size _start, . - _start
 
+	.section .text.arch64_enter_high, "ax"
 	/* Discard the low C call chain, move SP into the TTBR1 direct map and
 	   continue at the high alias of aarch64_high_main. This never returns. */
 	.global arch64_enter_high

@@ -29,7 +29,7 @@ include 64bit/mk/unix64.mk
 .PHONY : default help info \
 	run iso clean $(APPS) \
 	x86_64 run64 run64-ahci parity64 parity64-ahci clean64 mpy-qstr \
-	AArch64 aarch64 aarch64-stage aarch64-mpy-foundation clean-a64 \
+	AArch64 aarch64 aarch64-stage aarch64-qemu aarch64-mpy-foundation clean-a64 \
 	style64 check64 test64-host test64-qemu test64-qemu-ahci
 
 default : $(IMG_FILE)
@@ -56,9 +56,10 @@ help :
 	@echo "    BOOT_TEST64=1   부팅 중 파괴적 FAT32 쓰기 검사를 명시적으로 활성화"
 	@echo "    TASK_STACK_DEBUG64=1  태스크 스택 guard/사용량 검사를 활성화"
 	@echo ""
-	@echo "  Raspberry Pi 5 (AArch64, M9)"
+	@echo "  AArch64 (Raspberry Pi 5, QEMU virt)"
 	@echo "    make aarch64    Pi 5 커널·부트 파일·나노와 BusyBox가 담긴 ext2 빌드"
 	@echo "    make aarch64-stage  build64/aarch64-boot/ 동기화"
+	@echo "    make aarch64-qemu  QEMU virt 최소 진입 이미지와 공용 ext2 빌드"
 	@echo "    make clean-a64  AArch64 빌드 산출물 지우기"
 	@echo ""
 	@echo "  64비트 검사"
@@ -98,8 +99,8 @@ style64 :
 test64-host :
 	$(PYTHON) -m unittest discover -s 64bit/tests -p 'test_*.py'
 
-check64 : style64 test64-host x86_64 aarch64 nano64-compat nano64-apps unix64-sdk unix64-bin \
-	$(APP64_TARGETS) $(A64_APP_TARGETS)
+check64 : style64 test64-host x86_64 aarch64 aarch64-qemu nano64-compat nano64-apps \
+	unix64-sdk unix64-bin $(APP64_TARGETS) $(A64_APP_TARGETS)
 
 test64-qemu : $(TEST_IMG64_FILE)
 	$(PYTHON) $(TOOL64PATH)/app_regression64.py --image $(TEST_IMG64_FILE)

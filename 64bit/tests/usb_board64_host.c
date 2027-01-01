@@ -6,7 +6,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <arch/platform64.h>
+#include <fd64.h>
+#include <hangul64.h>
+#include <memory64.h>
 #include <mtask64.h>
+#include <net64.h>
+#include <sheet64.h>
+#include <tty64.h>
+#include <vfs64.h>
+#include <window64.h>
 
 #include "../src64/arch/aarch64/board64.c"
 

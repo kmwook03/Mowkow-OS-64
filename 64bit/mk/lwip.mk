@@ -11,23 +11,25 @@ LWIP_NAMES = core/def core/inet_chksum core/init core/ip core/mem core/memp \
 LWIP_INCLUDES = -I$(SRC64_DIR)/netport -I$(SRC64_DIR)/mpport/libc \
 	-isystem $(LWIP_DIR)/include
 LWIP_OBJS = $(LWIP_NAMES:%=$(BUILD64_DIR)/lwip/%.o)
-A64_LWIP_OBJS = $(LWIP_NAMES:%=$(BUILD64_DIR)/aarch64/lwip/%.o)
+LWIP_HEADERS = $(SRC64_DIR)/netport/lwipopts.h $(SRC64_DIR)/netport/arch/cc.h
 
 # First-party files that include lwIP headers.
 LWIP_USERS = net64 socket_inet64
 $(LWIP_USERS:%=$(BUILD64_DIR)/kernel/%.o) : X64_CFLAGS += $(LWIP_INCLUDES)
-$(LWIP_USERS:%=$(BUILD64_DIR)/aarch64/kernel/%.o) : A64_CFLAGS += $(LWIP_INCLUDES)
 
 # Reached through system headers, which -MMD leaves out.
-$(LWIP_OBJS) $(A64_LWIP_OBJS) $(LWIP_USERS:%=$(BUILD64_DIR)/kernel/%.o) \
-	$(LWIP_USERS:%=$(BUILD64_DIR)/aarch64/kernel/%.o) : \
-	$(SRC64_DIR)/netport/lwipopts.h $(SRC64_DIR)/netport/arch/cc.h
+$(LWIP_OBJS) $(LWIP_USERS:%=$(BUILD64_DIR)/kernel/%.o) : $(LWIP_HEADERS)
 
 $(BUILD64_DIR)/lwip/%.o : $(LWIP_DIR)/%.c
 	@$(MKDIR) $(dir $@)
 	$(X64_CC) $(X64_BASE_CFLAGS) $(VENDOR64_WARNINGS) $(LWIP_INCLUDES) -Os \
 		$(X64_DEPFLAGS) -c $< -o $@
 
-$(BUILD64_DIR)/aarch64/lwip/%.o : $(LWIP_DIR)/%.c
-	@$(MKDIR) $(dir $@)
-	$(A64_CC) $(A64_BASE_CFLAGS) $(VENDOR64_WARNINGS) $(LWIP_INCLUDES) -Os -c $< -o $@
+define A64_LWIP_RULES
+$(LWIP_USERS:%=$(1)/kernel/%.o) : A64_CFLAGS += $(LWIP_INCLUDES)
+$(LWIP_NAMES:%=$(1)/lwip/%.o) $(LWIP_USERS:%=$(1)/kernel/%.o) : $(LWIP_HEADERS)
+
+$(1)/lwip/%.o : $(LWIP_DIR)/%.c
+	@$$(MKDIR) $$(dir $$@)
+	$$(A64_CC) $$(A64_BASE_CFLAGS) $$(VENDOR64_WARNINGS) $$(LWIP_INCLUDES) -Os -c $$< -o $$@
+endef
